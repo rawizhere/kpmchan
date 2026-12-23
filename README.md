@@ -68,3 +68,7 @@ make browser
 `make run` needs `DATABASE_URL` in `.env`. The code layout and rules are in [AGENTS.md](AGENTS.md).
 
 The heading font is a subset of [Handjet](https://github.com/rosettatype/Handjet) under the [SIL Open Font License](internal/web/static/handjet-license.txt).
+
+## License
+
+[AGPL-3.0](LICENSE)
