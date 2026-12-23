@@ -1,0 +1,33 @@
+version: "2"
+run:
+  timeout: 5m
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - errorlint
+    - gocritic
+    - misspell
+    - noctx
+    - revive
+    - rowserrcheck
+    - sqlclosecheck
+    - unconvert
+    - unparam
+  settings:
+    revive:
+      rules:
+        - name: blank-imports
+        - name: context-as-argument
+        - name: error-return
+        - name: indent-error-flow
+        - name: unreachable-code
+        - name: unused-parameter
+  exclusions:
+    rules:
+      - path: _test\.go
+        linters: [bodyclose, noctx, errcheck]
+formatters:
+  enable:
+    - gofumpt
+    - goimports

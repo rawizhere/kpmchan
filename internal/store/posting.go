@@ -1,0 +1,279 @@
+package store
+
+import (
+	"cmp"
+	"context"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/rawizhere/kpmchan/internal/board"
+	"github.com/rawizhere/kpmchan/internal/markup"
+)
+
+const (
+	threadCost   = 10
+	replyCost    = 1
+	passLifetime = 12 * time.Hour
+)
+
+// NewPost is a checked post with its files already saved. ThreadID 0 starts a thread.
+type NewPost struct {
+	Board     string
+	ThreadID  int64
+	Subject   string
+	Body      string
+	Sage      bool
+	Sticky    bool
+	Capcode   bool
+	Author    string
+	Tripcode  string
+	Icon      string
+	StickerID string
+	Files     []Attachment
+	Actor     []byte
+	Poster    []byte
+	Staff     *board.Staff
+	Telegram  *TelegramOrigin
+}
+
+type Attachment struct {
+	FileID  int64
+	Name    string
+	Spoiler bool
+}
+
+// TelegramOrigin ties a post to its chat messages; OwnThread enforces the normal thread pause.
+type TelegramOrigin struct {
+	ChatID     int64
+	MessageIDs []int64
+	UpdateIDs  []int64
+	OwnThread  bool
+}
+
+// CreatePost applies every posting rule and saves the post in one transaction. It returns the post number.
+func (s *Store) CreatePost(ctx context.Context, n NewPost) (int64, error) {
+	var id int64
+	err := s.tx(ctx, func(tx pgx.Tx) error {
+		b, err := getBoard(ctx, tx, n.Board)
+		if err != nil {
+			return err
+		}
+		if err := s.admit(ctx, tx, b, n); err != nil {
+			return err
+		}
+		if n.ThreadID != 0 {
+			if err := lockForReply(ctx, tx, b, n); err != nil {
+				return err
+			}
+		}
+		// The number is taken under the thread lock, so numbers in a thread grow in commit order.
+		if id, err = value[int64](ctx, tx, `SELECT nextval('post_number')`); err != nil {
+			return err
+		}
+		if err := insertPost(ctx, tx, b, id, n); err != nil {
+			return err
+		}
+		if n.Telegram != nil {
+			return recordTelegram(ctx, tx, id, n)
+		}
+		if s.Settings().Telegram == board.TelegramOff {
+			return nil
+		}
+		_, err = tx.Exec(ctx, enqueuePost, id, cmp.Or(n.ThreadID, id))
+		return err
+	})
+	return id, err
+}
+
+// admit checks who may write: access, bans, frequency and captcha credits.
+func (s *Store) admit(ctx context.Context, tx pgx.Tx, b board.Board, n NewPost) error {
+	if err := checkBan(ctx, tx, n.Actor, b.Slug); err != nil {
+		return err
+	}
+	if n.Telegram != nil {
+		if b.StaffOnly {
+			return board.ErrForbidden
+		}
+		if n.Telegram.OwnThread {
+			return takeTurn(ctx, tx, n.Actor, "thread", s.threadInterval())
+		}
+		return nil
+	}
+	switch {
+	case !n.Staff.CanView(b):
+		return board.ErrNotFound
+	case !n.Staff.CanPost(b):
+		return board.Invalid("На этой доске пишут только модераторы.")
+	case len(n.Files) > b.MaxFiles:
+		return board.Invalid("Слишком много файлов.")
+	case n.Staff.RoleOn(b.Slug) >= board.Janitor:
+		return nil
+	}
+	settings := s.Settings()
+	if !settings.Posting {
+		return board.Invalid("Постинг временно закрыт.")
+	}
+	kind, interval, cost := "reply", time.Duration(settings.ReplyInterval)*time.Second, replyCost
+	if n.ThreadID == 0 {
+		kind, interval, cost = "thread", s.threadInterval(), threadCost
+	}
+	if err := takeTurn(ctx, tx, n.Actor, kind, interval); err != nil {
+		return err
+	}
+	if !settings.Captcha {
+		return nil
+	}
+	tag, err := tx.Exec(ctx, `UPDATE passes SET credits = credits - $2
+		WHERE poster = $1 AND credits >= $2 AND expires_at > now()`, n.Poster, cost)
+	if err == nil && tag.RowsAffected() == 0 {
+		return board.ErrCaptchaNeeded
+	}
+	return err
+}
+
+func (s *Store) threadInterval() time.Duration {
+	return time.Duration(s.Settings().ThreadInterval) * time.Second
+}
+
+func takeTurn(ctx context.Context, tx pgx.Tx, actor []byte, kind string, interval time.Duration) error {
+	tag, err := tx.Exec(ctx, `INSERT INTO post_rates (actor, kind, posted_at) VALUES ($1, $2, now())
+		ON CONFLICT (actor, kind) DO UPDATE SET posted_at = now() WHERE post_rates.posted_at <= now() - $3::interval`,
+		actor, kind, interval)
+	if err != nil || tag.RowsAffected() == 1 {
+		return err
+	}
+	last, err := value[time.Time](ctx, tx, `SELECT posted_at FROM post_rates WHERE actor = $1 AND kind = $2`, actor, kind)
+	if err != nil {
+		return err
+	}
+	return board.TooFast{Wait: max(0, interval-time.Since(last))}
+}
+
+func checkBan(ctx context.Context, q querier, actor []byte, slug string) error {
+	bans, err := list[board.Ban](ctx, q, `SELECT `+banColumns+` FROM bans
+		WHERE actor = $1 AND (board IS NULL OR board = $2) AND expires_at > now() ORDER BY expires_at DESC LIMIT 1`, actor, slug)
+	if err != nil || len(bans) == 0 {
+		return err
+	}
+	return board.Banned{Ban: bans[0]}
+}
+
+func lockForReply(ctx context.Context, tx pgx.Tx, b board.Board, n NewPost) error {
+	t, err := one[struct{ Locked, Archived bool }](ctx, tx, `SELECT locked, archived_at IS NOT NULL AS archived FROM threads WHERE id = $1 AND board = $2 FOR UPDATE`,
+		n.ThreadID, b.Slug)
+	switch {
+	case err != nil:
+		return err
+	case t.Archived:
+		return board.Invalid("Тред в архиве, ответить нельзя.")
+	// A lock on the thread of a chat stops visitors of the site, the chat goes on.
+	case t.Locked && n.Telegram == nil && n.Staff.RoleOn(b.Slug) < board.Moderator:
+		return board.Invalid("Тред закрыт.")
+	}
+	return nil
+}
+
+func insertPost(ctx context.Context, tx pgx.Tx, b board.Board, id int64, n NewPost) error {
+	threadID, source, capcode := n.ThreadID, board.SourceWeb, ""
+	if n.Telegram != nil {
+		source = board.SourceTelegram
+	}
+	if role := n.Staff.RoleOn(b.Slug); n.Capcode && role >= board.Janitor {
+		capcode = role.String()
+	}
+	if threadID == 0 {
+		threadID = id
+		_, err := tx.Exec(ctx, `INSERT INTO threads (id, board, subject, file_count, sticky) VALUES ($1, $2, $3, $4, $5)`,
+			id, b.Slug, n.Subject, len(n.Files), n.Sticky)
+		if err != nil {
+			return err
+		}
+	}
+	nodes := markup.Parse(n.Body)
+	_, err := tx.Exec(ctx, `INSERT INTO posts
+		(id, thread_id, body, rolls, sage, capcode, author, tripcode, icon, sticker_id, source, actor, poster, by_op)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+			coalesce((SELECT poster = $13 FROM posts WHERE id = $2), false))`,
+		id, threadID, n.Body, markup.Throw(nodes), n.Sage, capcode, n.Author, n.Tripcode, n.Icon, n.StickerID, source, n.Actor, n.Poster)
+	if err != nil {
+		return err
+	}
+	if err := attachFiles(ctx, tx, id, n.Files); err != nil {
+		return err
+	}
+	if err := writeLinks(ctx, tx, id, b.Slug, nodes); err != nil {
+		return err
+	}
+	if n.ThreadID == 0 {
+		return archiveOverflow(ctx, tx, b)
+	}
+	_, err = tx.Exec(ctx, `UPDATE threads SET post_count = post_count + 1, file_count = file_count + $2,
+		bumped_at = CASE WHEN $3 OR post_count >= $4 THEN bumped_at ELSE now() END WHERE id = $1`,
+		threadID, len(n.Files), n.Sage, b.BumpLimit)
+	return err
+}
+
+func archiveOverflow(ctx context.Context, tx pgx.Tx, b board.Board) error {
+	_, err := tx.Exec(ctx, `UPDATE threads SET archived_at = now() WHERE id IN (
+		SELECT t.id FROM threads t WHERE t.board = $1 AND t.archived_at IS NULL AND NOT t.sticky AND NOT `+linkedToChat+`
+		ORDER BY t.bumped_at DESC, t.id DESC OFFSET $2)`, b.Slug, b.ThreadLimit)
+	return err
+}
+
+// GrantPass refills the credits of a browser after a solved captcha.
+func (s *Store) GrantPass(ctx context.Context, poster []byte) error {
+	_, err := s.pool.Exec(ctx, `INSERT INTO passes (poster, credits, expires_at) VALUES ($1, $2, now() + $3::interval)
+		ON CONFLICT (poster) DO UPDATE SET credits = excluded.credits, expires_at = excluded.expires_at`,
+		poster, s.Settings().PassCredits, passLifetime)
+	return err
+}
+
+// HasPass tells whether the next post needs no captcha.
+func (s *Store) HasPass(ctx context.Context, poster []byte, newThread bool) (bool, error) {
+	if !s.Settings().Captcha {
+		return true, nil
+	}
+	cost := replyCost
+	if newThread {
+		cost = threadCost
+	}
+	return value[bool](ctx, s.pool, `SELECT EXISTS (
+		SELECT FROM passes WHERE poster = $1 AND credits >= $2 AND expires_at > now())`, poster, cost)
+}
+
+// CheckBan returns board.Banned when the author may not write on the board.
+func (s *Store) CheckBan(ctx context.Context, actor []byte, slug string) error {
+	return checkBan(ctx, s.pool, actor, slug)
+}
+
+func attachFiles(ctx context.Context, tx pgx.Tx, id int64, files []Attachment) error {
+	if len(files) == 0 {
+		return nil
+	}
+	ids := make([]int64, len(files))
+	names := make([]string, len(files))
+	spoilers := make([]bool, len(files))
+	for i, f := range files {
+		ids[i], names[i], spoilers[i] = f.FileID, f.Name, f.Spoiler
+	}
+	// Lock in ID order, then check bans in a fresh snapshot after any concurrent moderator commits.
+	hashes, err := column[string](ctx, tx, `SELECT sha256 FROM files WHERE id=ANY($1) ORDER BY id FOR UPDATE`, ids)
+	if err != nil {
+		return err
+	}
+	if err := checkFileBan(ctx, tx, hashes...); err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO post_files (post_id,position,file_id,name,spoiler)
+		SELECT $1,ord-1,file_id,name,spoiler
+		FROM unnest($2::bigint[], $3::text[], $4::boolean[]) WITH ORDINALITY AS f(file_id,name,spoiler,ord)`, id, ids, names, spoilers)
+	return err
+}
+
+func writeLinks(ctx context.Context, tx pgx.Tx, id int64, slug string, nodes []markup.Node) error {
+	_, err := tx.Exec(ctx, `INSERT INTO post_links (source, target)
+		SELECT $1, p.id FROM posts p JOIN threads t ON t.id = p.thread_id JOIN boards b ON b.slug = t.board
+		WHERE p.id = ANY($2) AND p.id <> $1 AND (NOT b.staff_only OR b.slug = $3)`, id, markup.Refs(nodes), slug)
+	return err
+}

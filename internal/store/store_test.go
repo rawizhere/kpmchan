@@ -1,0 +1,704 @@
+package store_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/rawizhere/kpmchan/internal/board"
+	"github.com/rawizhere/kpmchan/internal/store"
+	"github.com/rawizhere/kpmchan/internal/store/storetest"
+)
+
+var (
+	ctx   = context.Background()
+	alice = []byte("alice")
+	bob   = []byte("bob")
+)
+
+func post(t *testing.T, s *store.Store, n store.NewPost) int64 {
+	t.Helper()
+	if n.Actor == nil {
+		n.Actor = alice
+	}
+	if n.Poster == nil {
+		n.Poster = n.Actor
+	}
+	if n.Board == "" {
+		n.Board = "kpop"
+	}
+	if n.ThreadID == 0 && n.Subject == "" {
+		n.Subject = "subject"
+	}
+	if err := s.GrantPass(ctx, n.Poster); err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.CreatePost(ctx, n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func thread(t *testing.T, s *store.Store, id int64) board.Thread {
+	t.Helper()
+	th, err := s.ThreadPage(ctx, id, 0, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return th
+}
+
+func sqlExec(t *testing.T, dsn, sql string, args ...any) {
+	t.Helper()
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	if _, err := conn.Exec(ctx, sql, args...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func saveFile(t *testing.T, s *store.Store, letter string) int64 {
+	t.Helper()
+	id, err := s.SaveFile(ctx, testFile(letter), func() error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func testFile(letter string) board.File {
+	return board.File{SHA256: strings.Repeat(letter, 64), Kind: board.KindImage, Ext: "jpg", Size: 1, Width: 1, Height: 1, ThumbExt: "jpg", ThumbWidth: 1, ThumbHeight: 1}
+}
+
+func TestThreadWithLinks(t *testing.T) {
+	s := storetest.New(t, storetest.Relaxed())
+	storetest.Board(t, s, "kpop", nil)
+	op := post(t, s, store.NewPost{Body: "hello", Files: []store.Attachment{{FileID: saveFile(t, s, "a"), Name: "a.jpg", Spoiler: true}}})
+	own := post(t, s, store.NewPost{ThreadID: op, Body: ">>1 >>999\n/roll 1-6"})
+	other := post(t, s, store.NewPost{ThreadID: op, Body: "hi", Actor: bob})
+
+	th := thread(t, s, op)
+	if len(th.Posts) != 3 || th.PostCount != 3 || th.FileCount != 1 {
+		t.Fatalf("thread: %+v", th)
+	}
+	first, reply := th.Posts[0], th.Posts[1]
+	if len(first.Files) != 1 || !first.Files[0].Spoiler || first.Files[0].Name != "a.jpg" {
+		t.Errorf("files: %+v", first.Files)
+	}
+	if len(first.Replies) != 1 || first.Replies[0].PostID != own {
+		t.Errorf("replies: %+v", first.Replies)
+	}
+	if len(reply.Links) != 1 || len(reply.Rolls) != 1 || !reply.ByOP {
+		t.Errorf("reply: %+v", reply)
+	}
+	if th.Posts[2].ByOP || th.Posts[2].ID != other {
+		t.Errorf("other: %+v", th.Posts[2])
+	}
+	page, err := s.BoardPage(ctx, board.All, 1)
+	if err != nil || len(page.Threads) != 1 || len(page.Threads[0].Posts) != 3 {
+		t.Errorf("page: %+v, %v", page, err)
+	}
+	if _, err := s.BoardPage(ctx, "kpop", 2); !errors.Is(err, board.ErrNotFound) {
+		t.Errorf("page 2: %v", err)
+	}
+}
+
+func TestRatesAndCredits(t *testing.T) {
+	s := storetest.New(t, board.DefaultSettings())
+	storetest.Board(t, s, "kpop", nil)
+	n := store.NewPost{Board: "kpop", Subject: "s", Body: "b", Actor: alice, Poster: alice}
+	if _, err := s.CreatePost(ctx, n); !errors.Is(err, board.ErrCaptchaNeeded) {
+		t.Fatalf("without a captcha: %v", err)
+	}
+	id := post(t, s, n)
+	_, err := s.CreatePost(ctx, n)
+	if fast, ok := errors.AsType[board.TooFast](err); !ok || fast.Wait > time.Minute || fast.Wait < 30*time.Second {
+		t.Errorf("second thread: %v", err)
+	}
+	n.ThreadID = id
+	if _, err := s.CreatePost(ctx, n); err != nil {
+		t.Errorf("a reply has its own timer: %v", err)
+	}
+	if ok, err := s.HasPass(ctx, alice, true); ok || err != nil {
+		t.Errorf("9 credits must not pay for a thread: %v %v", ok, err)
+	}
+	if ok, _ := s.HasPass(ctx, alice, false); !ok {
+		t.Error("9 credits must pay for a reply")
+	}
+}
+
+func TestBumpAndSage(t *testing.T) {
+	s := storetest.New(t, storetest.Relaxed())
+	storetest.Board(t, s, "kpop", func(b *board.Board) { b.BumpLimit = 10 })
+	order := func() []int64 {
+		page, err := s.BoardPage(ctx, "kpop", 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []int64
+		for _, th := range page.Threads {
+			ids = append(ids, th.ID)
+		}
+		return ids
+	}
+	first, second := post(t, s, store.NewPost{Body: "1"}), post(t, s, store.NewPost{Body: "2"})
+	post(t, s, store.NewPost{ThreadID: first, Body: "x", Sage: true})
+	if got := order(); !slices.Equal(got, []int64{second, first}) {
+		t.Errorf("sage bumped: %v", got)
+	}
+	bump := post(t, s, store.NewPost{ThreadID: first, Body: "x"})
+	if got := order(); !slices.Equal(got, []int64{first, second}) {
+		t.Errorf("reply did not bump: %v", got)
+	}
+	if _, err := s.DeleteOwn(ctx, bump, alice); err != nil {
+		t.Fatal(err)
+	}
+	if got := order(); !slices.Equal(got, []int64{second, first}) {
+		t.Errorf("a deleted reply keeps its bump: %v", got)
+	}
+	for range 10 {
+		post(t, s, store.NewPost{ThreadID: first, Body: "x"})
+	}
+	post(t, s, store.NewPost{ThreadID: second, Body: "x"})
+	post(t, s, store.NewPost{ThreadID: first, Body: "over the limit"})
+	if got := order(); !slices.Equal(got, []int64{second, first}) {
+		t.Errorf("bump limit: %v", got)
+	}
+	if err := s.SetThreadFlags(ctx, storetest.Admin, first, true, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := order(); !slices.Equal(got, []int64{first, second}) {
+		t.Errorf("sticky: %v", got)
+	}
+}
+
+func TestOverflowGoesToArchive(t *testing.T) {
+	s, dsn := storetest.Open(t, storetest.Relaxed())
+	storetest.Board(t, s, "kpop", func(b *board.Board) { b.ThreadLimit = 10 })
+	linked, first := post(t, s, store.NewPost{Body: "0"}), post(t, s, store.NewPost{Body: "1"})
+	code, err := s.NewLinkCode(ctx, storetest.Admin, "kpop", &linked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.LinkChat(ctx, code, -1, 0, "chat"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetThreadFlags(ctx, storetest.Admin, linked, false, false); err != nil {
+		t.Fatal(err)
+	}
+	for range 10 {
+		post(t, s, store.NewPost{Body: "x"})
+	}
+	if thread(t, s, linked).ArchivedAt != nil {
+		t.Error("the thread of the chat is archived")
+	}
+	if thread(t, s, first).ArchivedAt == nil {
+		t.Fatal("the oldest thread is not archived")
+	}
+	_, err = s.CreatePost(ctx, store.NewPost{Board: "kpop", ThreadID: first, Body: "x", Actor: alice, Poster: alice})
+	if _, ok := errors.AsType[board.Invalid](err); !ok {
+		t.Errorf("reply to the archive: %v", err)
+	}
+	sqlExec(t, dsn, `UPDATE threads SET archived_at = now() - interval '8 days' WHERE id = $1`, first)
+	sqlExec(t, dsn, `UPDATE posts SET created_at = now() - interval '8 days'`)
+	if err := s.Expire(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ThreadInfo(ctx, first); !errors.Is(err, board.ErrNotFound) {
+		t.Errorf("old archive: %v", err)
+	}
+	_, err = s.Moderate(ctx, storetest.Admin, first+1, store.Verdict{BanFor: time.Hour, Reason: "x"})
+	if _, ok := errors.AsType[board.Invalid](err); !ok {
+		t.Errorf("author data must be erased: %v", err)
+	}
+}
+
+func TestThreadPages(t *testing.T) {
+	const size = 3
+	s := storetest.New(t, storetest.Relaxed())
+	storetest.Board(t, s, "kpop", nil)
+	ids := []int64{post(t, s, store.NewPost{Body: "op"})}
+	for range 8 {
+		ids = append(ids, post(t, s, store.NewPost{ThreadID: ids[0], Body: "x"}))
+	}
+	for number, want := range [][]int64{{0, 6, 7, 8}, {0, 1, 2, 3}, {0, 4, 5, 6}, {0, 7, 8}} {
+		th, err := s.ThreadPage(ctx, ids[0], number, size)
+		if err != nil || th.Pages(size) != 3 || th.Replies() != 8 {
+			t.Fatalf("page %d: %+v, %v", number, th, err)
+		}
+		var got []int64
+		for _, p := range th.Posts {
+			got = append(got, p.ID-ids[0])
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("page %d: %v, want %v", number, got, want)
+		}
+	}
+	for _, number := range []int{-1, 4} {
+		if _, err := s.ThreadPage(ctx, ids[0], number, size); !errors.Is(err, board.ErrNotFound) {
+			t.Errorf("page %d: %v", number, err)
+		}
+	}
+	for i, id := range ids {
+		number, err := s.PageOf(ctx, ids[0], id, size)
+		if err != nil {
+			t.Fatal(err)
+		}
+		th, err := s.ThreadPage(ctx, ids[0], number, size)
+		if err != nil || !slices.ContainsFunc(th.Posts, func(p board.Post) bool { return p.ID == id }) {
+			t.Errorf("reply %d is not on page %d: %v", i, number, err)
+		}
+	}
+	if _, err := s.PageOf(ctx, ids[0], 999, size); !errors.Is(err, board.ErrNotFound) {
+		t.Errorf("a missing post: %v", err)
+	}
+	next, err := s.PostsAfter(ctx, ids[0], ids[2], 2)
+	if err != nil || len(next) != 2 || next[0].ID != ids[3] || next[1].ID != ids[4] {
+		t.Errorf("posts after: %+v, %v", next, err)
+	}
+}
+
+func TestBans(t *testing.T) {
+	s := storetest.New(t, storetest.Relaxed())
+	storetest.Board(t, s, "kpop", nil)
+	storetest.Board(t, s, "talk", nil)
+	moderator := &board.Staff{ID: 1, Name: "mod", Roles: map[string]board.Role{"kpop": board.Moderator}}
+	janitor := &board.Staff{ID: 2, Name: "jan", Roles: map[string]board.Role{"kpop": board.Janitor}}
+	op := post(t, s, store.NewPost{Body: "1", Actor: bob})
+	spam := post(t, s, store.NewPost{ThreadID: op, Body: "spam"})
+	elsewhere := post(t, s, store.NewPost{Board: "talk", Body: "spam"})
+	verdict := store.Verdict{DeleteAll: true, BanFor: time.Hour, Reason: "спам"}
+
+	if _, err := s.Moderate(ctx, janitor, spam, verdict); !errors.Is(err, board.ErrForbidden) {
+		t.Errorf("janitor bans: %v", err)
+	}
+	removed, err := s.Moderate(ctx, moderator, spam, verdict)
+	if err != nil || !slices.Equal(removed, []store.Removed{{PostID: spam, ThreadID: op}}) {
+		t.Fatalf("removed %v, %v", removed, err)
+	}
+	if got := thread(t, s, op).PostCount; got != 1 {
+		t.Errorf("post count %d", got)
+	}
+	if banned, ok := errors.AsType[board.Banned](s.CheckBan(ctx, alice, "kpop")); !ok || banned.Ban.Reason != "спам" {
+		t.Error("the ban does not work")
+	}
+	if err := s.CheckBan(ctx, alice, "talk"); err != nil {
+		t.Errorf("a board ban leaked: %v", err)
+	}
+	if _, err := s.Moderate(ctx, moderator, elsewhere, store.Verdict{Delete: true}); !errors.Is(err, board.ErrForbidden) {
+		t.Errorf("moderator of another board: %v", err)
+	}
+	if _, err := s.Moderate(ctx, storetest.Admin, elsewhere, store.Verdict{BanFor: time.Hour, Global: true, Reason: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CheckBan(ctx, alice, "talk"); err == nil {
+		t.Error("the global ban does not work")
+	}
+	bans, err := s.Bans(ctx, moderator.BoardsWith(board.Moderator))
+	if err != nil || len(bans) != 1 {
+		t.Fatalf("moderator sees %v, %v", bans, err)
+	}
+	if err := s.Unban(ctx, moderator, bans[0].ID); err != nil {
+		t.Error(err)
+	}
+	all, err := s.Bans(ctx, storetest.Admin.BoardsWith(board.Moderator))
+	if err != nil || len(all) != 1 {
+		t.Fatalf("admin sees %v, %v", all, err)
+	}
+	if err := s.Unban(ctx, moderator, all[0].ID); !errors.Is(err, board.ErrForbidden) {
+		t.Errorf("moderator lifts a global ban: %v", err)
+	}
+}
+
+func TestBannedFileDisappears(t *testing.T) {
+	s := storetest.New(t, storetest.Relaxed())
+	storetest.Board(t, s, "kpop", nil)
+	file := []store.Attachment{{FileID: saveFile(t, s, "a"), Name: "a.jpg"}}
+	first := post(t, s, store.NewPost{Body: "1", Files: file})
+	second := post(t, s, store.NewPost{Body: "2", Files: file})
+	if _, err := s.Moderate(ctx, storetest.Admin, first, store.Verdict{Delete: true, BanFiles: true}); err != nil {
+		t.Fatal(err)
+	}
+	if th := thread(t, s, second); th.FileCount != 0 || len(th.Posts[0].Files) != 0 {
+		t.Errorf("the copy is still there: %+v", th)
+	}
+	if _, err := s.CreatePost(ctx, store.NewPost{Board: "kpop", Subject: "s", Files: file, Staff: storetest.Admin}); err == nil {
+		t.Fatal("reattached banned file")
+	}
+	if err := s.UpdateThreadOP(ctx, storetest.Admin, "kpop", second, "s", "2", &file[0], false); err == nil {
+		t.Fatal("banned cover accepted")
+	}
+	var dropped []string
+	err := s.DropUnusedFiles(ctx, func(f board.File) error { dropped = append(dropped, f.SHA256[:1]); return nil })
+	if err != nil || !slices.Equal(dropped, []string{"a"}) {
+		t.Errorf("dropped %v, %v", dropped, err)
+	}
+	if _, err := s.SaveFile(ctx, testFile("a"), func() error { return nil }); err == nil {
+		t.Error("the file came back")
+	}
+}
+
+func TestUnusedFilesWaitAnHour(t *testing.T) {
+	s, dsn := storetest.Open(t, storetest.Relaxed())
+	storetest.Board(t, s, "kpop", nil)
+	used, unused := saveFile(t, s, "a"), saveFile(t, s, "b")
+	saveFile(t, s, "c")
+	post(t, s, store.NewPost{Body: "1", Files: []store.Attachment{{FileID: used, Name: "a.jpg"}}})
+	sqlExec(t, dsn, `UPDATE files SET touched_at = now() - interval '2 hours' WHERE id IN ($1, $2)`, used, unused)
+	var dropped []int64
+	if err := s.DropUnusedFiles(ctx, func(f board.File) error { dropped = append(dropped, f.ID); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(dropped, []int64{unused}) {
+		t.Errorf("dropped %v", dropped)
+	}
+}
+
+func TestDeleteOwn(t *testing.T) {
+	s, dsn := storetest.Open(t, storetest.Relaxed())
+	storetest.Board(t, s, "kpop", nil)
+	op := post(t, s, store.NewPost{Body: "1"})
+	reply := post(t, s, store.NewPost{ThreadID: op, Body: "2", Actor: bob})
+	refuse := func(id int64, who []byte) {
+		t.Helper()
+		if _, err := s.DeleteOwn(ctx, id, who); err == nil {
+			t.Errorf("%s deleted %d", who, id)
+		}
+	}
+	refuse(reply, alice)
+	refuse(reply, nil)
+	refuse(op, alice)
+	sqlExec(t, dsn, `UPDATE posts SET created_at = now() - interval '2 hours' WHERE id = $1`, reply)
+	refuse(reply, bob)
+}
+
+func TestStaffAccounts(t *testing.T) {
+	s := storetest.New(t, storetest.Relaxed())
+	storetest.Board(t, s, "kpop", nil)
+	const password = "correct horse battery"
+	if err := s.CreateAccount(ctx, nil, "mina", password, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Login(ctx, "mina", "wrong"); !errors.Is(err, board.ErrForbidden) {
+		t.Errorf("wrong password: %v", err)
+	}
+	if _, err := s.Login(ctx, "nobody", password); !errors.Is(err, board.ErrForbidden) {
+		t.Errorf("unknown name: %v", err)
+	}
+	token, err := s.Login(ctx, "mina", password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mina, err := s.StaffByToken(ctx, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetRole(ctx, storetest.Admin, mina.ID, "kpop", board.Moderator); err != nil {
+		t.Fatal(err)
+	}
+	if mina, err = s.StaffByToken(ctx, token); err != nil || mina.RoleOn("kpop") != board.Moderator {
+		t.Errorf("role: %+v, %v", mina, err)
+	}
+	if err := s.SetPassword(ctx, "mina", password+"!"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.StaffByToken(ctx, token); !errors.Is(err, board.ErrNotFound) {
+		t.Errorf("a session outlived the password: %v", err)
+	}
+}
+
+func TestStaffOnlyBoardIsHidden(t *testing.T) {
+	s := storetest.New(t, storetest.Relaxed())
+	storetest.Board(t, s, "kpop", nil)
+	storetest.Board(t, s, "mods", func(b *board.Board) { b.StaffOnly = true })
+	open := post(t, s, store.NewPost{Body: "1"})
+	secret := post(t, s, store.NewPost{Board: "mods", Body: ">>1 look", Staff: storetest.Admin})
+	if got := thread(t, s, open).Posts[0].Replies; len(got) != 0 {
+		t.Errorf("a public post shows a hidden reply: %v", got)
+	}
+	leak := post(t, s, store.NewPost{ThreadID: open, Body: ">>2"})
+	p, err := s.Post(ctx, leak)
+	if err != nil || len(p.Links) != 0 {
+		t.Errorf("a link to a hidden post %d: %v, %v", secret, p.Links, err)
+	}
+	page, err := s.BoardPage(ctx, board.All, 1)
+	if err != nil || len(page.Threads) != 1 {
+		t.Errorf("all: %+v, %v", page, err)
+	}
+	_, err = s.CreatePost(ctx, store.NewPost{Board: "mods", Subject: "s", Body: "b", Actor: bob, Poster: bob})
+	if !errors.Is(err, board.ErrNotFound) {
+		t.Errorf("visitor posts to a hidden board: %v", err)
+	}
+}
+
+func TestReports(t *testing.T) {
+	s := storetest.New(t, storetest.Relaxed())
+	storetest.Board(t, s, "kpop", nil)
+	id := post(t, s, store.NewPost{Body: "1"})
+	for _, who := range [][]byte{alice, bob, bob} {
+		if err := s.Report(ctx, id, who, "спам"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reports, err := s.Reports(ctx, nil)
+	if err != nil || len(reports) != 1 || len(reports[0].Reasons) != 2 {
+		t.Fatalf("reports %+v, %v", reports, err)
+	}
+	if other, _ := s.Reports(ctx, []string{"talk"}); len(other) != 0 {
+		t.Error("reports leaked to another board")
+	}
+	if err := s.DismissReports(ctx, storetest.Admin, id); err != nil {
+		t.Fatal(err)
+	}
+	if reports, _ = s.Reports(ctx, nil); len(reports) != 0 {
+		t.Error("reports are still there")
+	}
+	if entries, err := s.ModLog(ctx, nil); err != nil || entries[0].Action != "Жалобы отклонены" {
+		t.Errorf("log %+v, %v", entries, err)
+	}
+}
+
+func TestSettings(t *testing.T) {
+	s, dsn := storetest.Open(t, board.DefaultSettings())
+	storetest.Board(t, s, "kpop", nil)
+	next := s.Settings()
+	next.Posting, next.MaxFileMB = false, 7
+	if err := s.SaveSettings(ctx, storetest.Admin, next); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := s.ModLog(ctx, nil)
+	if err != nil || entries[0].Detail != "max_file_mb: 40 → 7, posting: true → false" {
+		t.Errorf("log %+v, %v", entries[0], err)
+	}
+	n := store.NewPost{Board: "kpop", Subject: "s", Body: "b", Actor: alice, Poster: alice}
+	if _, ok := errors.AsType[board.Invalid](func() error { _, err := s.CreatePost(ctx, n); return err }()); !ok {
+		t.Error("a visitor posted while posting is closed")
+	}
+	n.Staff = storetest.Admin
+	if _, err := s.CreatePost(ctx, n); err != nil {
+		t.Errorf("staff: %v", err)
+	}
+
+	sqlExec(t, dsn, `UPDATE settings SET data = data - 'live'`)
+	again, err := store.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	if got := again.Settings(); got != next {
+		t.Errorf("after a restart: %+v", got)
+	}
+	next.ImageQuality = 5
+	if _, ok := errors.AsType[board.Invalid](s.SaveSettings(ctx, storetest.Admin, next)); !ok {
+		t.Error("bad quality was accepted")
+	}
+}
+
+// A post is deleted while its copy is being recorded. The copy must always end up queued for removal.
+func TestDeleteDuringDelivery(t *testing.T) {
+	s := storetest.New(t, storetest.Relaxed())
+	storetest.Board(t, s, "kpop", nil)
+	code, err := s.NewLinkCode(ctx, storetest.Admin, "kpop", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.LinkChat(ctx, code, -1, 0, "chat"); err != nil {
+		t.Fatal(err)
+	}
+	op, err := s.ChatThread(ctx, "kpop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 40 {
+		id := post(t, s, store.NewPost{ThreadID: op, Body: "x"})
+		message := int64(1000 + 3*i)
+		done := make(chan error, 1)
+		go func() {
+			_, err := s.PartSent(ctx, store.Delivery{ChatID: -1, PostID: &id}, []int64{message, message + 1, message + 2})
+			done <- err
+		}()
+		if _, err := s.Moderate(ctx, storetest.Admin, id, store.Verdict{Delete: true}); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The queue holds one removal for every copy.
+	if q, err := s.TelegramQueue(ctx); err != nil || q.Waiting != 120 {
+		t.Errorf("waiting %d, want 120, %v", q.Waiting, err)
+	}
+}
+
+func TestEditOpeningPost(t *testing.T) {
+	s := storetest.New(t, storetest.Relaxed())
+	storetest.Board(t, s, "kpop", nil)
+	a := post(t, s, store.NewPost{Body: "a"})
+	b := post(t, s, store.NewPost{Body: "b"})
+	id := post(t, s, store.NewPost{Body: fmt.Sprintf(">>%d\n/roll 1-6", a)})
+	read := func(id int64) board.Post {
+		t.Helper()
+		p, err := s.Post(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	before := read(id)
+	edit := func(body string, att *store.Attachment, remove bool) error {
+		return s.UpdateThreadOP(ctx, storetest.Admin, "kpop", id, "edited", body, att, remove)
+	}
+	if err := edit(fmt.Sprintf("/roll 10-15\n>>%d\n/roll 1-6", b), nil, false); err != nil {
+		t.Fatal(err)
+	}
+	p := read(id)
+	if len(p.Links) != 1 || p.Links[b].PostID != b || len(read(a).Replies) != 0 || len(read(b).Replies) != 1 {
+		t.Fatalf("links %+v", p.Links)
+	}
+	if len(p.Rolls) != 2 || p.Rolls[0] < 10 || p.Rolls[0] > 15 || p.Rolls[1] != before.Rolls[0] {
+		t.Fatalf("rolls %v", p.Rolls)
+	}
+	if err := edit("", &store.Attachment{FileID: saveFile(t, s, "a"), Name: "a.jpg"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := edit("", nil, false); err != nil {
+		t.Fatal(err)
+	}
+	version := s.Changes()
+	if _, ok := errors.AsType[board.Invalid](edit("", nil, true)); !ok {
+		t.Fatal("empty opening post accepted")
+	}
+	if s.Changes() != version || len(read(id).Files) != 1 || len(read(b).Replies) != 0 || len(read(id).Rolls) != 0 {
+		t.Fatal("inconsistent edit or rollback")
+	}
+}
+
+func TestMaskedMentions(t *testing.T) {
+	s := storetest.New(t, storetest.Relaxed())
+	storetest.Board(t, s, "kpop", nil)
+	settings := s.Settings()
+	settings.MaskMentions = false
+	if err := s.SaveSettings(ctx, storetest.Admin, settings); err != nil {
+		t.Fatal(err)
+	}
+	const body = "текст (@alice_name), @A123!\n**@bob321** test@example.com https://example.com/@public @ab…e"
+	id := post(t, s, store.NewPost{Subject: "@theme", Body: body, Author: "@writer", Telegram: &store.TelegramOrigin{ChatID: 42, MessageIDs: []int64{1}}})
+	if p, err := s.Post(ctx, id); err != nil || p.Body != body {
+		t.Fatalf("disabled: %+v %v", p, err)
+	}
+	settings.MaskMentions = true
+	if err := s.SaveSettings(ctx, storetest.Admin, settings); err != nil {
+		t.Fatal(err)
+	}
+	const want = "текст (@al*******e), @A1*3!\n**@bo***1** test@example.com https://example.com/@public @ab…e"
+	p, err := s.Post(ctx, id)
+	if err != nil || p.Body != want || p.Author != "@wr***r" {
+		t.Fatalf("post: %+v %v", p, err)
+	}
+	th, err := s.ThreadPage(ctx, id, 0, 10)
+	if err != nil || th.Subject != "@th**e" || th.Posts[0].Body != want {
+		t.Fatalf("thread: %+v %v", th, err)
+	}
+	for query, count := range map[string]int{"alice_name": 0, "theme": 0, "текст": 1, "@al*******e": 1} {
+		hits, err := s.Search(ctx, board.All, 0, 0, query)
+		if err != nil || len(hits) != count || count > 0 && (hits[0].Body != want || hits[0].Subject != "@th**e") {
+			t.Fatalf("search %s: %+v %v", query, hits, err)
+		}
+	}
+}
+
+func TestCoverEditPreservesMaskedText(t *testing.T) {
+	s := storetest.New(t, storetest.Relaxed())
+	storetest.Board(t, s, "kpop", nil)
+	id := post(t, s, store.NewPost{Subject: "@subject", Body: "@original"})
+	th, err := s.ThreadPage(ctx, id, 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cover := store.Attachment{FileID: saveFile(t, s, "b"), Name: "cover.jpg"}
+	if err := s.UpdateThreadOP(ctx, storetest.Admin, "kpop", id, th.Subject, th.Posts[0].Body, &cover, false); err != nil {
+		t.Fatal(err)
+	}
+	settings := s.Settings()
+	settings.MaskMentions = false
+	if err := s.SaveSettings(ctx, storetest.Admin, settings); err != nil {
+		t.Fatal(err)
+	}
+	th, err = s.ThreadPage(ctx, id, 0, 10)
+	if err != nil || th.Subject != "@subject" || th.Posts[0].Body != "@original" || len(th.Posts[0].Files) != 1 {
+		t.Fatalf("cover edit: %+v %v", th, err)
+	}
+}
+
+func TestBackgroundWritesKeepFragments(t *testing.T) {
+	s := storetest.New(t, storetest.Relaxed())
+	storetest.Board(t, s, "kpop", nil)
+	version := s.Changes()
+	saveFile(t, s, "b")
+	if err := s.SaveUpdates(ctx, []store.Update{{UpdateID: 1, ChatID: 2, Payload: []byte("{}")}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Expire(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if s.Changes() != version {
+		t.Fatal("background work invalidated pages")
+	}
+	post(t, s, store.NewPost{Body: "visible"})
+	if s.Changes() == version {
+		t.Fatal("new post left stale pages")
+	}
+}
+
+func TestSearchLiteral(t *testing.T) {
+	s := storetest.New(t, storetest.Relaxed())
+	storetest.Board(t, s, "kpop", nil)
+	storetest.Board(t, s, "private", func(b *board.Board) { b.StaffOnly = true })
+	const needle = `abc%_\`
+	id := post(t, s, store.NewPost{Subject: needle, Body: needle})
+	post(t, s, store.NewPost{ThreadID: id, Body: "abcXX"})
+	post(t, s, store.NewPost{Board: "private", Staff: storetest.Admin, Body: needle})
+	for _, q := range []string{needle, "%", "_", `\`, "ABC%"} {
+		hits, err := s.Search(ctx, board.All, 0, 0, q)
+		if err != nil || len(hits) != 1 || hits[0].PostID != id {
+			t.Fatalf("%q: %v %v", q, hits, err)
+		}
+	}
+}
+
+func BenchmarkSearch(b *testing.B) {
+	s, dsn := storetest.Open(b, storetest.Relaxed())
+	storetest.Board(b, s, "kpop", nil)
+	conn, err := pgx.Connect(b.Context(), dsn)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	_, err = conn.Exec(b.Context(), `
+		INSERT INTO threads (id,board,subject) SELECT i,'kpop','Тема ' || i FROM generate_series(1,150000,100) i;
+		INSERT INTO posts (id,thread_id,body,source)
+		SELECT i,1+(i-1)/100*100,repeat('Тестовое сообщение ',5)||i,'web' FROM generate_series(1,150000) i;
+		ANALYZE posts; ANALYZE threads;`)
+	if err != nil {
+		b.Fatal(err)
+	}
+	for _, q := range []string{"нетсовпадений", "сообщение"} {
+		b.Run(q, func(b *testing.B) {
+			for b.Loop() {
+				if _, err := s.Search(b.Context(), board.All, 0, 0, q); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
