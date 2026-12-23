@@ -1,0 +1,267 @@
+package web
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strconv"
+
+	"github.com/a-h/templ"
+
+	"github.com/rawizhere/kpmchan/internal/board"
+	"github.com/rawizhere/kpmchan/internal/web/view"
+)
+
+const homeThreads = 12
+
+var allBoards = board.Board{Slug: board.All, Title: "Все доски", Accent: "silver"}
+
+func (s *Server) home(w http.ResponseWriter, r *http.Request, v *visitor) error {
+	latest, err := s.cards(r.Context(), "home", board.All, homeThreads)
+	if err != nil {
+		return err
+	}
+	return s.show(w, r, http.StatusOK, view.Home(s.page(v, ""), latest.html))
+}
+
+func (s *Server) cards(ctx context.Context, key, slug string, limit int) (fragment, error) {
+	return s.fragment(ctx, key, func(ctx context.Context) (fragment, templ.Component, error) {
+		threads, err := s.Store.Catalog(ctx, slug, limit)
+		return fragment{}, view.Cards(threads, s.Store.Boards(), slug == board.All), err
+	})
+}
+
+func (s *Server) addSlash(w http.ResponseWriter, r *http.Request, v *visitor) error {
+	b, err := s.boardOrAll(v, r.PathValue("board"))
+	if err != nil {
+		return err
+	}
+	http.Redirect(w, r, "/"+b.Slug+"/", http.StatusMovedPermanently)
+	return nil
+}
+
+func (s *Server) boardOrAll(v *visitor, slug string) (board.Board, error) {
+	if slug == board.All {
+		return allBoards, nil
+	}
+	return s.findBoard(v, slug)
+}
+
+func (s *Server) boardFrame(v *visitor, b board.Board) view.Page {
+	p := s.page(v, "/"+b.Slug+"/ "+b.Title)
+	p.Accent, p.Current, p.Description = b.Accent, b.Slug, b.Description
+	return p
+}
+
+func (s *Server) boardPage(w http.ResponseWriter, r *http.Request, v *visitor) error {
+	b, err := s.boardOrAll(v, r.PathValue("board"))
+	if err != nil {
+		return err
+	}
+	number := 1
+	if q := r.URL.Query().Get("page"); q != "" {
+		if number, err = strconv.Atoi(q); err != nil {
+			return board.ErrNotFound
+		}
+	}
+	page, err := s.fragment(r.Context(), fmt.Sprintf("board/%s/%d", b.Slug, number), func(ctx context.Context) (fragment, templ.Component, error) {
+		page, err := s.Store.BoardPage(ctx, b.Slug, number)
+		return fragment{pages: page.Total}, view.Previews(page.Threads, s.site.Location), err
+	})
+	if err != nil {
+		return err
+	}
+	var form *view.Form
+	if b.Slug != board.All && s.canPost(v, b) {
+		if form, err = s.form(r.Context(), v, b, 0); err != nil {
+			return err
+		}
+	}
+	return s.show(w, r, http.StatusOK, view.Board(s.boardFrame(v, b), b, number, page.pages, page.html, form))
+}
+
+func (s *Server) catalog(w http.ResponseWriter, r *http.Request, v *visitor) error {
+	b, err := s.boardOrAll(v, r.PathValue("board"))
+	if err != nil {
+		return err
+	}
+	threads, err := s.cards(r.Context(), "catalog/"+b.Slug, b.Slug, board.CatalogSize)
+	if err != nil {
+		return err
+	}
+	return s.show(w, r, http.StatusOK, view.Catalog(s.boardFrame(v, b), b, threads.html))
+}
+
+// thread also serves the catalog: ServeMux cannot tell /{board}/catalog from /posts/{id}.
+func (s *Server) thread(w http.ResponseWriter, r *http.Request, v *visitor) error {
+	if r.PathValue("thread") == "catalog" {
+		return s.catalog(w, r, v)
+	}
+	id, err := pathID(r, "thread")
+	if err != nil {
+		return err
+	}
+	size, number := s.Store.Settings().ThreadTail, 0
+	query := r.URL.Query()
+	if query.Has("post") {
+		return s.findPost(w, r, v, id, size)
+	}
+	if query.Has("page") {
+		if number, err = strconv.Atoi(query.Get("page")); err != nil || number < 1 {
+			return board.ErrNotFound
+		}
+	}
+	posts, err := s.fragment(r.Context(), fmt.Sprintf("thread/%d/%d/%d", id, number, size), func(ctx context.Context) (fragment, templ.Component, error) {
+		t, err := s.Store.ThreadPage(ctx, id, number, size)
+		content := view.Posts(t, number, size, s.site.Location)
+		sizeHint := postsSizeHint(t.Posts)
+		t.Posts = slices.Clone(t.Posts[:min(1, len(t.Posts))])
+		return fragment{thread: t, size: sizeHint}, content, err
+	})
+	if err != nil {
+		return err
+	}
+	t := posts.thread
+	b, err := s.findBoard(v, t.Board)
+	if err != nil {
+		return err
+	}
+	if r.PathValue("board") != b.Slug {
+		return seeOther(w, r, view.ThreadPath(t, number))
+	}
+	p := s.page(v, view.PageTitle(t))
+	p.ThreadID = t.ID
+	p.Accent, p.Current = b.Accent, b.Slug
+	if len(t.Posts) > 0 {
+		op := t.Posts[0]
+		p.Description = view.Excerpt(op.Body, 200)
+		if len(op.Files) > 0 && op.Files[0].ThumbExt != "" && !op.Files[0].Spoiler && !b.NSFW {
+			p.Image = "/thumb/" + op.Files[0].ThumbName()
+		}
+	}
+	var form *view.Form
+	if s.canPost(v, b) && t.ArchivedAt == nil && (!t.Locked || v.staff.RoleOn(b.Slug) >= board.Moderator) {
+		if form, err = s.form(r.Context(), v, b, t.ID); err != nil {
+			return err
+		}
+		if reply, err := strconv.ParseInt(query.Get("reply"), 10, 64); err == nil && reply > 0 {
+			form.Body = fmt.Sprintf(">>%d\n", reply)
+		}
+	}
+	return s.show(w, r, http.StatusOK, view.Thread(p, b, t, view.Pager{Number: number, Total: t.Pages(size)}, posts.html, form, s.Store.Settings().Live))
+}
+
+// findPost sends links to single posts to the page that shows them now.
+func (s *Server) findPost(w http.ResponseWriter, r *http.Request, v *visitor, threadID int64, size int) error {
+	t, err := s.Store.ThreadInfo(r.Context(), threadID)
+	if err != nil {
+		return err
+	}
+	if _, err := s.findBoard(v, t.Board); err != nil {
+		return err
+	}
+	id, err := strconv.ParseInt(r.URL.Query().Get("post"), 10, 64)
+	if err != nil {
+		return board.ErrNotFound
+	}
+	number, err := s.Store.PageOf(r.Context(), t.ID, id, size)
+	if errors.Is(err, board.ErrNotFound) {
+		// Without a new fragment the browser keeps the old one, and app.js would look for the post again.
+		return seeOther(w, r, view.ThreadPath(t, 0)+"#content")
+	}
+	if err != nil {
+		return err
+	}
+	return seeOther(w, r, fmt.Sprintf("%s#p%d", view.ThreadPath(t, number), id))
+}
+
+func (s *Server) canPost(v *visitor, b board.Board) bool {
+	return v.staff.CanPost(b) && (s.Store.Settings().Posting || v.staff.RoleOn(b.Slug) >= board.Janitor)
+}
+
+// form prepares an empty posting form and a captcha when the visitor has no credits left.
+func (s *Server) form(ctx context.Context, v *visitor, b board.Board, threadID int64) (*view.Form, error) {
+	settings := s.Store.Settings()
+	f := &view.Form{
+		Board: b, ThreadID: threadID, IsStaff: v.staff.RoleOn(b.Slug) >= board.Janitor,
+		Names: settings.Names, Icons: settings.Icons, Stickers: settings.Stickers && settings.StickerPack != "", Files: settings.Uploads && b.MaxFiles > 0, AudioVideo: settings.AudioVideo, MaxFileMB: settings.MaxFileMB,
+	}
+	if f.IsStaff {
+		return f, nil
+	}
+	f.CaptchaID = s.Captcha.Issue()
+	if v.poster == nil {
+		f.NeedCaptcha = settings.Captcha
+		return f, nil
+	}
+	has, err := s.Store.HasPass(ctx, v.poster, threadID == 0)
+	f.NeedCaptcha = !has
+	return f, err
+}
+
+// visiblePost loads a post and checks access to its board.
+func (s *Server) visiblePost(r *http.Request, v *visitor) (board.Post, error) {
+	id, err := pathID(r, "id")
+	if err != nil {
+		return board.Post{}, err
+	}
+	p, err := s.Store.Post(r.Context(), id)
+	if err != nil {
+		return p, err
+	}
+	_, err = s.findBoard(v, p.Board)
+	return p, err
+}
+
+func (s *Server) ownPosts(w http.ResponseWriter, r *http.Request, v *visitor) error {
+	w.Header().Set("Cache-Control", "private, no-store")
+	ids := []string{}
+	if v.poster != nil {
+		var boards []string
+		for _, b := range s.Store.Boards() {
+			if v.staff.CanView(b) {
+				boards = append(boards, b.Slug)
+			}
+		}
+		var err error
+		ids, err = s.Store.OwnPosts(r.Context(), v.poster, boards)
+		if err != nil {
+			return err
+		}
+	}
+	writeJSON(w, r, http.StatusOK, ids)
+	return nil
+}
+
+func (s *Server) postActions(w http.ResponseWriter, r *http.Request, v *visitor) error {
+	p, err := s.visiblePost(r, v)
+	if err != nil {
+		return err
+	}
+	t, err := s.Store.ThreadInfo(r.Context(), p.ThreadID)
+	if err != nil {
+		return err
+	}
+	w.Header().Set("X-Robots-Tag", "noindex")
+	canDelete, err := s.Store.CanDeleteOwn(r.Context(), p, t, v.poster)
+	if err != nil {
+		return err
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	page := s.page(v, fmt.Sprintf("Пост №%d", p.ID))
+	if r.URL.Query().Has("menu") {
+		return s.show(w, r, http.StatusOK, view.PostActionForms(page, p, t, canDelete))
+	}
+	return s.show(w, r, http.StatusOK, view.PostActions(page, p, t, canDelete))
+}
+
+// embed is the fragment shown when the visitor points at a link to another post.
+func (s *Server) embed(w http.ResponseWriter, r *http.Request, v *visitor) error {
+	p, err := s.visiblePost(r, v)
+	if err != nil {
+		return err
+	}
+	return s.show(w, r, http.StatusOK, view.Post(p, s.site.Location))
+}

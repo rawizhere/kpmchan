@@ -1,0 +1,75 @@
+package view
+
+import (
+	"github.com/rawizhere/kpmchan/internal/board"
+	"strings"
+)
+
+func searchLink(p Page) string {
+	if p.ThreadID > 0 {
+		return "/posts/search?scope=thread&thread=" + num(p.ThreadID)
+	}
+	if p.Current != "" {
+		return "/posts/search?scope=" + p.Current
+	}
+	return "/posts/search"
+}
+
+func snippet(body, q string) string {
+	text := []rune(body)
+	if len(text) <= 210 {
+		return body
+	}
+	start := 0
+	if offset := strings.Index(strings.ToLower(body), strings.ToLower(q)); offset > 0 {
+		start = max(0, len([]rune(strings.ToLower(body)[:offset]))-45)
+	}
+	end := min(len(text), start+210)
+	result := string(text[start:end])
+	if start > 0 {
+		result = "…" + result
+	}
+	if end < len(text) {
+		result += "…"
+	}
+	return result
+}
+
+templ Search(p Page, scope, q string, hits []board.SearchHit, next string) {
+	@Layout(p) {
+		<main id="content" class="search-page">
+			<h1>{ tr(ctx, "Поиск") }</h1>
+			<form method="get" action="/posts/search" class="search-form">
+				if p.ThreadID>0 {
+					<input type="hidden" name="thread" value={ num(p.ThreadID) }/>
+				}
+				<input type="search" name="q" value={ q } aria-label={ tr(ctx, "Текст или тема") } placeholder={ tr(ctx, "Текст поста или тема треда") } maxlength="120" required autofocus/>
+				<select name="scope" aria-label={ tr(ctx, "Где искать") }>
+					if p.ThreadID>0 {
+						<option value="thread" selected?={ scope=="thread" }>{ tr(ctx, "В этом треде") }</option>
+					}
+					<option value="all" selected?={ scope==board.All }>{ tr(ctx, "Все публичные доски") }</option>
+					for _,c:=range p.categories() {
+						for _,b:=range c.Boards {
+							<option value={ b.Slug } selected?={ scope==b.Slug }>/{ b.Slug }/ { b.Title }</option>
+						}
+					}
+				</select>
+				<button>{ tr(ctx, "Найти") }</button>
+			</form>
+			if q!="" && len(hits)==0 {
+				<p class="empty">{ tr(ctx, "Ничего не найдено.") }</p>
+			}
+			for _,hit:=range hits {
+				<article>
+					<a href={ templ.SafeURL(hit.Path()) }>/{ hit.Board }/ · { hit.Subject } · №{ num(hit.PostID) }</a>
+					@stamp(hit.CreatedAt, p.Location)
+					<p>{ snippet(hit.Body,q) }</p>
+				</article>
+			}
+			if next!="" {
+				<a href={ templ.SafeURL(next) }>{ tr(ctx, "Более ранние результаты ↓") }</a>
+			}
+		</main>
+	}
+}

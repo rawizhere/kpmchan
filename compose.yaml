@@ -1,0 +1,36 @@
+services:
+  app:
+    image: kpmchan
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://chan:${POSTGRES_PASSWORD:?set it in .env}@db:5432/chan?sslmode=disable
+    ports: ["127.0.0.1:8080:8080"]
+    volumes: ["media:/data"]
+    depends_on:
+      db: {condition: service_healthy}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    mem_limit: 1500m
+    stop_grace_period: 30s
+
+  db:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: chan
+      POSTGRES_DB: chan
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env}
+    volumes: ["db:/var/lib/postgresql"]
+    shm_size: 128m
+    healthcheck:
+      test: [CMD, pg_isready, -U, chan]
+      interval: 5s
+      retries: 10
+
+volumes:
+  db:
+  media:

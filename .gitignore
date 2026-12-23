@@ -1,0 +1,10 @@
+.DS_Store
+.env
+/chan
+/data/
+*_templ.go
+*.test
+*.out
+!internal/web/static/icons/
+!internal/web/static/icons/*.png
+node_modules/

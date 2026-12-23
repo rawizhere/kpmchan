@@ -1,0 +1,485 @@
+package view
+
+import (
+	"fmt"
+	"github.com/rawizhere/kpmchan/internal/board"
+	"github.com/rawizhere/kpmchan/internal/store"
+	"strings"
+)
+
+templ Login(p Page, name, message string) {
+	@Layout(p) {
+		<main id="content">
+			<section class="narrow login">
+				<h1>Вход для команды</h1>
+				<form method="post" action="/staff/login">
+					<p class="error" role="alert" hidden?={ message == "" }>{ message }</p>
+					<label>
+						Имя
+						<input name="name" value={ name } required autocomplete="username"/>
+					</label>
+					<label>
+						Пароль
+						<input type="password" name="password" required autocomplete="current-password"/>
+					</label>
+					<button>Войти</button>
+				</form>
+			</section>
+		</main>
+	}
+}
+
+templ staffPage(p Page, heading string) {
+	@Layout(p) {
+		<main id="content" class="staff">
+			<nav class="tabs" aria-label="Панель">
+				<a
+					href="/staff"
+					if heading == "Жалобы" {
+						aria-current="page"
+					}
+				>Жалобы</a>
+				<a
+					href="/staff/bans"
+					if heading == "Баны" {
+						aria-current="page"
+					}
+				>Баны</a>
+				<a
+					href="/staff/log"
+					if heading == "Журнал" {
+						aria-current="page"
+					}
+				>Журнал</a>
+				<a
+					href="/staff/boards"
+					if heading == "Доски" || strings.HasPrefix(heading, "Настройки /") {
+						aria-current="page"
+					}
+				>Доски</a>
+				if p.Staff.IsAdmin {
+					<a
+						href="/staff/accounts"
+						if heading == "Команда" {
+							aria-current="page"
+						}
+					>Команда</a>
+					<a
+						href="/staff/settings"
+						if heading == "Настройки сайта" {
+							aria-current="page"
+						}
+					>Настройки</a>
+				}
+				<form method="post" action="/staff/logout"><button class="link">Выйти</button></form>
+			</nav>
+			<h1>{ heading }</h1>
+			{ children... }
+		</main>
+	}
+}
+
+templ Reports(p Page, reports []board.Report) {
+	@staffPage(p, "Жалобы") {
+		if len(reports) == 0 {
+			<p class="empty">Жалоб нет.</p>
+		}
+		<ul class="rows">
+			for _, r := range reports {
+				<li>
+					<p>
+						<a href={ templ.SafeURL("/posts/" + num(r.PostID)) }>/{ r.Board }/ №{ num(r.PostID) }</a>
+						@stamp(r.CreatedAt, p.Location)
+						<span class="tag">{ plural(ctx, len(r.Reasons), "жалоба", "жалобы", "жалоб") }</span>
+					</p>
+					<p>{ strings.Join(r.Reasons, "; ") }</p>
+					<blockquote>{ Excerpt(r.Body, 300) }</blockquote>
+				</li>
+			}
+		</ul>
+	}
+}
+
+func scope(slug *string) string {
+	if slug == nil {
+		return "весь сайт"
+	}
+	return "/" + *slug + "/"
+}
+
+templ Bans(p Page, bans []board.Ban) {
+	@staffPage(p, "Баны") {
+		if len(bans) == 0 {
+			<p class="empty">Активных банов нет.</p>
+		}
+		<ul class="rows">
+			for _, b := range bans {
+				<li>
+					<p>
+						<strong>{ scope(b.Board) }</strong> до
+						@stamp(b.ExpiresAt, p.Location)
+						, выдал { b.CreatedBy }
+						if b.PostID != nil {
+							за №{ num(*b.PostID) }
+						}
+					</p>
+					<p>{ b.Reason }</p>
+					<form method="post" action={ templ.SafeURL("/staff/bans/" + num(b.ID) + "/lift") }><button>Снять</button></form>
+				</li>
+			}
+		</ul>
+	}
+}
+
+templ ModLog(p Page, entries []board.LogEntry) {
+	@staffPage(p, "Журнал") {
+		<div class="scroll">
+			<table>
+				<thead><tr><th>Когда</th><th>Кто</th><th>Где</th><th>Что</th><th>Пост</th><th>Подробности</th></tr></thead>
+				<tbody>
+					for _, e := range entries {
+						<tr>
+							<td>
+								@stamp(e.CreatedAt, p.Location)
+							</td>
+							<td>{ e.Staff }</td>
+							<td>{ scope(e.Board) }</td>
+							<td>{ e.Action }</td>
+							<td>
+								if e.PostID != nil {
+									{ num(*e.PostID) }
+								}
+							</td>
+							<td>{ e.Detail }</td>
+						</tr>
+					}
+				</tbody>
+			</table>
+		</div>
+	}
+}
+
+templ StaffBoards(p Page, blank board.Board) {
+	@staffPage(p, "Доски") {
+		<ul class="rows">
+			for _, b := range p.Boards {
+				if p.Staff.RoleOn(b.Slug) >= board.Owner {
+					<li><a href={ templ.SafeURL("/staff/boards/" + b.Slug) }>/{ b.Slug }/ { b.Title }</a></li>
+				}
+			}
+		</ul>
+		if p.Staff.IsAdmin {
+			<h2>Новая доска</h2>
+			@boardForm(blank, true, "")
+		}
+	}
+}
+
+// Telegram is the bridge block of the board settings. Bridge is nil when no chat is linked.
+type Telegram struct {
+	HasToken   bool
+	Mode       board.TelegramMode
+	BotName    string
+	Bridge     *store.Bridge
+	Code       string
+	Queue      store.QueueState
+	Pinned     []board.Thread
+	ChatThread *board.Thread
+	ChatOP     *board.Post
+}
+
+func (t Telegram) linked() bool { return t.Bridge != nil && t.Bridge.Linked() }
+
+// status explains why the bridge is idle, or returns "".
+func (t Telegram) status() string {
+	switch {
+	case !t.HasToken:
+		return "Бот не настроен: на сервере не задан TELEGRAM_BOT_TOKEN."
+	case t.Mode == board.TelegramOff:
+		return "Интеграция выключена в настройках сайта. Новые посты с доски в чат не попадут."
+	case t.Mode == board.TelegramPause:
+		return "Интеграция на паузе. Сообщения копятся в очереди и уйдут после включения."
+	case t.BotName == "":
+		return "Бот ещё не подключился к Telegram. Если это надолго, проверьте токен и журнал сервера."
+	}
+	return ""
+}
+
+templ StaffBoard(p Page, b board.Board, message string, tg Telegram) {
+	@staffPage(p, "Настройки /"+b.Slug+"/") {
+		@boardForm(b, false, message)
+		if !b.StaffOnly {
+			@telegram(p, b, tg)
+		}
+	}
+}
+
+templ telegram(p Page, b board.Board, tg Telegram) {
+	<section class="narrow">
+		<h2>Telegram</h2>
+		if tg.status() != "" {
+			<p>{ tg.status() }</p>
+		}
+		if tg.linked() {
+			<p>Подключён чат «{ tg.Bridge.ChatTitle }».</p>
+			<p>
+				В очереди: { fmt.Sprint(tg.Queue.Waiting) }. Не доставлено: { fmt.Sprint(tg.Queue.Failed) }.
+				if tg.Queue.LastError != "" {
+					Последняя ошибка: { tg.Queue.LastError }
+				}
+			</p>
+			if p.Staff.IsAdmin {
+				if tg.Queue.Failed > 0 {
+					<form method="post" action="/staff/telegram/retry"><button>Повторить недоставленное</button></form>
+				}
+				@bridgeForm(b.Slug, tg.Bridge.BridgeOptions, tg.Pinned)
+				if tg.ChatThread != nil && tg.ChatOP != nil {
+					@chatThreadAppearance(b.Slug, *tg.ChatThread, *tg.ChatOP)
+				}
+				<form method="post" action={ templ.SafeURL("/staff/boards/" + b.Slug + "/telegram/unlink") }><button class="danger">Отключить чат</button></form>
+			}
+		} else if p.Staff.IsAdmin && tg.Mode == board.TelegramOn && tg.BotName != "" {
+			if tg.Code != "" {
+				<p>Отправьте в чат от имени админа чата, код действует 15 минут:</p>
+				<pre><code>/link{ "@" + tg.BotName } { tg.Code }</code></pre>
+			}
+			<ol>
+				<li>У { "@BotFather" } выключите privacy mode бота (/setprivacy), иначе бот не увидит сообщения.</li>
+				<li>Добавьте { "@" + tg.BotName } в чат и дайте право удалять сообщения.</li>
+				<li>Получите код и отправьте его в чат или в нужную тему форума.</li>
+			</ol>
+			<form method="post" action={ templ.SafeURL("/staff/boards/" + b.Slug + "/telegram/code") }>
+				@chatThread(tg.waitsFor(), tg.Pinned)
+				<button>Получить код</button>
+			</form>
+		}
+	</section>
+}
+
+// waitsFor returns the thread that was chosen together with the last code.
+func (t Telegram) waitsFor() *int64 {
+	if t.Bridge == nil {
+		return nil
+	}
+	return t.Bridge.ThreadID
+}
+
+templ chatThread(chosen *int64, pinned []board.Thread) {
+	<label>
+		Тред чата
+		<select name="thread">
+			for _, t := range pinned {
+				<option value={ num(t.ID) } selected?={ chosen != nil && *chosen == t.ID }>№{ num(t.ID) } { t.Subject }</option>
+			}
+			<option value="0" selected?={ chosen == nil }>Создать новый</option>
+		</select>
+	</label>
+	<p class="hint">Чат и этот тред видят сообщения друг друга. Тред закреплён и не уходит в архив. Чтобы выбрать другой, сначала закрепите его. Если тред удалить, следующее сообщение из чата создаст новый. Если закрыть, писать в него сможет только чат.</p>
+}
+
+templ bridgeForm(slug string, o store.BridgeOptions, pinned []board.Thread) {
+	<form method="post" action={ templ.SafeURL("/staff/boards/" + slug + "/telegram") }>
+		@chatThread(o.ThreadID, pinned)
+		<label>
+			Посты с доски в чат
+			<select name="to_chat">
+				@option(string(store.ScopeCommon), "Из треда чата и тредов, созданных в чате", string(o.ToChat))
+				@option(string(store.ScopeReplies), "Только ответы на сообщения из чата", string(o.ToChat))
+				@option(string(store.ScopeAll), "Из всех тредов", string(o.ToChat))
+				@option(string(store.ScopeNone), "Не отправлять", string(o.ToChat))
+			</select>
+		</label>
+		<p class="hint">Один пост на доске даёт одно сообщение: ответ первому адресату и цитаты остальных.</p>
+		@check("to_board", "Сообщения из чата публиковать на доске", o.ToBoard)
+		@check("new_threads", "Разрешить создавать треды командой /thread", o.NewThreads)
+		@check("show_names", "Показывать имена из чата тем, кто не поставил ник", o.ShowNames)
+		<label>
+			Файлы
+			<select name="media">
+				@option(string(store.MediaAll), "Все", string(o.Media))
+				@option(string(store.MediaImages), "Только картинки, вместо остальных ссылка", string(o.Media))
+				@option(string(store.MediaNone), "Не передавать, вместо файлов ссылка", string(o.Media))
+			</select>
+		</label>
+		@check("originals", "Картинки в чат отправлять файлами, без сжатия в Telegram", o.Originals)
+		<button>Сохранить</button>
+	</form>
+}
+
+templ chatThreadAppearance(slug string, t board.Thread, op board.Post) {
+	<form method="post" action={ templ.SafeURL("/staff/boards/" + slug + "/telegram/thread") } enctype="multipart/form-data">
+		<h2>Оформление треда чата (№{ num(t.ID) })</h2>
+		<label>
+			Заголовок треда
+			<input name="subject" required maxlength={ fmt.Sprint(board.MaxSubject) } value={ t.Subject }/>
+		</label>
+		<label>
+			Описание (текст ОП-поста)
+			<textarea name="body" rows="4" maxlength={ fmt.Sprint(board.MaxBody) }>{ op.Body }</textarea>
+		</label>
+		<label>
+			Картинка ОП-поста (заменит текущую)
+			<input type="file" name="file" accept="image/jpeg,image/png,image/gif,image/webp"/>
+		</label>
+		if len(op.Files) > 0 {
+			@check("remove_file", "Убрать текущую картинку", false)
+		}
+		<button>Сохранить оформление</button>
+	</form>
+}
+
+templ check(name, text string, on bool) {
+	<label class="check"><input type="checkbox" name={ name } value="1" checked?={ on }/> { text }</label>
+}
+
+templ option(value, text, current string) {
+	<option value={ value } selected?={ value == current }>{ text }</option>
+}
+
+templ amount(name, text string, value, low, high int) {
+	<label>{ text } <input type="number" name={ name } required min={ fmt.Sprint(low) } max={ fmt.Sprint(high) } value={ fmt.Sprint(value) }/></label>
+}
+
+templ Settings(p Page, s board.Settings, message string) {
+	@staffPage(p, "Настройки сайта") {
+		<form class="narrow" method="post" action="/staff/settings">
+			<p class="error" role="alert" hidden?={ message == "" }>{ message }</p>
+			<p>Изменения действуют сразу. Модераторов ограничения для посетителей не касаются.</p>
+			<h2>Постинг</h2>
+			@check("posting", "Посетители могут писать на сайте", s.Posting)
+			@check("names", "Имена и трипкоды, ники из Telegram командой /nick", s.Names)
+			@check("mask_mentions", "Скрывать середину @имён в постах и темах (@us*****e)", s.MaskMentions)
+			@check("icons", "Иконки групп в постах", s.Icons)
+			@check("captcha", "Капча", s.Captcha)
+			@amount("pass_credits", "Ответов на одну капчу, тред считается за 10", s.PassCredits, 10, 1000)
+			@amount("thread_interval", "Пауза между тредами, секунд", s.ThreadInterval, 0, 3600)
+			@amount("reply_interval", "Пауза между ответами, секунд", s.ReplyInterval, 0, 3600)
+			@check("telegram_previews", "Превью ссылок при отправке в Telegram", s.TelegramPreviews)
+			@check("players", "Превью X, Imgur, YouTube и Spotify в постах", s.Players)
+			@check("search", "Поиск по постам", s.Search)
+			@check("chat_feed", "Режим ленты в тредах с чатом Telegram", s.ChatFeed)
+			@check("reactions", "Реакции на посты с сайта и из Telegram", s.Reactions)
+			@check("chat_reactions", "Ставить в Telegram самую популярную реакцию с доски", s.ChatReactions)
+			@check("live", "Новые посты появляются в треде сами", s.Live)
+			@amount("thread_tail", "Ответов на одной странице треда. Более старые открываются по ссылке", s.ThreadTail, 10, 1000)
+			<h2>Файлы</h2>
+			@check("uploads", "Принимать файлы", s.Uploads)
+			@check("audio_video", "Принимать видео и аудио", s.AudioVideo)
+			@amount("max_file_mb", "Размер одного файла, МБ", s.MaxFileMB, 1, 90)
+			@amount("telegram_max_file_mb", "Размер файла из Telegram, МБ", s.TelegramMaxFileMB, 1, 2000)
+			@check("compress_images", "Сжимать картинки. GIF не меняются, прозрачные только уменьшаются", s.CompressImages)
+			@amount("max_image_side", "Длинная сторона сжатой картинки, пикселей", s.MaxImageSide, 640, 8000)
+			@amount("image_quality", "Качество JPEG", s.ImageQuality, 50, 95)
+			@check("compress_video", "Сжимать видео в MP4 (H.264). Заметно нагружает процессор", s.CompressVideo)
+			@amount("max_video_side", "Длинная сторона сжатого видео, пикселей", s.MaxVideoSide, 480, 3840)
+			<h2>Telegram</h2>
+			@check("stickers", "Стикеры из Telegram", s.Stickers)
+			<label>
+				Стикерпак Telegram
+				<input name="sticker_pack" maxlength="64" pattern="[A-Za-z0-9_]*" value={ s.StickerPack } placeholder="pawsoff"/>
+			</label>
+			<label>
+				Интеграция
+				<select name="telegram">
+					@option(string(board.TelegramOn), "Включена", string(s.Telegram))
+					@option(string(board.TelegramPause), "Пауза: копить и отправить потом", string(s.Telegram))
+					@option(string(board.TelegramOff), "Выключена", string(s.Telegram))
+				</select>
+			</label>
+			<p class="hint">В выключенном режиме посты с доски в чат не ставятся в очередь. Сообщения чата за последние сутки придут после включения: столько их хранит Telegram.</p>
+			<button>Сохранить</button>
+		</form>
+		if s.StickerPack != "" {
+			<form class="narrow" method="post" action="/staff/settings/stickers/sync">
+				<button>Синхронизировать стикерпак { s.StickerPack }</button>
+			</form>
+		}
+	}
+}
+
+var accentNames = map[string]string{
+	"rose": "Розовый", "coral": "Коралловый", "amber": "Янтарный", "lime": "Лаймовый",
+	"mint": "Мятный", "sky": "Небесный", "violet": "Фиолетовый", "silver": "Серебряный",
+}
+
+templ boardForm(b board.Board, create bool, message string) {
+	<form
+		class="narrow"
+		method="post"
+		if create {
+			action="/staff/boards"
+		} else {
+			action={ templ.SafeURL("/staff/boards/" + b.Slug) }
+		}
+	>
+		<p class="error" role="alert" hidden?={ message == "" }>{ message }</p>
+		if create {
+			<label>Адрес <input name="slug" required pattern="[a-z0-9]{1,10}" value={ b.Slug }/></label>
+		}
+		<label>Название <input name="title" required maxlength="100" value={ b.Title }/></label>
+		<label>Описание <input name="description" maxlength="300" value={ b.Description }/></label>
+		<label>Раздел <input name="category" required maxlength="50" value={ b.Category }/></label>
+		<label>Порядок <input type="number" name="position" value={ fmt.Sprint(b.Position) }/></label>
+		<label>
+			Цвет
+			<select name="accent">
+				for _, a := range board.Accents {
+					<option value={ a } selected?={ a == b.Accent }>{ accentNames[a] }</option>
+				}
+			</select>
+		</label>
+		@amount("bump_limit", "Бамплимит", b.BumpLimit, 10, 5000)
+		@amount("thread_limit", "Живых тредов", b.ThreadLimit, 10, 200)
+		@amount("max_files", "Файлов в посте", b.MaxFiles, 0, 10)
+		@check("nsfw", "18+", b.NSFW)
+		@check("read_only", "Пишут только модераторы", b.ReadOnly)
+		@check("staff_only", "Видит только команда", b.StaffOnly)
+		<button>Сохранить</button>
+	</form>
+}
+
+templ Accounts(p Page, staff []board.Staff, message string) {
+	@staffPage(p, "Команда") {
+		<p class="error" role="alert" hidden?={ message == "" }>{ message }</p>
+		<ul class="rows">
+			for _, s := range staff {
+				<li>
+					<p>
+						<strong>{ s.Name }</strong>
+						if s.IsAdmin {
+							<span class="tag">админ</span>
+						}
+						for _, r := range s.SortedRoles() {
+							<span class="tag">/{ r.Board }/ { r.Role.String() }</span>
+						}
+					</p>
+					if !s.IsAdmin {
+						<form class="inline" method="post" action={ templ.SafeURL("/staff/accounts/" + num(s.ID) + "/role") }>
+							<select name="board" aria-label="Доска">
+								for _, b := range p.Boards {
+									<option value={ b.Slug }>/{ b.Slug }/</option>
+								}
+							</select>
+							<select name="role" aria-label="Роль">
+								for _, r := range board.BoardRoles {
+									<option value={ fmt.Sprint(int(r)) }>{ r.String() }</option>
+								}
+								<option value="0">Снять роль</option>
+							</select>
+							<button>Назначить</button>
+						</form>
+					}
+					if s.ID != p.Staff.ID {
+						<form method="post" action={ templ.SafeURL("/staff/accounts/" + num(s.ID) + "/delete") }><button class="danger">Удалить аккаунт</button></form>
+					}
+				</li>
+			}
+		</ul>
+		<form class="narrow" method="post" action="/staff/accounts">
+			<h2>Новый аккаунт</h2>
+			<label>Имя <input name="name" required pattern="[a-z0-9_]{2,20}" autocomplete="off"/></label>
+			<label>Пароль, от 12 символов <input type="password" name="password" required minlength="12" autocomplete="new-password"/></label>
+			<button>Создать</button>
+		</form>
+	}
+}

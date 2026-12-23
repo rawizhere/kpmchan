@@ -1,0 +1,135 @@
+package view
+
+import "github.com/rawizhere/kpmchan/internal/board"
+
+templ Layout(p Page) {
+	<!DOCTYPE html>
+	<html lang={ LangOf(ctx) }>
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<meta name="color-scheme" content="light dark"/>
+			<title>{ p.fullTitle() }</title>
+			if p.Description != "" {
+				<meta name="description" content={ p.Description }/>
+				<meta property="og:title" content={ p.Title }/>
+				<meta property="og:description" content={ p.Description }/>
+			}
+			if p.Image != "" {
+				<meta property="og:image" content={ p.BaseURL + p.Image }/>
+			}
+			<link rel="icon" href={ p.Icon } type="image/svg+xml"/>
+			<link rel="preload" href="/static/handjet.woff2" as="font" type="font/woff2" crossorigin/>
+			<link rel="stylesheet" href={ p.CSS }/>
+			<script type="module" src={ p.JS }></script>
+		</head>
+		<body data-players?={ p.Players } id="top" class={ p.accentClass() }>
+			<a class="skip" href="#content">{ tr(ctx, "К содержанию") }</a>
+			<header class="top">
+				<a class="home" href="/" aria-label={ p.Name }><img src={ p.Icon } width="24" height="24" alt=""/></a>
+				<nav class="boards" aria-label={ tr(ctx, "Доски") }>
+					<span>
+						@boardLink(allBoards, p.Current)
+					</span>
+					for _, c := range p.categories() {
+						<span>
+							for _, b := range c.Boards {
+								@boardLink(b, p.Current)
+							}
+						</span>
+					}
+				</nav>
+				if p.SearchEnabled {
+					<a class="search-link" href={ templ.SafeURL(searchLink(p)) } aria-label={ tr(ctx, "Поиск") } title={ tr(ctx, "Поиск") }>@glyph("M20 20l-5-5M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0")</a>
+				}
+				if p.Staff != nil {
+					<a class="staff-link" href="/staff" aria-label={ p.Staff.Name }>@glyph("M12 2 3 6v5q0 7 9 11 9-4 9-11V6zM8 12l3 3 5-6")</a>
+				}
+				<details class="lang-switch">
+					<summary aria-label={ tr(ctx, "Язык") }>
+						if LangOf(ctx) == "en" {
+							EN
+						} else {
+							RU
+						}
+						<span>▾</span>
+					</summary>
+					<form method="post" action="/lang">
+						<button name="lang" value="ru" aria-current?={ LangOf(ctx) != "en" }>Русский</button>
+						<button name="lang" value="en" aria-current?={ LangOf(ctx) == "en" }>English</button>
+					</form>
+				</details>
+				<label class="theme" title={ tr(ctx, "Сменить тему") }><input type="checkbox" aria-label={ tr(ctx, "Сменить тему") }/><span class="moon">@glyph("M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9z")</span><span class="sun">@glyph("M12 3v2m0 14v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M3 12h2m14 0h2M4.9 19.1l1.4-1.4m11.4-11.4 1.4-1.4M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0")</span></label>
+			</header>
+			{ children... }
+		</body>
+	</html>
+}
+
+var allBoards = board.Board{Slug: board.All, Title: "Все доски"}
+
+templ boardLink(b board.Board, current string) {
+	<a
+		href={ templ.SafeURL("/" + b.Slug + "/") }
+		title={ b.Title }
+		aria-label={ "/" + b.Slug + "/ " + b.Title }
+		if b.Slug == current {
+			aria-current="page"
+		}
+	>{ b.Slug }</a>
+}
+
+templ Home(p Page, latest templ.Component) {
+	@Layout(p) {
+		<div class="banner">
+			<h1>{ p.Name }</h1>
+			<p>{ tr(ctx, "Анонимная имиджборда про кейпоп и всё остальное") }</p>
+		</div>
+		<main id="content">
+			<div class="directory">
+				for _, c := range p.categories() {
+					<section class="panel">
+						<h2>{ c.Title }</h2>
+						<ul>
+							for _, b := range c.Boards {
+								<li class={ "accent-" + b.Accent }>
+									<a href={ templ.SafeURL("/" + b.Slug + "/") }><b class="slug">/{ b.Slug }/</b> { b.Title }</a>
+									if b.NSFW {
+										<span class="tag">18+</span>
+									}
+									if b.Description != "" {
+										<small>{ b.Description }</small>
+									}
+								</li>
+							}
+						</ul>
+					</section>
+				}
+			</div>
+			if len(p.Boards) == 0 {
+				<p class="empty">{ tr(ctx, "Досок пока нет. Админ создаёт их в ") }<a href="/staff/boards">{ tr(ctx, "панели") }</a>.</p>
+			}
+			<section class="panel">
+				<h2>{ tr(ctx, "Сейчас пишут") }</h2>
+				@latest
+				<p class="links"><a href="/all/">{ tr(ctx, "Лента всех досок") }</a> <a href="/all/catalog">{ tr(ctx, "Общий каталог") }</a></p>
+			</section>
+		</main>
+	}
+}
+
+templ Message(p Page, heading, text string) {
+	@Layout(p) {
+		<main id="content">
+			<section class="narrow">
+				<h1>{ heading }</h1>
+				<p>{ text }</p>
+				<p class="links"><a href="/">{ tr(ctx, "На главную") }</a></p>
+			</section>
+		</main>
+	}
+}
+
+templ glyph(path string) {
+	<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={ path }></path></svg>
+}

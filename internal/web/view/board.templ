@@ -1,0 +1,226 @@
+package view
+
+import (
+	"fmt"
+	"github.com/rawizhere/kpmchan/internal/board"
+	"time"
+)
+
+templ Board(p Page, b board.Board, number, total int, threads templ.Component, form *Form) {
+	@Layout(p) {
+		<div class="banner">
+			<h1>/{ b.Slug }/ <span>{ b.Title }</span></h1>
+			if b.Description != "" {
+				<p>{ b.Description }</p>
+			}
+		</div>
+		<main id="content">
+			if form != nil {
+				<details class="new-thread" open?={ form.Error != "" }>
+					<summary>{ tr(ctx, "Создать тред") }</summary>
+					@PostForm(*form)
+				</details>
+			}
+			<nav class="links" aria-label={ tr(ctx, "Вид доски") }><a href={ templ.SafeURL("/" + b.Slug + "/catalog") }>{ tr(ctx, "Каталог") }</a> <a href="#bottom">{ tr(ctx, "Вниз") }</a></nav>
+			@threads
+			<nav class="links pages" id="bottom" aria-label={ tr(ctx, "Страницы") }>
+				if total > 1 {
+					for n := range total {
+						@pageLink(pagePath(b.Slug, n+1), fmt.Sprint(n+1), n+1 == number)
+					}
+				}
+				<a href={ templ.SafeURL("/" + b.Slug + "/catalog") }>{ tr(ctx, "Каталог") }</a>
+				<a href="#top" aria-label={ tr(ctx, "Вверх") }>@glyph("M12 20V4m-7 7 7-7 7 7")<span>{ tr(ctx, "Вверх") }</span></a>
+			</nav>
+		</main>
+	}
+}
+
+templ pageLink(path, text string, current bool) {
+	<a
+		href={ templ.SafeURL(path) }
+		if current {
+			aria-current="page"
+		}
+	>{ text }</a>
+}
+
+// Previews is the shared part of a board page.
+templ Previews(threads []board.Thread, zone *time.Location) {
+	for _, t := range threads {
+		@threadPreview(t, zone)
+	}
+	if len(threads) == 0 {
+		<p class="empty">{ tr(ctx, "Тредов пока нет.") }</p>
+	}
+}
+
+templ threadTags(t board.Thread) {
+	if t.Chat {
+		<span class="tag chat">{ tr(ctx, "чат в Telegram") }</span>
+	}
+	if t.Sticky {
+		<span class="tag">{ tr(ctx, "закреп") }</span>
+	}
+	if t.ArchivedAt != nil {
+		<span class="tag">{ tr(ctx, "архив") }</span>
+	} else if t.Locked {
+		<span class="tag">{ tr(ctx, "закрыт") }</span>
+	}
+}
+
+templ threadPreview(t board.Thread, zone *time.Location) {
+	<article class={ "thread", templ.KV("closed", t.Locked || t.ArchivedAt != nil) }>
+		<h2>
+			<a href={ templ.SafeURL(threadPath(t.Board, t.ID)) }>{ t.Subject }</a>
+			@threadTags(t)
+		</h2>
+		for i, post := range t.Posts {
+			@Post(post, zone)
+			if i == 0 {
+				<p class="links">
+					<a href={ templ.SafeURL(threadPath(t.Board, t.ID)) }>{ tr(ctx, "Открыть тред") }</a>
+					if t.Omitted() > 0 {
+						{ tr(ctx, "Пропущено") } { plural(ctx, t.Omitted(), "ответ", "ответа", "ответов") }
+					}
+				</p>
+			}
+		}
+	</article>
+}
+
+templ Catalog(p Page, b board.Board, cards templ.Component) {
+	@Layout(p) {
+		<div class="banner">
+			<h1>/{ b.Slug }/ <span>{ b.Title }</span></h1>
+			<p>{ tr(ctx, "Каталог") }</p>
+		</div>
+		<main id="content">
+			<nav class="links" aria-label={ tr(ctx, "Вид доски") }>
+				<a href={ templ.SafeURL("/" + b.Slug + "/") }>{ tr(ctx, "Назад к ленте") }</a>
+				<input class="catalog-filter" type="search" placeholder={ tr(ctx, "Фильтр тредов…") } aria-label={ tr(ctx, "Фильтр тредов") } data-catalog-filter hidden/>
+			</nav>
+			@cards
+		</main>
+	}
+}
+
+func accentOf(boards []board.Board, slug string) string {
+	for _, b := range boards {
+		if b.Slug == slug {
+			return "accent-" + b.Accent
+		}
+	}
+	return ""
+}
+
+// Cards is the shared part of a catalog and of the home page.
+templ Cards(threads []board.Thread, boards []board.Board, showBoard bool) {
+	if len(threads) == 0 {
+		<p class="empty">{ tr(ctx, "Тредов пока нет.") }</p>
+	}
+	<ul class="cards">
+		for _, t := range threads {
+			<li class={ accentOf(boards, t.Board) }>
+				<a href={ templ.SafeURL(threadPath(t.Board, t.ID)) }>
+					if len(t.Posts) > 0 && len(t.Posts[0].Files) > 0 {
+						@thumb(t.Posts[0].Files[0])
+					} else {
+						<span class="blank" aria-hidden="true">/{ t.Board }/</span>
+					}
+					<strong>{ t.Subject }</strong>
+				</a>
+				<p class="meta">
+					if showBoard {
+						<b class="slug">/{ t.Board }/</b>
+					}
+					<abbr title={ tr(ctx, "Ответов") }>{ tr(ctx, "О") }</abbr>:&nbsp;{ fmt.Sprint(t.Replies()) } <abbr title={ tr(ctx, "Файлов") }>{ tr(ctx, "Ф") }</abbr>:&nbsp;{ fmt.Sprint(t.FileCount) }
+					@threadTags(t)
+				</p>
+				if len(t.Posts) > 0 {
+					<p>{ Excerpt(t.Posts[0].Body, 140) }</p>
+				}
+			</li>
+		}
+	</ul>
+}
+
+// Posts is the shared part of a thread page.
+templ Posts(t board.Thread, number, size int, zone *time.Location) {
+	for i, post := range t.Posts {
+		@Post(post, zone)
+		if page, count := earlier(t, number, size); i == 0 && count > 0 {
+			<p class="links"><a href={ templ.SafeURL(ThreadPath(t, page)) } data-earlier>{ tr(ctx, "Пропущено") }: { fmt.Sprint(count) }</a></p>
+		}
+	}
+}
+
+templ threadPages(t board.Thread, pager Pager) {
+	if pager.Total > 1 {
+		<nav class="links pages" aria-label={ tr(ctx, "Страницы треда") }>
+			for _, n := range pager.near() {
+				if n == 0 {
+					<span>…</span>
+				} else {
+					@pageLink(ThreadPath(t, n), fmt.Sprint(n), n == pager.Number)
+				}
+			}
+			@pageLink(ThreadPath(t, 0), tr(ctx, "Последние"), pager.Number == 0)
+		</nav>
+	}
+}
+
+templ Thread(p Page, b board.Board, t board.Thread, pager Pager, posts templ.Component, form *Form, live bool) {
+	@Layout(p) {
+		<div class="banner small">
+			<p><a href={ templ.SafeURL("/" + b.Slug + "/") }>/{ b.Slug }/ <span>{ b.Title }</span></a></p>
+		</div>
+		<main id="content" class="discussion">
+			<div class="feed">
+				<nav class="links" aria-label={ tr(ctx, "Навигация") }>
+					<a href={ templ.SafeURL("/" + b.Slug + "/") }>{ tr(ctx, "Назад") }</a>
+					<a href={ templ.SafeURL("/" + b.Slug + "/catalog") }>{ tr(ctx, "Каталог") }</a>
+					<span class="count">{ plural(ctx, t.Replies(), "ответ", "ответа", "ответов") }</span>
+				</nav>
+				@threadPages(t, pager)
+				<article
+					class={ "thread", templ.KV("closed", form == nil) }
+					data-thread={ num(t.ID) }
+					data-chat-feed?={ t.Chat && p.ChatFeed && t.ArchivedAt == nil }
+					data-replies={ fmt.Sprint(t.Replies()) }
+					data-newest?={ pager.Number == 0 }
+					data-live?={ live && pager.Number == 0 && t.ArchivedAt == nil }
+				>
+					<h1>
+						{ t.Subject }
+						@threadTags(t)
+					</h1>
+					@posts
+				</article>
+				@threadPages(t, pager)
+				<div id="bottom"></div>
+				<nav class="jump links" aria-label={ tr(ctx, "По треду") }>
+					<a href="#top" aria-label={ tr(ctx, "Вверх") }>@glyph("M12 20V4m-7 7 7-7 7 7")<span>{ tr(ctx, "Вверх") }</span></a>
+					if t.Chat && p.ChatFeed && pager.Number != 0 {
+						<a href={ templ.SafeURL(ThreadPath(t, 0)) }>{ tr(ctx, "Последние") }</a>
+					} else {
+						<a href="#bottom" aria-label={ tr(ctx, "Вниз") }>@glyph("M12 4v16m-7-7 7 7 7-7")<span>{ tr(ctx, "Вниз") }</span></a>
+					}
+					<a href="#reply" class="unread" aria-live="polite" hidden></a>
+					if form != nil {
+						<a href="#reply" class="respond" aria-label={ tr(ctx, "Ответить") }>@glyph("M4 20h4L21 7l-4-4L4 16zM14 6l4 4")<span>{ tr(ctx, "Ответить") }</span></a>
+					}
+				</nav>
+			</div>
+			<div id="reply">
+				if form != nil {
+					@PostForm(*form)
+				} else if t.ArchivedAt != nil {
+					<p class="empty">{ tr(ctx, "Тред в архиве. Он удалится через неделю после закрытия.") }</p>
+				} else {
+					<p class="empty">{ tr(ctx, "Ответить в этот тред нельзя.") }</p>
+				}
+			</div>
+		</main>
+	}
+}
