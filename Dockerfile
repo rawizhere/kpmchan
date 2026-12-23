@@ -9,7 +9,7 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     go tool templ generate && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /chan ./cmd/chan
 
 FROM alpine:3.24
-RUN apk upgrade --no-cache && apk add --no-cache ca-certificates ffmpeg \
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates ffmpeg lottieconverter \
     && adduser -D -H -u 10001 chan && install -d -o chan -g chan /data
 COPY --from=build /chan /usr/local/bin/chan
 USER chan

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os/exec"
 	"strings"
 
 	"github.com/rawizhere/kpmchan/internal/board"
@@ -332,14 +333,33 @@ func (b *Bot) content(ctx context.Context, messages []*message, allowed store.Br
 					continue
 				}
 			case st.Animated:
-				// TGS Lottie stickers cannot be decoded by ffmpeg; forward their WebP thumbnail.
-				if st.Thumbnail != nil && !allowed.Skips(true) {
-					thumbID := st.Thumbnail.FileID
-					uploads = append(uploads, posting.Upload{
-						Name: "sticker.webp", Spoiler: m.Spoiler,
-						Open: func() (io.ReadCloser, error) { return b.api.download(ctx, thumbID) },
-					})
-					continue
+				if !allowed.Skips(true) {
+					if _, err := exec.LookPath(tgsConverter); err == nil {
+						fileID := st.FileID
+						uploads = append(uploads, posting.Upload{
+							Name: "sticker.gif", Spoiler: m.Spoiler,
+							Open: func() (io.ReadCloser, error) {
+								rc, err := b.api.download(ctx, fileID)
+								if err != nil {
+									return nil, err
+								}
+								gif, err := convertTGS(ctx, rc)
+								if err != nil && st.Thumbnail != nil {
+									return b.api.download(ctx, st.Thumbnail.FileID)
+								}
+								return gif, err
+							},
+						})
+						continue
+					}
+					if st.Thumbnail != nil {
+						thumbID := st.Thumbnail.FileID
+						uploads = append(uploads, posting.Upload{
+							Name: "sticker.webp", Spoiler: m.Spoiler,
+							Open: func() (io.ReadCloser, error) { return b.api.download(ctx, thumbID) },
+						})
+						continue
+					}
 				}
 			case stickerID == "" && !allowed.Skips(true):
 				_, err := b.Store.ActiveSticker(ctx, st.UniqueID)
