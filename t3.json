@@ -1,0 +1,35 @@
+{
+  "$schema": "https://t3.codes/schema/t3.json",
+  "scripts": [
+    {
+      "name": "Setup",
+      "command": "make generate",
+      "icon": "configure",
+      "runOnWorktreeCreate": true,
+      "async": false
+    },
+    {
+      "name": "Dev",
+      "command": "set -a && . ./.env && set +a && ADDR=127.0.0.1:8080 BASE_URL=http://127.0.0.1:8080 go run ./cmd/chan",
+      "icon": "play",
+      "stopOnSettle": true,
+      "previewUrl": "http://127.0.0.1:8080",
+      "autoOpenPreview": true
+    },
+    {
+      "name": "Test",
+      "command": ": \"${TEST_DATABASE_URL:?Set TEST_DATABASE_URL for a test PostgreSQL server}\" && make test",
+      "icon": "test"
+    },
+    {
+      "name": "Lint",
+      "command": "make lint",
+      "icon": "lint"
+    },
+    {
+      "name": "Build",
+      "command": "make build",
+      "icon": "build"
+    }
+  ]
+}
