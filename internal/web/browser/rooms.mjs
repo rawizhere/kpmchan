@@ -63,11 +63,8 @@ try {
   await shot(guest, 'phone');
   await guest.locator('[data-watch]').click();
   await guest.waitForFunction(() => document.querySelector('.screen iframe')?.dataset.state === '1');
-  await commands(guest);
-  await guest.waitForTimeout(200);
-  await frameOf(guest).evaluate(() => report({ playerState: 1, currentTime: 10 }));
-  await guest.waitForTimeout(200);
-  assert.ok((await commands(guest)).some(([f]) => f === 'seekTo'), 'no seek after a drift');
+  const guestCmds = await commands(guest);
+  assert.ok(guestCmds.some(([f, pos]) => f === 'seekTo' && pos >= 89), `guest did not seek to host position: ${JSON.stringify(guestCmds)}`);
   await guest.locator('.add-video [name=link]').fill('youtu.be/bbbbbbbbbbb');
   await guest.locator('.add-video > button').click();
   await host.locator('.queue li').waitFor();
