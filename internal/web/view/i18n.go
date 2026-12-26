@@ -122,7 +122,7 @@ var enStrings = map[string]string{
 	"Вперёд на 15 секунд":                "Forward 15 seconds",
 	"Назад на 15 секунд":                 "Back 15 seconds",
 	"Все по очереди":                     "Everybody in turn",
-	"Дальше":                             "Up next",
+	"Очередь":                            "Queue",
 	"В очереди пока пусто.":              "The queue is empty.",
 	"Длина видео, не больше":             "Longest video",
 	"Для всех":                           "For everyone",

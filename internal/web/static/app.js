@@ -582,6 +582,7 @@ for (const form of document.querySelectorAll('[data-form]')) {
       form.reset();
       form.closest('dialog')?.close();
       showCaptcha(form, null);
+      if (!answer.id) return;
       ownPosts.add(String(answer.id));
       const post = await postFor(String(answer.id));
       if (post?.isConnected) markPersonal(post);

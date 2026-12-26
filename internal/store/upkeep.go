@@ -25,6 +25,8 @@ func (s *Store) Expire(ctx context.Context) error {
 		}
 	}
 	for _, sql := range []string{
+		`UPDATE room_videos SET actor = NULL, poster = NULL
+			WHERE created_at < now() - interval '7 days' AND (actor IS NOT NULL OR poster IS NOT NULL)`,
 		`UPDATE posts SET actor = NULL, poster = NULL
 			WHERE created_at < now() - interval '7 days' AND (actor IS NOT NULL OR poster IS NOT NULL)`,
 		`DELETE FROM threads WHERE archived_at < now() - interval '7 days'`,

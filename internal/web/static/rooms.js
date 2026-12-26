@@ -101,6 +101,7 @@ export function setupRoom(el, fromServer) {
   const error = el.querySelector('[data-room-error]');
   const viewers = el.querySelector('[data-viewers]');
   let panel = el.querySelector('[data-room-panel]');
+  const count = el.querySelector('[data-queue-count]');
   let queue = el.querySelector('[data-room-queue]');
   let readAt = performance.now();
   let frame;
@@ -233,6 +234,7 @@ export function setupRoom(el, fromServer) {
       const prevPos = position();
       panel.replaceWith(nextPanel);
       queue.replaceWith(nextQueue);
+      count.textContent = nextQueue.querySelectorAll('.queue > li').length;
       [panel, queue] = [nextPanel, nextQueue];
       readAt = performance.now();
       if (key) el.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
