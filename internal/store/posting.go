@@ -76,7 +76,7 @@ func (s *Store) CreatePost(ctx context.Context, n NewPost) (int64, error) {
 		if id, err = value[int64](ctx, tx, `SELECT nextval('post_number')`); err != nil {
 			return err
 		}
-		if err := insertPost(ctx, tx, b, id, n); err != nil {
+		if err := insertPost(ctx, tx, b, id, n, s.Settings().SimilarBans); err != nil {
 			return err
 		}
 		if n.Telegram != nil {
@@ -179,7 +179,7 @@ func lockForReply(ctx context.Context, tx pgx.Tx, b board.Board, n NewPost) erro
 	return nil
 }
 
-func insertPost(ctx context.Context, tx pgx.Tx, b board.Board, id int64, n NewPost) error {
+func insertPost(ctx context.Context, tx pgx.Tx, b board.Board, id int64, n NewPost, similar bool) error {
 	threadID, source, capcode := n.ThreadID, board.SourceWeb, ""
 	if n.Telegram != nil {
 		source = board.SourceTelegram
@@ -204,7 +204,7 @@ func insertPost(ctx context.Context, tx pgx.Tx, b board.Board, id int64, n NewPo
 	if err != nil {
 		return err
 	}
-	if err := attachFiles(ctx, tx, id, n.Files); err != nil {
+	if err := attachFiles(ctx, tx, id, n.Files, similar); err != nil {
 		return err
 	}
 	if err := writeLinks(ctx, tx, id, b.Slug, nodes); err != nil {
@@ -252,7 +252,7 @@ func (s *Store) CheckBan(ctx context.Context, actor []byte, slug string) error {
 	return checkBan(ctx, s.pool, actor, slug)
 }
 
-func attachFiles(ctx context.Context, tx pgx.Tx, id int64, files []Attachment) error {
+func attachFiles(ctx context.Context, tx pgx.Tx, id int64, files []Attachment, similar bool) error {
 	if len(files) == 0 {
 		return nil
 	}
@@ -263,11 +263,11 @@ func attachFiles(ctx context.Context, tx pgx.Tx, id int64, files []Attachment) e
 		ids[i], names[i], spoilers[i] = f.FileID, f.Name, f.Spoiler
 	}
 	// Lock in ID order, then check bans in a fresh snapshot after any concurrent moderator commits.
-	hashes, err := column[string](ctx, tx, `SELECT sha256 FROM files WHERE id=ANY($1) ORDER BY id FOR UPDATE`, ids)
+	_, err := tx.Exec(ctx, `SELECT id FROM files WHERE id=ANY($1) ORDER BY id FOR UPDATE`, ids)
 	if err != nil {
 		return err
 	}
-	if err := checkFileBan(ctx, tx, hashes...); err != nil {
+	if err := checkFileBan(ctx, tx, ids, "", similar); err != nil {
 		return err
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO post_files (post_id,position,file_id,name,spoiler)

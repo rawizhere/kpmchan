@@ -307,7 +307,7 @@ func (s *Store) UpdateThreadOP(ctx context.Context, by *board.Staff, slug string
 				return err
 			}
 			if file != nil {
-				if err := attachFiles(ctx, tx, threadID, []Attachment{*file}); err != nil {
+				if err := attachFiles(ctx, tx, threadID, []Attachment{*file}, s.Settings().SimilarBans); err != nil {
 					return err
 				}
 			}

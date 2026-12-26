@@ -176,7 +176,7 @@ func chatThread(ctx context.Context, tx pgx.Tx, slug string) (int64, error) {
 	err = insertPost(ctx, tx, b, id, NewPost{
 		Subject: board.CutSubject("Чат: " + title), Sticky: true,
 		Body: "Этот тред связан с чатом «" + title + "» в Telegram.",
-	})
+	}, false)
 	if err != nil {
 		return 0, err
 	}

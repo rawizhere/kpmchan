@@ -190,6 +190,8 @@ const (
 )
 
 type File struct {
+	Fingerprint int64  `db:"-" json:"-"`
+	OriginalSHA string `db:"-" json:"-"`
 	ID          int64
 	SHA256      string `db:"sha256"`
 	Kind        FileKind

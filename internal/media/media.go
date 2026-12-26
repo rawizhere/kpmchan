@@ -108,7 +108,8 @@ func (s *Staged) process(ctx context.Context, src io.Reader, name string, settin
 		maxMB = min(maxMB, maxImageMB)
 	}
 	limit := int64(maxMB) << 20
-	size, err := copyFile(s.path("in"), io.LimitReader(reader, limit+1))
+	original := sha256.New()
+	size, err := copyFile(s.path("in"), io.TeeReader(io.LimitReader(reader, limit+1), original))
 	if err != nil {
 		return err
 	}
@@ -118,7 +119,7 @@ func (s *Staged) process(ctx context.Context, src io.Reader, name string, settin
 	if spec.kind != board.KindImage && !settings.AudioVideo {
 		return errOnlyImages
 	}
-	s.File = board.File{Kind: spec.kind, Ext: spec.ext}
+	s.File = board.File{Kind: spec.kind, Ext: spec.ext, OriginalSHA: hex.EncodeToString(original.Sum(nil))}
 	converted, err := s.convert(ctx, spec, settings, size)
 	if err != nil {
 		return err

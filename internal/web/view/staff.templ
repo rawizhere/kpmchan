@@ -367,6 +367,7 @@ templ Settings(p Page, s board.Settings, message string) {
 			@check("audio_video", "Принимать видео и аудио", s.AudioVideo)
 			@amount("max_file_mb", "Размер одного файла, МБ", s.MaxFileMB, 1, 90)
 			@amount("telegram_max_file_mb", "Размер файла из Telegram, МБ", s.TelegramMaxFileMB, 1, 2000)
+			@check("similar_bans", "Запрещать похожие копии заблокированных картинок", s.SimilarBans)
 			@check("compress_images", "Сжимать картинки. GIF не меняются, прозрачные только уменьшаются", s.CompressImages)
 			@amount("max_image_side", "Длинная сторона сжатой картинки, пикселей", s.MaxImageSide, 640, 8000)
 			@amount("image_quality", "Качество JPEG", s.ImageQuality, 50, 95)

@@ -2,8 +2,10 @@ package web
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -151,13 +153,29 @@ var contentTypes = map[string]string{
 }
 
 func (s *Server) media(w http.ResponseWriter, r *http.Request, _ *visitor) error {
-	path, err := s.Library.Source(r.PathValue("name"))
+	path, err := s.stored(r, s.Library.Source, false)
 	return serveFile(w, r, path, err)
 }
 
 func (s *Server) thumb(w http.ResponseWriter, r *http.Request, _ *visitor) error {
-	path, err := s.Library.Thumb(r.PathValue("name"))
+	path, err := s.stored(r, s.Library.Thumb, true)
 	return serveFile(w, r, path, err)
+}
+
+// stored also finds files that got a new name when their metadata was removed, because old links stay in chats.
+func (s *Server) stored(r *http.Request, locate func(string) (string, error), thumb bool) (string, error) {
+	name := r.PathValue("name")
+	path, err := locate(name)
+	if err != nil {
+		return "", err
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		return path, err
+	}
+	if name, err = s.Store.MediaAlias(r.Context(), name, thumb); err != nil {
+		return "", err
+	}
+	return locate(name)
 }
 
 func (s *Server) sticker(w http.ResponseWriter, r *http.Request, _ *visitor) error {
