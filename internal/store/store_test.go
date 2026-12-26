@@ -810,3 +810,27 @@ func TestConcurrentReports(t *testing.T) {
 		t.Fatalf("reports: %d, %v", len(reports), err)
 	}
 }
+
+func TestReportRetention(t *testing.T) {
+	s, dsn := storetest.Open(t, storetest.Relaxed())
+	storetest.Board(t, s, "kpop", nil)
+	id := post(t, s, store.NewPost{Body: "post"})
+	for _, actor := range [][]byte{alice, bob} {
+		if err := s.Report(ctx, id, actor, "спам"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sqlExec(t, dsn, `UPDATE reports SET created_at=now()-interval '8 days'`)
+	if err := s.Expire(ctx); err != nil {
+		t.Fatal(err)
+	}
+	sqlExec(t, dsn, `DO $$ BEGIN IF (SELECT count(*) FROM reports WHERE actor IS NULL) <> 2 THEN RAISE EXCEPTION 'report authors retained'; END IF; END $$`)
+	for range 2 {
+		if err := s.Report(ctx, id, alice, "спам"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if reports, err := s.Reports(ctx, nil); err != nil || len(reports) != 1 || len(reports[0].Reasons) != 3 {
+		t.Fatal(reports, err)
+	}
+}
