@@ -11,6 +11,7 @@ func (s *Store) Expire(ctx context.Context) error {
 		`DELETE FROM sessions WHERE expires_at < now()`,
 		`DELETE FROM passes WHERE expires_at < now()`,
 		`DELETE FROM bans WHERE expires_at < now()`,
+		`UPDATE reports SET actor = NULL WHERE actor IS NOT NULL AND created_at < now() - interval '7 days'`,
 		`DELETE FROM post_rates WHERE posted_at < now() - interval '1 day'`,
 		`DELETE FROM mod_log WHERE created_at < now() - interval '90 days'`,
 		`UPDATE telegram_bridges SET link_code = NULL, code_expires_at = NULL WHERE code_expires_at < now()`,
