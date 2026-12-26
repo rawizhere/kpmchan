@@ -1,10 +1,18 @@
 package view
 
-import "github.com/rawizhere/kpmchan/internal/board"
+import (
+	"context"
+	"github.com/rawizhere/kpmchan/internal/board"
+)
 
 templ Layout(p Page) {
 	<!DOCTYPE html>
-	<html lang={ LangOf(ctx) }>
+	<html
+		lang={ LangOf(ctx) }
+		if p.Theme == "light" || p.Theme == "dark" {
+			data-theme={ p.Theme }
+		}
+	>
 		<head>
 			<meta charset="utf-8"/>
 			<meta name="viewport" content="width=device-width, initial-scale=1"/>
@@ -19,8 +27,12 @@ templ Layout(p Page) {
 				<meta property="og:image" content={ p.BaseURL + p.Image }/>
 			}
 			<link rel="icon" href={ p.Icon } type="image/svg+xml"/>
-			<link rel="preload" href="/static/handjet.woff2" as="font" type="font/woff2" crossorigin/>
 			<link rel="stylesheet" href={ p.CSS }/>
+			if p.Live {
+				if liveJS := p.moduleURL("live.js"); liveJS != "" {
+					<link rel="modulepreload" href={ liveJS }/>
+				}
+			}
 			<script type="module" src={ p.JS }></script>
 		</head>
 		<body data-players?={ p.Players } id="top" class={ p.accentClass() }>
@@ -29,7 +41,7 @@ templ Layout(p Page) {
 				<a class="home" href="/" aria-label={ p.Name }><img src={ p.Icon } width="24" height="24" alt=""/></a>
 				<nav class="boards" aria-label={ tr(ctx, "Доски") }>
 					<span>
-						@boardLink(allBoards, p.Current)
+						@boardLink(allBoardsFor(ctx), p.Current)
 					</span>
 					for _, c := range p.categories() {
 						<span>
@@ -43,7 +55,7 @@ templ Layout(p Page) {
 					<a class="search-link" href={ templ.SafeURL(searchLink(p)) } aria-label={ tr(ctx, "Поиск") } title={ tr(ctx, "Поиск") }>@glyph("M20 20l-5-5M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0")</a>
 				}
 				if p.Staff != nil {
-					<a class="staff-link" href="/staff" aria-label={ p.Staff.Name }>@glyph("M12 2 3 6v5q0 7 9 11 9-4 9-11V6zM8 12l3 3 5-6")</a>
+					<a class="staff-link" href="/staff" aria-label={ p.Staff.Name } title={ p.Staff.Name }>@glyph("M12 2 3 6v5q0 7 9 11 9-4 9-11V6zM8 12l3 3 5-6")</a>
 				}
 				<details class="lang-switch">
 					<summary aria-label={ tr(ctx, "Язык") }>
@@ -59,14 +71,16 @@ templ Layout(p Page) {
 						<button name="lang" value="en" aria-current?={ LangOf(ctx) == "en" }>English</button>
 					</form>
 				</details>
-				<label class="theme" title={ tr(ctx, "Сменить тему") }><input type="checkbox" aria-label={ tr(ctx, "Сменить тему") }/><span class="moon">@glyph("M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9z")</span><span class="sun">@glyph("M12 3v2m0 14v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M3 12h2m14 0h2M4.9 19.1l1.4-1.4m11.4-11.4 1.4-1.4M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0")</span></label>
+				<label class="theme" title={ tr(ctx, "Сменить тему") }><input type="checkbox" checked?={ p.Theme == "light" } aria-label={ tr(ctx, "Сменить тему") }/><span class="moon">@glyph("M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9z")</span><span class="sun">@glyph("M12 3v2m0 14v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M3 12h2m14 0h2M4.9 19.1l1.4-1.4m11.4-11.4 1.4-1.4M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0")</span></label>
 			</header>
 			{ children... }
 		</body>
 	</html>
 }
 
-var allBoards = board.Board{Slug: board.All, Title: "Все доски"}
+func allBoardsFor(ctx context.Context) board.Board {
+	return board.Board{Slug: board.All, Title: tr(ctx, "Все доски")}
+}
 
 templ boardLink(b board.Board, current string) {
 	<a

@@ -1,4 +1,4 @@
-import { tr } from './ui.js';
+import { tr, fileLimit } from './ui.js';
 
 function addEmojiPicker(form) {
   const text = form.elements.body;
@@ -20,6 +20,7 @@ function addEmojiPicker(form) {
     button.type = 'button';
     button.textContent = label;
     button.title = title;
+    button.setAttribute('aria-label', title);
     button.onclick = () => {
       const start = text.selectionStart, end = text.selectionEnd;
       const selected = text.value.slice(start, end);
@@ -130,6 +131,13 @@ function addStickerPicker(form) {
     }
     sync();
   });
+  picker.onkeydown = (event) => {
+    if (event.key !== 'Escape' || !picker.open) return;
+    event.preventDefault();
+    event.stopPropagation();
+    picker.open = false;
+    summary.focus();
+  };
   form.addEventListener('reset', () => {
     input.value = '';
     picker.open = false;
@@ -250,7 +258,11 @@ function iconPicker(form) {
   toggle.type = 'button';
   toggle.className = 'link';
   toggle.textContent = tr('Сетка', 'Grid');
-  toggle.onclick = () => { grid.hidden = !grid.hidden; };
+  toggle.setAttribute('aria-expanded', 'false');
+  toggle.onclick = () => {
+    grid.hidden = !grid.hidden;
+    toggle.setAttribute('aria-expanded', String(!grid.hidden));
+  };
   wrap.append(toggle);
   wrap.after(grid);
 
@@ -281,10 +293,6 @@ function iconPicker(form) {
   select.addEventListener('change', sync);
   form.addEventListener('reset', () => queueMicrotask(sync));
   sync();
-}
-
-export function fileLimit(maxFiles) {
-  return tr(`Файлов в посте может быть не больше ${maxFiles}.`, `You can attach up to ${maxFiles} files per post.`);
 }
 
 export function setupPickers(form) {

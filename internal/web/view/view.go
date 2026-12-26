@@ -31,15 +31,24 @@ type Page struct {
 	Players       bool
 	SearchEnabled bool
 	ChatFeed      bool
+	Live          bool
 	ThreadID      int64
 	Site
 	Title       string
+	Theme       string
 	Description string
 	Image       string
 	Accent      string
 	Boards      []board.Board
 	Current     string
 	Staff       *board.Staff
+}
+
+func (p Page) moduleURL(name string) string {
+	if !strings.HasSuffix(p.JS, "app.js") {
+		return ""
+	}
+	return strings.TrimSuffix(p.JS, "app.js") + name
 }
 
 func (p Page) fullTitle() string {

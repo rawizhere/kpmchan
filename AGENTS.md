@@ -18,7 +18,7 @@ A server-rendered imageboard. Go standard library HTTP, templ, pgx, plain CSS an
 - `internal/telegram`: the bot. Reads `telegram_inbox`, writes from `telegram_outbox`.
 - `internal/live`: server-sent events.
 - `internal/web`: handlers, `view` templates, `static` assets.
-- `internal/web/static/*.js`: `app.js` (posts, previews, live updates, gallery), `ui.js` (i18n/storage helpers), `players.js` (embeds), `pickers.js` (icons/stickers/uploads), `reactions.js` (reaction buttons).
+- `internal/web/static/*.js`: `app.js` (posts, forms, menus), `live.js` (live updates), `previews.js` (post previews), `viewer.js` (file viewer), `ui.js` (i18n, storage and dialog helpers), `players.js` (embeds), `pickers.js` (icons/stickers/uploads), `reactions.js` (reaction buttons).
 
 ## Rules
 

@@ -78,11 +78,12 @@
   .theme:has(input:checked) .moon { display: none; }
   .theme:has(input:checked) .sun { display: grid; }
   .theme:has(:focus-visible) { outline: 2px solid var(--accent); }
-  .boards { display: flex; flex: 1; gap: 0.5rem; overflow-x: auto; color: var(--muted); font-weight: 600; white-space: nowrap; scrollbar-width: none; }
+  .boards { display: flex; flex: 1; gap: 0.5rem; overflow-x: auto; color: var(--muted); font: 0.94rem ui-monospace, monospace; white-space: nowrap; scrollbar-width: none; }
   .boards span { display: flex; }
-  .boards a { padding: 0.6rem 0.35rem; text-decoration: none; }
+  .boards a { padding: 0.6rem 0.55rem; text-decoration: none; }
   .boards a::before, .boards a::after { content: "/"; }
   .boards a:hover { text-decoration: underline; }
+  .boards [aria-current] { background: var(--surface); color: var(--accent); text-decoration: none; box-shadow: inset 0 -2px var(--accent); }
   .boards [aria-current]::before { color: var(--board-color); }
 
   .banner { margin: 1.4rem auto 1rem; text-align: center; }
@@ -92,9 +93,6 @@
   main:has(> .thread), .discussion, .feed { width: 100%; max-width: none; margin: 0; padding-inline: 1rem; }
   .discussion { padding-bottom: 5rem; }
   #reply .post-form { margin-inline: 0; }
-  .boards { font: 0.94rem ui-monospace, monospace; }
-  .boards a { padding-inline: 0.55rem; }
-  .boards [aria-current] { background: var(--surface); color: var(--accent); text-decoration: none; box-shadow: inset 0 -2px var(--accent); }
   .banner.small { width: 100%; text-align: left; margin: 1rem 0 0.4rem; padding-inline: 1rem; }
   .banner.small a { font-size: 1.3rem; }
   .feed > nav:first-child { border-bottom: 1px solid var(--line); padding-bottom: 0.45rem; }
@@ -175,6 +173,7 @@
   :is(h1, h2) .tag { vertical-align: 0.15em; }
 
   .post { width: 100%; min-width: 0; padding-block: 0.25rem; }
+  .thread .post:nth-of-type(n + 25) { content-visibility: auto; contain-intrinsic-size: auto none auto 9rem; }
   .post-content { display: flow-root; position: relative; }
   .thread .post:not(.op) .post-content {
     background-color: var(--raised);
@@ -199,7 +198,7 @@
   }
   .thread h1 { font-size: 1.4rem; color: var(--text); margin-bottom: 0.45rem; }
   .thread .post:is(:target, .hl) .post-content, .thread .post:not(.op):is(:target, .hl) .post-content {
-    background: light-dark(#f4d9df, #432833);
+    background: light-dark(#f6e0e5, #432833);
     border-color: light-dark(#cf8698, #c77b8f);
   }
 
@@ -209,14 +208,12 @@
   .author { color: var(--name); font-weight: 700; }
   .post-icon { display: inline-block; width: 20px; height: 20px; border-radius: 4px; flex: none; vertical-align: middle; }
   .tripcode { color: var(--name); font-family: ui-monospace, monospace; }
-  .actions { display: grid; place-items: center; min-width: 36px; min-height: 34px; }
+  .actions { display: grid; place-items: center; min-width: max(36px, 2rem); min-height: 2rem; }
   .post .number { font-variant-numeric: tabular-nums; color: var(--accent); padding-block: 0.3rem; }
   /* Previews and staff pages show posts outside of a thread, with no form to open. */
-  .answer { display: none; }
+  .answer { display: none; min-height: 2rem; padding-inline: 0.55rem; font-weight: 550; gap: 0.32rem; }
   .thread.closed .actions { margin-inline-start: auto; }
   .thread:not(.closed) .answer { display: inline-flex; align-items: center; margin-inline-start: auto; color: var(--accent); }
-  .answer { padding-inline: 0.55rem; font-weight: 550; gap: 0.32rem; }
-  .answer, .actions { min-height: 2rem; }
   .post header :is(.answer, .actions):hover { background: var(--mark); color: var(--text); }
   .top :is(.home,.search-link,.theme,.staff-link) { border-radius: 0.45rem; width: var(--control); height: var(--control); }
   .top :is(.home,.search-link,.theme,.staff-link):hover { background: var(--mark); }
@@ -239,7 +236,6 @@
   .lang-switch button:hover { background: var(--mark); filter: none; }
   .lang-switch button[aria-current="true"] { color: var(--accent); font-weight: 700; }
   :is(.jump, .post header, .reactions, .top) svg { width: max(19px, 1.1rem); height: max(19px, 1.1rem); stroke-width: 1.75; flex: none; }
-  .actions { min-width: max(36px, 2rem); }
   @media (width >= 90rem) {
     .post header { gap: 0.15rem 0.65rem; }
     .post .body { max-width: 88ch; }
@@ -290,7 +286,7 @@
   .preview .post:is(.mine, .to-me) > .post-content { box-shadow: none; }
   .preview:empty { display: none; }
 
-  .search-link { display: grid; place-items: center; flex: none; width: 42px; height: 42px; }
+  .search-link { display: grid; place-items: center; flex: none; }
   .search-page { max-width: 56rem; padding-top: 1.4rem; }
   .search-form { grid-template-columns: minmax(0, 1fr) minmax(10rem, 16rem) auto; align-items: center; }
   .search-page article { padding-block: 0.9rem; border-top: 1px solid var(--line); }
@@ -340,7 +336,7 @@
   .reactions summary::-webkit-details-marker { display: none; }
   .reactions summary {
     list-style: none; color: var(--muted); cursor: pointer; width: fit-content; font-size: 1rem;
-    min-height: 28px; padding: 0 0.35rem; border-color: transparent; background: transparent; opacity: 0.4;
+    min-height: 28px; padding: 0 0.35rem; border-color: transparent; background: transparent; opacity: 0.65;
   }
   .post:is(:hover, :focus-within) .reactions summary, .reactions details[open] summary { opacity: 0.9; }
   .reactions summary:hover, .choices button:hover { opacity: 1; background: var(--mark); border-color: var(--line); color: var(--text); }
@@ -398,7 +394,6 @@
   .sticker-grid img { display: block; width: 52px; height: 52px; object-fit: contain; }
   .sticker-picked { display: inline-flex; align-items: center; gap: 0.45rem; padding: 0.25rem 0.5rem; background: var(--bg); border: 1px solid var(--line); border-radius: 0.45rem; }
   .sticker-picked img { display: block; width: 48px; height: 48px; object-fit: contain; }
-  .sticker-picked[hidden] { display: none; }
   .file-picker input { position: absolute; inset: 0; height: 100%; opacity: 0; cursor: pointer; }
   .file-picker:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
 }

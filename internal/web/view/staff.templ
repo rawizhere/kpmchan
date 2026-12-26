@@ -135,7 +135,7 @@ templ ModLog(p Page, entries []board.LogEntry) {
 	@staffPage(p, "Журнал") {
 		<div class="scroll">
 			<table>
-				<thead><tr><th>Когда</th><th>Кто</th><th>Где</th><th>Что</th><th>Пост</th><th>Подробности</th></tr></thead>
+				<thead><tr><th scope="col">Когда</th><th scope="col">Кто</th><th scope="col">Где</th><th scope="col">Что</th><th scope="col">Пост</th><th scope="col">Подробности</th></tr></thead>
 				<tbody>
 					for _, e := range entries {
 						<tr>
