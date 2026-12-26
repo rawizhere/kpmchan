@@ -2,18 +2,19 @@
 package media
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"image"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
-	"unicode/utf8"
 
 	"golang.org/x/sync/semaphore"
 
@@ -22,6 +23,8 @@ import (
 
 const (
 	parallelJobs    = 2
+	maxImageMB      = 90
+	maxPending      = 8
 	parallelEncodes = 1
 	worthwhile      = 0.9
 	maxName         = 100
@@ -34,17 +37,21 @@ const (
 	errUnsupported = board.Invalid("Можно приложить JPEG, PNG, GIF, WebP, MP4, WebM, MKV, AVI, WMV, FLV, MP3 и OGG.")
 )
 
+// ErrBusy means that too many files are being processed and the same file may pass later.
+var ErrBusy = errors.New("media queue full")
+
 var storedName = regexp.MustCompile(`^[0-9a-f]{64}\.(jpg|png|gif|webp|mp4|webm|ogg|mp3)$`)
 
 // Library keeps files under their SHA-256, so a repeated upload takes no extra space.
 type Library struct {
 	root    string
+	pending chan struct{}
 	jobs    *semaphore.Weighted
 	encodes *semaphore.Weighted
 }
 
 func Open(root string) (*Library, error) {
-	l := &Library{root: root, jobs: semaphore.NewWeighted(parallelJobs), encodes: semaphore.NewWeighted(parallelEncodes)}
+	l := &Library{root: root, pending: make(chan struct{}, maxPending), jobs: semaphore.NewWeighted(parallelJobs), encodes: semaphore.NewWeighted(parallelEncodes)}
 	if err := os.RemoveAll(l.TempDir()); err != nil {
 		return nil, err
 	}
@@ -68,6 +75,12 @@ type Staged struct {
 
 // Stage processes one upload by the current settings. The caller must Discard the result.
 func (l *Library) Stage(ctx context.Context, src io.Reader, name string, settings board.Settings) (*Staged, error) {
+	select {
+	case l.pending <- struct{}{}:
+		defer func() { <-l.pending }()
+	default:
+		return nil, ErrBusy
+	}
 	dir, err := os.MkdirTemp(l.TempDir(), "up-")
 	if err != nil {
 		return nil, err
@@ -81,27 +94,32 @@ func (l *Library) Stage(ctx context.Context, src io.Reader, name string, setting
 }
 
 func (s *Staged) process(ctx context.Context, src io.Reader, name string, settings board.Settings) error {
-	limit := int64(settings.MaxFileMB) << 20
-	size, err := copyFile(s.path("in"), io.LimitReader(src, limit+1))
-	if err != nil {
-		return err
-	}
-	if size > limit {
-		return board.Invalid(fmt.Sprintf("Файл больше %d МБ.", settings.MaxFileMB))
-	}
-	head, err := readHead(s.path("in"))
-	if err != nil {
+	reader := bufio.NewReader(src)
+	head, err := reader.Peek(64)
+	if err != nil && !errors.Is(err, io.EOF) {
 		return err
 	}
 	spec, ok := sniff(head)
 	if !ok {
 		return errUnsupported
 	}
+	maxMB := settings.MaxFileMB
+	if spec.kind == board.KindImage {
+		maxMB = min(maxMB, maxImageMB)
+	}
+	limit := int64(maxMB) << 20
+	size, err := copyFile(s.path("in"), io.LimitReader(reader, limit+1))
+	if err != nil {
+		return err
+	}
+	if size > limit {
+		return board.Invalid(fmt.Sprintf("Файл больше %d МБ.", maxMB))
+	}
 	if spec.kind != board.KindImage && !settings.AudioVideo {
 		return errOnlyImages
 	}
 	s.File = board.File{Kind: spec.kind, Ext: spec.ext}
-	converted, err := s.convert(ctx, spec, settings)
+	converted, err := s.convert(ctx, spec, settings, size)
 	if err != nil {
 		return err
 	}
@@ -114,12 +132,31 @@ func (s *Staged) process(ctx context.Context, src io.Reader, name string, settin
 	return s.seal()
 }
 
-func (s *Staged) convert(ctx context.Context, spec format, settings board.Settings) (bool, error) {
-	if err := s.lib.jobs.Acquire(ctx, 1); err != nil {
+func (s *Staged) convert(ctx context.Context, spec format, settings board.Settings, size int64) (bool, error) {
+	weight := int64(1)
+	if spec.kind == board.KindImage {
+		// A 50 MP 16-bit PNG alone decodes to 400 MB. Reserve both slots before reading it.
+		f, err := os.Open(s.path("in"))
+		if err != nil {
+			return false, err
+		}
+		cfg, _, err := image.DecodeConfig(f)
+		_ = f.Close()
+		if err != nil {
+			return false, errCorrupt
+		}
+		if cfg.Width > maxSide || cfg.Height > maxSide || cfg.Width*cfg.Height > maxPixels {
+			return false, errDimensions
+		}
+		if size > 24<<20 || cfg.Width*cfg.Height > 12_000_000 {
+			weight = parallelJobs
+		}
+	}
+	if err := s.lib.jobs.Acquire(ctx, weight); err != nil {
 		return false, err
 	}
 	if spec.kind == board.KindImage {
-		defer s.lib.jobs.Release(1)
+		defer s.lib.jobs.Release(weight)
 		return false, s.image(settings)
 	}
 	needsConvert, err := processAV(ctx, &s.File, spec, s.path("in"), s.path("media"), s.path("thumb"))
@@ -257,7 +294,11 @@ func (l *Library) SaveSticker(id string, src io.Reader) error {
 		return err
 	}
 	tmpName := tmp.Name()
-	_, copyErr := io.Copy(tmp, io.LimitReader(src, 2<<20))
+	const limit = 2 << 20
+	n, copyErr := io.Copy(tmp, io.LimitReader(src, limit+1))
+	if n > limit {
+		copyErr = board.Invalid("Стикер больше 2 МБ.")
+	}
 	closeErr := tmp.Close()
 	if err := errors.Join(copyErr, closeErr); err != nil {
 		_ = os.Remove(tmpName)
@@ -300,20 +341,6 @@ func copyFile(path string, src io.Reader) (int64, error) {
 	return n, errors.Join(err, dst.Close())
 }
 
-func readHead(path string) ([]byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-	head := make([]byte, 64)
-	n, err := io.ReadFull(f, head)
-	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-		err = nil
-	}
-	return head[:n], err
-}
-
 // cleanName shows the uploaded name with the real extension.
 func cleanName(name, ext string) string {
 	name = board.NormalizeLine(filepath.Base(strings.ReplaceAll(name, `\`, "/")))
@@ -321,9 +348,13 @@ func cleanName(name, ext string) string {
 	if name == "" || name == "." || name == "/" {
 		name = "file"
 	}
-	for utf8.RuneCountInString(name) > maxName {
-		_, w := utf8.DecodeLastRuneInString(name)
-		name = name[:len(name)-w]
+	count := 0
+	for i := range name {
+		if count == maxName {
+			name = name[:i]
+			break
+		}
+		count++
 	}
 	return name + "." + ext
 }

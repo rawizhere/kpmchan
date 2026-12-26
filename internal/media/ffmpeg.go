@@ -1,7 +1,6 @@
 package media
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -48,8 +47,7 @@ func processAV(ctx context.Context, f *board.File, spec format, in, out, poster 
 	if needsConvert {
 		return true, nil
 	}
-	args := append(input(spec, in), "-map", "0:V:0?", "-map", "0:a:0?", "-c", "copy",
-		"-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1", "-fflags", "+bitexact")
+	args := append(cleanInput(spec, in), "-map", "0:V:0?", "-map", "0:a:0?", "-c", "copy")
 	if spec.muxer == "mp4" {
 		args = append(args, "-movflags", "+faststart")
 	}
@@ -132,7 +130,7 @@ func makePoster(ctx context.Context, f *board.File, spec format, in, poster stri
 func encodeMP4(ctx context.Context, f *board.File, spec format, in, out string, maxSide int) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, encodeTimeout)
 	defer cancel()
-	args := append(input(spec, in), "-map_metadata", "-1", "-fflags", "+bitexact")
+	args := cleanInput(spec, in)
 	if f.Kind == board.KindVideo {
 		fit := "scale=trunc(iw/2)*2:trunc(ih/2)*2"
 		if maxSide > 0 {
@@ -171,6 +169,11 @@ func encodeVideo(ctx context.Context, f board.File, in, out string, maxSide int)
 	return f, err
 }
 
+// Both stream copy and transcoding must drop source metadata.
+func cleanInput(spec format, path string) []string {
+	return append(input(spec, path), "-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1", "-fflags", "+bitexact")
+}
+
 // input pins the demuxer and allows only local files, so a playlist cannot make ffmpeg open a URL.
 func input(spec format, path string) []string {
 	return []string{"-v", "error", "-protocol_whitelist", "file", "-f", spec.demuxer, "-i", path}
@@ -183,17 +186,16 @@ func run(ctx context.Context, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
 	cmd.WaitDelay = time.Second
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
+	// Output keeps only a bounded sample of stderr on failure.
+	stdout, err := cmd.Output()
 	var exit *exec.ExitError
 	switch {
 	case err == nil:
-		return stdout.Bytes(), nil
+		return stdout, nil
 	case ctx.Err() != nil:
 		return nil, fmt.Errorf("%s: %w", name, ctx.Err())
 	case errors.As(err, &exit):
-		return nil, fmt.Errorf("%w: %s: %.300s", errCorrupt, name, stderr.String())
+		return nil, fmt.Errorf("%w: %s: %.300s", errCorrupt, name, exit.Stderr)
 	}
 	return nil, fmt.Errorf("%s: %w", name, err)
 }

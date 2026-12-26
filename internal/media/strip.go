@@ -20,8 +20,9 @@ func stripJPEG(src []byte) (out []byte, orientation int, err error) {
 		return nil, 0, errMalformed
 	}
 	orientation = 1
-	var body bytes.Buffer
-	body.Grow(len(src))
+	// Reserve space for orientation so large images need only one copy.
+	const prefix = 2 + 36
+	out = make([]byte, prefix, prefix+len(src))
 	for i := 2; ; {
 		if i+2 > len(src) || src[i] != 0xff {
 			return nil, 0, errMalformed
@@ -32,7 +33,7 @@ func stripJPEG(src []byte) (out []byte, orientation int, err error) {
 			continue
 		}
 		if marker == 0xd9 {
-			body.Write([]byte{0xff, 0xd9})
+			out = append(out, 0xff, 0xd9)
 			break
 		}
 		if i+4 > len(src) {
@@ -49,23 +50,30 @@ func stripJPEG(src []byte) (out []byte, orientation int, err error) {
 		if marker == 0xda {
 			end = scanEnd(src, end)
 		}
-		if keepJPEGSegment(marker) {
-			body.Write(src[i:end])
+		if keepJPEGSegment(marker, payload) {
+			out = append(out, src[i:end]...)
 		}
 		i = end
 	}
-	out = append(make([]byte, 0, body.Len()+40), 0xff, 0xd8)
+	start := prefix
 	if orientation != 1 {
-		out = append(out, orientationSegment(orientation)...)
+		segment := orientationSegment(orientation)
+		start -= len(segment)
+		copy(out[start:], segment)
 	}
-	return append(out, body.Bytes()...), orientation, nil
+	out[start-2], out[start-1] = 0xff, 0xd8
+	return out[start-2:], orientation, nil
 }
 
-// keepJPEGSegment keeps JFIF, the ICC profile and the Adobe color marker, and drops other APPn and comments.
-func keepJPEGSegment(marker byte) bool {
+// APP markers can also contain thumbnails and private extensions.
+func keepJPEGSegment(marker byte, payload []byte) bool {
 	switch marker {
-	case 0xe0, 0xe2, 0xee:
-		return true
+	case 0xe0:
+		return len(payload) == 14 && bytes.HasPrefix(payload, []byte("JFIF\x00")) && payload[12] == 0 && payload[13] == 0
+	case 0xe2:
+		return bytes.HasPrefix(payload, []byte("ICC_PROFILE\x00"))
+	case 0xee:
+		return len(payload) == 12 && bytes.HasPrefix(payload, []byte("Adobe"))
 	case 0xfe:
 		return false
 	}
@@ -164,7 +172,8 @@ func stripWebP(src []byte) ([]byte, error) {
 			return nil, errMalformed
 		}
 		name := string(src[i : i+4])
-		if name != "EXIF" && name != "XMP " {
+		switch name {
+		case "VP8X", "VP8 ", "VP8L", "ALPH", "ICCP":
 			out = append(out, src[i:i+size]...)
 		}
 		if name == "VP8X" && size > 8 {
@@ -174,4 +183,63 @@ func stripWebP(src []byte) ([]byte, error) {
 	}
 	binary.LittleEndian.PutUint32(out[4:], uint32(len(out)-8))
 	return out, nil
+}
+
+// Copy compressed frames so stripping metadata never requires decoding an entire animation.
+func stripGIF(src []byte) ([]byte, error) {
+	palette := func(flags byte) int {
+		if flags&0x80 == 0 {
+			return 0
+		}
+		return 3 << (1 + (flags & 7))
+	}
+	if len(src) < 13 {
+		return nil, errMalformed
+	}
+	i := 13 + palette(src[10])
+	if i > len(src) {
+		return nil, errMalformed
+	}
+	out := append(make([]byte, 0, len(src)), src[:i]...)
+	for i < len(src) {
+		start := i
+		keep := true
+		switch src[i] {
+		case 0x3b:
+			return append(out, 0x3b), nil
+		case 0x2c:
+			if i+10 > len(src) {
+				return nil, errMalformed
+			}
+			i += 10 + palette(src[i+9]) + 1
+		case 0x21:
+			if i+2 > len(src) {
+				return nil, errMalformed
+			}
+			label := src[i+1]
+			i += 2
+			keep = label == 0xf9 && i+6 <= len(src) && src[i] == 4 && src[i+5] == 0
+			if label == 0xff && i+17 <= len(src) {
+				app := string(src[i : i+12])
+				keep = (app == "\x0bNETSCAPE2.0" || app == "\x0bANIMEXTS1.0") &&
+					src[i+12] == 3 && src[i+13] == 1 && src[i+16] == 0
+			}
+		default:
+			return nil, errMalformed
+		}
+		for {
+			if i >= len(src) {
+				return nil, errMalformed
+			}
+			n := int(src[i])
+			i += 1 + n
+			if n == 0 {
+				break
+			}
+		}
+		if keep {
+			out = append(out, src[start:i]...)
+		}
+	}
+	return nil, errMalformed
 }

@@ -8,12 +8,16 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"time"
 
 	"github.com/rawizhere/kpmchan/internal/board"
 	"github.com/rawizhere/kpmchan/internal/live"
 	"github.com/rawizhere/kpmchan/internal/media"
 	"github.com/rawizhere/kpmchan/internal/store"
 )
+
+// mediaBudget is shorter than the upload request, so a visitor sees the reason instead of a broken connection.
+const mediaBudget = 6 * time.Minute
 
 type Service struct {
 	store   *store.Store
@@ -78,9 +82,18 @@ func (s *Service) create(ctx context.Context, n store.NewPost, uploads []Upload,
 			}
 		}
 	}
+	// Chat messages have no deadline: nobody waits for them, and a long album must not be lost.
+	if n.Telegram == nil && len(uploads) > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, mediaBudget)
+		defer cancel()
+	}
 	for _, u := range uploads {
 		id, name, err := s.saveFile(ctx, u, n.Telegram != nil)
 		if err != nil {
+			if errors.Is(err, media.ErrBusy) {
+				return board.Post{}, err
+			}
 			if note != nil {
 				if body, ok := note(u.Name, err); ok {
 					n.Body = board.NormalizeBody(body)
@@ -164,7 +177,9 @@ func (s *Service) UpdateThreadOP(ctx context.Context, by *board.Staff, slug stri
 	subject, body = board.NormalizeLine(subject), board.NormalizeBody(body)
 	var att *store.Attachment
 	if upload != nil {
-		id, name, err := s.saveFile(ctx, *upload, false)
+		uploadCtx, cancel := context.WithTimeout(ctx, mediaBudget)
+		defer cancel()
+		id, name, err := s.saveFile(uploadCtx, *upload, false)
 		if err != nil {
 			return err
 		}
@@ -182,6 +197,14 @@ func (s *Service) UpdateThreadOP(ctx context.Context, by *board.Staff, slug stri
 }
 
 func (s *Service) saveFile(ctx context.Context, u Upload, fromTelegram bool) (int64, string, error) {
+	id, name, err := s.stageFile(ctx, u, fromTelegram)
+	if !fromTelegram && (errors.Is(err, media.ErrBusy) || errors.Is(ctx.Err(), context.DeadlineExceeded)) {
+		return 0, "", board.Invalid("Обработка файлов занята. Попробуйте позже.")
+	}
+	return id, name, err
+}
+
+func (s *Service) stageFile(ctx context.Context, u Upload, fromTelegram bool) (int64, string, error) {
 	settings := s.store.Settings()
 	if !settings.Uploads {
 		return 0, "", board.Invalid("Загрузка файлов выключена.")
