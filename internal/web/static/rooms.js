@@ -1,4 +1,4 @@
-import { tr } from './ui.js';
+import { readStorage, tr, writeStorage } from './ui.js';
 
 const origin = 'https://www.youtube-nocookie.com';
 const refreshSpread = 400;
@@ -96,11 +96,53 @@ export function setupYouTubeSearch() {
   }
 }
 
+function setupSplitter(layout) {
+  const handle = layout.querySelector('.room-splitter');
+  const chat = layout.querySelector('.feed');
+  const key = 'room-chat-width';
+  const saved = Number(readStorage(key));
+  const resize = (width) => layout.style.setProperty('--chat-width', `${width}px`);
+  const save = () => writeStorage(key, String(chat.offsetWidth));
+  function reset() {
+    layout.style.removeProperty('--chat-width');
+    writeStorage(key, '');
+  }
+  if (Number.isFinite(saved) && saved > 0) resize(saved);
+  handle.hidden = false;
+  new ResizeObserver(() => {
+    if (!handle.offsetWidth) return;
+    handle.setAttribute('aria-valuenow', Math.round(100 * chat.offsetWidth / layout.clientWidth));
+  }).observe(chat, { box: 'border-box' });
+
+  let start;
+  handle.onpointerdown = (event) => {
+    if (!event.isPrimary || event.button !== 0) return;
+    handle.setPointerCapture(event.pointerId);
+    start = chat.offsetWidth + event.clientX;
+  };
+  handle.onpointermove = (event) => {
+    if (handle.hasPointerCapture(event.pointerId)) resize(start - event.clientX);
+  };
+  handle.onlostpointercapture = () => {
+    if (handle.offsetWidth) save();
+  };
+  handle.ondblclick = reset;
+  handle.onkeydown = (event) => {
+    if (event.key === 'Enter') return reset();
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    resize(chat.offsetWidth + (event.key === 'ArrowLeft' ? 24 : -24));
+    save();
+  };
+}
+
 export function setupRoom(el, fromServer) {
+  setupSplitter(el.closest('.in-room'));
   const screen = el.querySelector('[data-screen]');
   const error = el.querySelector('[data-room-error]');
   const viewers = el.querySelector('[data-viewers]');
   let panel = el.querySelector('[data-room-panel]');
+  const count = el.querySelector('[data-queue-count]');
   let queue = el.querySelector('[data-room-queue]');
   let readAt = performance.now();
   let frame;
@@ -233,6 +275,7 @@ export function setupRoom(el, fromServer) {
       const prevPos = position();
       panel.replaceWith(nextPanel);
       queue.replaceWith(nextQueue);
+      count.textContent = nextQueue.querySelectorAll('.queue > li').length;
       [panel, queue] = [nextPanel, nextQueue];
       readAt = performance.now();
       if (key) el.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });

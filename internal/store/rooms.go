@@ -46,23 +46,23 @@ func (s *Store) roomQuery() string {
 	return `SELECT r.id, ` + s.visibleText("t.subject") + ` AS name, t.sticky AS shared, r.host_poster, r.host_only, r.max_seconds,
 		r.paused_at IS NOT NULL AS paused, r.idle, r.active_at,
 		` + s.visibleText("op.author") + ` AS host, op.tripcode AS host_trip,
-		(SELECT count(*) FROM room_videos q WHERE q.room_id = r.id AND q.state = 'queued' AND q.post_id IS NOT NULL) AS queued,
+		(SELECT count(*) FROM room_videos q WHERE q.room_id = r.id AND q.state = 'queued' AND (NOT q.requires_post OR q.post_id IS NOT NULL)) AS queued,
 		coalesce(v.id, 0) AS playing_id, coalesce(v.video, '') AS video, coalesce(v.title, '') AS title, coalesce(v.seconds, 0) AS seconds,
 		coalesce(extract(epoch FROM coalesce(r.paused_at, now()) - v.plays_from), 0)::float8 AS elapsed,
 		coalesce(` + s.visibleText("v.author") + `, '') AS author, coalesce(v.tripcode, '') AS tripcode, coalesce(v.ups, 0) AS ups,
 		(SELECT count(*) FROM room_votes o WHERE o.video_id = v.id AND o.kind = 'skip') AS skips,
 		coalesce(extract(epoch FROM v.plays_from), 0)::float8 AS plays_from,
-		v.id IS NOT NULL AND v.post_id IS NULL AS gone
+		v.id IS NOT NULL AND v.requires_post AND v.post_id IS NULL AS gone
 		FROM rooms r JOIN threads t ON t.id = r.id JOIN posts op ON op.id = r.id
 		LEFT JOIN room_videos v ON v.room_id = r.id AND v.state = 'playing'
 		WHERE t.archived_at IS NULL`
 }
 
 const roomQueue = `SELECT q.id, q.video, q.title, q.seconds, q.author, q.tripcode, q.mine FROM (
-		SELECT v.*, coalesce(p.poster = $2, false) AS mine, row_number() OVER (PARTITION BY p.actor ORDER BY v.id) AS turn,
-			(SELECT max(l.plays_from) FROM room_videos l JOIN posts lp ON lp.id = l.post_id
-				WHERE l.room_id = v.room_id AND lp.actor = p.actor) AS last
-		FROM room_videos v JOIN posts p ON p.id = v.post_id WHERE v.room_id = $1 AND v.state = 'queued') q
+		SELECT v.*, coalesce(v.poster = $2, false) AS mine, row_number() OVER (PARTITION BY v.actor ORDER BY v.id) AS turn,
+			(SELECT max(l.plays_from) FROM room_videos l
+				WHERE l.room_id = v.room_id AND l.actor = v.actor) AS last
+		FROM room_videos v WHERE v.room_id = $1 AND v.state = 'queued' AND (NOT v.requires_post OR v.post_id IS NOT NULL)) q
 	ORDER BY q.turn, q.last NULLS FIRST, q.id`
 
 func (s *Store) Rooms(ctx context.Context) ([]board.Room, error) {
@@ -80,7 +80,7 @@ func (s *Store) RoomView(ctx context.Context, id int64, by RoomActor) (board.Roo
 	}
 	own, err := one[struct {
 		Mine, Upped, Voted bool
-	}](ctx, s.pool, `SELECT EXISTS (SELECT FROM room_videos v JOIN posts p ON p.id = v.post_id WHERE v.id = $1 AND p.poster = $3) AS mine,
+	}](ctx, s.pool, `SELECT EXISTS (SELECT FROM room_videos v WHERE v.id = $1 AND v.poster = $3) AS mine,
 		EXISTS (SELECT FROM room_votes WHERE video_id = $1 AND kind = 'up' AND actor = $2) AS upped,
 		EXISTS (SELECT FROM room_votes WHERE video_id = $1 AND kind = 'skip' AND actor = $2) AS voted`, v.PlayingID, by.Actor, by.Poster)
 	if err != nil {
@@ -142,7 +142,16 @@ type roomState struct {
 	PlayingID  int64
 }
 
-func enqueueVideo(ctx context.Context, tx pgx.Tx, roomID, postID int64, n NewPost) error {
+func (s *Store) AddVideo(ctx context.Context, n NewPost) error {
+	return s.tx(ctx, func(tx pgx.Tx) error {
+		if _, err := s.admitForm(ctx, tx, n); err != nil {
+			return err
+		}
+		return enqueueVideo(ctx, tx, n.ThreadID, nil, n)
+	})
+}
+
+func enqueueVideo(ctx context.Context, tx pgx.Tx, roomID int64, postID *int64, n NewPost) error {
 	r, err := lockRoom(ctx, tx, roomID)
 	if err != nil {
 		return err
@@ -157,10 +166,10 @@ func enqueueVideo(ctx context.Context, tx pgx.Tx, roomID, postID int64, n NewPos
 	queue, err := one[struct {
 		Mine   int
 		Repeat bool
-	}](ctx, tx, `SELECT (SELECT count(*) FROM room_videos v JOIN posts p ON p.id = v.post_id
-			WHERE v.room_id = $1 AND v.state = 'queued' AND p.actor = $2) AS mine,
+	}](ctx, tx, `SELECT (SELECT count(*) FROM room_videos v
+			WHERE v.room_id = $1 AND v.state = 'queued' AND (NOT v.requires_post OR v.post_id IS NOT NULL) AND v.actor = $2) AS mine,
 		EXISTS (SELECT FROM room_videos WHERE room_id = $1 AND video = $3
-			AND ((state IN ('queued', 'playing') AND post_id IS NOT NULL)
+			AND ((state IN ('queued', 'playing') AND (NOT requires_post OR post_id IS NOT NULL))
 				OR (state = 'played' AND plays_from > now() - interval '1 hour'))) AS repeat`,
 		roomID, n.Actor, n.Video.Video)
 	switch {
@@ -171,8 +180,9 @@ func enqueueVideo(ctx context.Context, tx pgx.Tx, roomID, postID int64, n NewPos
 	case queue.Repeat:
 		return roomRepeat
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO room_videos (room_id, post_id, video, title, seconds, author, tripcode)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)`, roomID, postID, n.Video.Video, n.Video.Title, n.Video.Seconds, n.Author, n.Tripcode)
+	_, err = tx.Exec(ctx, `INSERT INTO room_videos (room_id, post_id, video, title, seconds, author, tripcode, actor, poster, requires_post)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $2::bigint IS NOT NULL)`,
+		roomID, postID, n.Video.Video, n.Video.Title, n.Video.Seconds, n.Author, n.Tripcode, n.Actor, n.Poster)
 	if err != nil || r.PlayingID != 0 {
 		return err
 	}
@@ -227,8 +237,8 @@ func (s *Store) SkipVideo(ctx context.Context, roomID, videoID int64, by RoomAct
 			State string
 			Title string
 			Mine  bool
-		}](ctx, tx, `SELECT v.state, v.title, coalesce(p.poster = $3, false) AS mine
-			FROM room_videos v LEFT JOIN posts p ON p.id = v.post_id WHERE v.id = $1 AND v.room_id = $2`, videoID, roomID, by.Poster)
+		}](ctx, tx, `SELECT v.state, v.title, coalesce(v.poster = $3, false) AS mine
+			FROM room_videos v WHERE v.id = $1 AND v.room_id = $2`, videoID, roomID, by.Poster)
 		if err != nil {
 			return err
 		}
@@ -273,8 +283,8 @@ func (s *Store) UpVideo(ctx context.Context, roomID, videoID int64, by RoomActor
 		if r.PlayingID != videoID {
 			return roomVideoEnded
 		}
-		own, err := value[bool](ctx, tx, `SELECT EXISTS (SELECT FROM room_videos v JOIN posts p ON p.id = v.post_id
-			WHERE v.id = $1 AND (p.actor = $2 OR p.poster = $3))`, videoID, by.Actor, by.Poster)
+		own, err := value[bool](ctx, tx, `SELECT EXISTS (SELECT FROM room_videos v
+			WHERE v.id = $1 AND (v.actor = $2 OR v.poster = $3))`, videoID, by.Actor, by.Poster)
 		if err != nil {
 			return err
 		}

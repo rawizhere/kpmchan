@@ -27,11 +27,10 @@ func who(name string) store.RoomActor {
 }
 
 func add(s *store.Store, room int64, by store.RoomActor, video string, seconds int) error {
-	_, err := s.CreatePost(ctx, store.NewPost{
-		Board: board.RoomsSlug, ThreadID: room, Body: "video", Actor: by.Actor, Poster: by.Poster, Author: string(by.Actor),
+	return s.AddVideo(ctx, store.NewPost{
+		Board: board.RoomsSlug, ThreadID: room, Actor: by.Actor, Poster: by.Poster, Author: string(by.Actor),
 		Video: &board.Video{Video: video, Title: video, Seconds: seconds},
 	})
-	return err
 }
 
 func mustAdd(t *testing.T, s *store.Store, room int64, by store.RoomActor, videos ...string) {
@@ -256,27 +255,43 @@ func TestUnusedRoomIsDeleted(t *testing.T) {
 	sqlExec(t, dsn, `DO $$ BEGIN IF (SELECT count(*) FROM room_videos WHERE tripcode = '') <> 1 THEN RAISE 'old videos stay'; END IF; END $$`)
 }
 
-func TestDeletedPostTakesVideoOut(t *testing.T) {
+func TestQueueDoesNotPostToChat(t *testing.T) {
 	s, _, room := openRooms(t)
 	a := who("alice")
 	mustAdd(t, s, room, a, "a1", "a2")
-	posts := thread(t, s, room).Posts
-	for _, p := range posts[1:] {
-		if _, err := s.DeleteOwn(ctx, p.ID, a.Poster); err != nil {
-			t.Fatal(err)
-		}
+	if posts := thread(t, s, room).Posts; len(posts) != 1 {
+		t.Fatalf("expected only the opening post, got %d posts", len(posts))
 	}
 	v := view(t, s, room, a)
-	if !v.Gone || len(v.Queue) != 0 || v.Queued != 0 {
-		t.Fatalf("deleted videos stay: %+v", v)
+	if v.Gone || v.Video != "a1" || v.Queued != 1 || len(v.Queue) != 1 || !v.Queue[0].Mine {
+		t.Fatalf("unexpected queue: %+v", v)
+	}
+}
+
+func TestDeletedLegacyPostTakesVideoOut(t *testing.T) {
+	s, dsn, room := openRooms(t)
+	a := who("alice")
+	id, err := s.CreatePost(ctx, store.NewPost{
+		Board: board.RoomsSlug, ThreadID: room, Body: "video", Actor: a.Actor, Poster: a.Poster,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustAdd(t, s, room, a, "legacy", "next")
+	sqlExec(t, dsn, `UPDATE room_videos SET post_id = $1, requires_post = true WHERE video = 'legacy'`, id)
+	if _, err := s.DeleteOwn(ctx, id, a.Poster); err != nil {
+		t.Fatal(err)
+	}
+	v := view(t, s, room, a)
+	if !v.Gone || v.Queued != 1 {
+		t.Fatalf("unexpected queue after deletion: %+v", v)
 	}
 	if err := s.EndVideo(ctx, v.Room); err != nil {
 		t.Fatal(err)
 	}
-	if v = view(t, s, room, a); v.PlayingID != 0 {
-		t.Errorf("still plays %+v", v.Room)
+	if v := view(t, s, room, a); v.Gone || v.Video != "next" {
+		t.Fatalf("next video did not start: %+v", v)
 	}
-	mustAdd(t, s, room, a, "a1")
 }
 
 func TestRoomsStayApart(t *testing.T) {

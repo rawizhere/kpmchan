@@ -58,6 +58,7 @@ Addresses, cookies and Telegram accounts are stored only as hashes keyed with `S
 | Solved captcha | cookie | 12 hours |
 | Ban | address or Telegram account | until it expires or is lifted |
 | Room host | cookie | as long as the room |
+| Video added to a room | address and cookie | up to 7 days |
 | Room vote | address | until the video ends |
 | Reaction | cookie or Telegram account | as long as the reaction |
 | Chat nick | Telegram account | until `/nick -` |

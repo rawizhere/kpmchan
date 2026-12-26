@@ -50,14 +50,14 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request, v *visitor) erro
 	})
 }
 
-// sentForm is what differs between the forms that end in a post.
+// sentForm describes a post or video submission.
 type sentForm struct {
 	create func() (board.Post, error)
 	path   func(board.Post) string
 	again  func(view.Form) templ.Component
 }
 
-// receive takes a form that creates a post. Scripts get JSON, plain forms get a redirect.
+// Scripts get JSON, plain forms get a redirect.
 func (s *Server) receive(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, threadID int64, sent sentForm) error {
 	if err := s.Store.CheckBan(r.Context(), v.actor, b.Slug); err != nil {
 		return err
@@ -76,7 +76,11 @@ func (s *Server) receive(w http.ResponseWriter, r *http.Request, v *visitor, b b
 	}
 	path := sent.path(post)
 	if wantsJSON(r) {
-		writeJSON(w, r, http.StatusCreated, map[string]any{"id": post.ID, "url": path})
+		answer := map[string]any{"url": path}
+		if post.ID != 0 {
+			answer["id"] = post.ID
+		}
+		writeJSON(w, r, http.StatusCreated, answer)
 		return nil
 	}
 	return seeOther(w, r, path)

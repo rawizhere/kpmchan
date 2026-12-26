@@ -93,17 +93,18 @@ func (s *Server) createVideo(w http.ResponseWriter, r *http.Request, v *visitor,
 		return board.Post{}, board.Invalid("Нужна ссылка на видео YouTube.")
 	}
 	n := store.NewPost{
-		Board: b.Slug, ThreadID: id, Body: "https://www.youtube.com/watch?v=" + videoID, Actor: v.actor, Staff: v.staff,
+		Board: b.Slug, ThreadID: id, Actor: v.actor, Staff: v.staff,
 	}
 	if id == 0 {
+		n.Body = "https://www.youtube.com/watch?v=" + videoID
 		n.Subject = board.NormalizeLine(r.PostFormValue("subject"))
 		n.Room = &store.NewRoom{HostOnly: checked(r.PostForm, "host_only"), MaxSeconds: number(r.PostForm, "max_seconds")}
 		if !slices.Contains(board.RoomLengths, n.Room.MaxSeconds) {
 			return board.Post{}, board.Invalid("Выберите длину видео из списка.")
 		}
-	}
-	if err := board.CheckText(id == 0, n.Subject, n.Body, 0); err != nil {
-		return board.Post{}, err
+		if err := board.CheckText(true, n.Subject, n.Body, 0); err != nil {
+			return board.Post{}, err
+		}
 	}
 	var err error
 	if n.Author, n.Tripcode, err = s.author(r); err != nil {
@@ -122,6 +123,9 @@ func (s *Server) createVideo(w http.ResponseWriter, r *http.Request, v *visitor,
 		return board.Post{}, err
 	}
 	n.Video = &video
+	if id != 0 {
+		return board.Post{ThreadID: id}, s.Store.AddVideo(r.Context(), n)
+	}
 	return s.Posting.Create(r.Context(), n, nil)
 }
 

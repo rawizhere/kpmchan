@@ -31,8 +31,8 @@ func TestTickMovesTheRoom(t *testing.T) {
 	}
 	id := tick(0).ID
 	for _, video := range []string{"a1", "a2"} {
-		_, err := db.CreatePost(t.Context(), store.NewPost{
-			Board: board.RoomsSlug, ThreadID: id, Body: video, Actor: []byte("a"), Poster: []byte("a"),
+		err := db.AddVideo(t.Context(), store.NewPost{
+			Board: board.RoomsSlug, ThreadID: id, Actor: []byte("a"), Poster: []byte("a"),
 			Video: &board.Video{Video: video, Title: video, Seconds: 1},
 		})
 		if err != nil {

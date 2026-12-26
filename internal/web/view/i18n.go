@@ -122,7 +122,7 @@ var enStrings = map[string]string{
 	"Вперёд на 15 секунд":                "Forward 15 seconds",
 	"Назад на 15 секунд":                 "Back 15 seconds",
 	"Все по очереди":                     "Everybody in turn",
-	"Дальше":                             "Up next",
+	"Очередь":                            "Queue",
 	"В очереди пока пусто.":              "The queue is empty.",
 	"Длина видео, не больше":             "Longest video",
 	"Для всех":                           "For everyone",
@@ -154,8 +154,10 @@ var enStrings = map[string]string{
 	"Только ведущий":    "Only the host",
 	"Убрать из очереди": "Remove from the queue",
 	"Управлять":         "Take control",
-	"Чат комнаты":       "Room chat",
-	"Это моя комната":   "This is my room",
+	"Ширина чата":       "Chat width",
+	"Перетащите для изменения ширины чата. Двойной щелчок сбрасывает ширину.": "Drag to resize chat. Double-click to reset.",
+	"Чат комнаты":     "Room chat",
+	"Это моя комната": "This is my room",
 
 	// Navigation & layout
 	"К содержанию": "Skip to content",

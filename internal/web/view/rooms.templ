@@ -192,12 +192,15 @@ templ Room(p Page, r board.RoomView, t board.Thread, pager Pager, posts templ.Co
 				<div class="screen" data-screen></div>
 				@roomPlayer(r)
 				<p class="error" role="alert" data-room-error hidden></p>
-				if add != nil {
-					@roomVideoForm(*add)
-				} else if r.HostOnly {
-					<p class="hint">{ tr(ctx, "Видео здесь ставит только ведущий.") }</p>
-				}
-				@roomQueue(r)
+				<section class="queue-panel">
+					<h2>{ tr(ctx, "Очередь") } <span class="tag" data-queue-count>{ fmt.Sprint(len(r.Queue)) }</span></h2>
+					if add != nil {
+						@roomVideoForm(*add)
+					} else if r.HostOnly {
+						<p class="hint">{ tr(ctx, "Видео здесь ставит только ведущий.") }</p>
+					}
+					@roomQueue(r)
+				</section>
 				if r.HostTrip != "" && !r.IsHost {
 					<details class="extras">
 						<summary>{ tr(ctx, "Это моя комната") }</summary>
@@ -208,7 +211,8 @@ templ Room(p Page, r board.RoomView, t board.Thread, pager Pager, posts templ.Co
 					</details>
 				}
 			</section>
-			<div class="feed" tabindex="0" role="region" aria-label={ tr(ctx, "Чат комнаты") }>
+			<div class="room-splitter" role="separator" aria-orientation="vertical" aria-controls="room-chat" aria-label={ tr(ctx, "Ширина чата") } title={ tr(ctx, "Перетащите для изменения ширины чата. Двойной щелчок сбрасывает ширину.") } tabindex="0" hidden></div>
+			<div id="room-chat" class="feed" tabindex="0" role="region" aria-label={ tr(ctx, "Чат комнаты") }>
 				@threadPages(t, pager)
 				<article
 					class={ "thread", templ.KV("closed", form == nil) }
@@ -291,7 +295,6 @@ templ roomPlayer(r board.RoomView) {
 
 templ roomQueue(r board.RoomView) {
 	<div data-room-queue>
-		<h2>{ tr(ctx, "Дальше") } <span class="tag">{ fmt.Sprint(len(r.Queue)) }</span></h2>
 		if len(r.Queue) > 0 {
 			<ol class="queue">
 				for _, q := range r.Queue {

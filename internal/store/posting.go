@@ -57,22 +57,9 @@ type TelegramOrigin struct {
 func (s *Store) CreatePost(ctx context.Context, n NewPost) (int64, error) {
 	var id int64
 	err := s.tx(ctx, func(tx pgx.Tx) error {
-		// Openings must see the previous archive cutoff. Replies can share the board lock.
-		lock := " FOR SHARE"
-		if n.ThreadID == 0 {
-			lock = " FOR NO KEY UPDATE"
-		}
-		b, err := one[board.Board](ctx, tx, `SELECT `+boardColumns+` FROM boards WHERE slug = $1`+lock, n.Board)
+		b, err := s.admitForm(ctx, tx, n)
 		if err != nil {
 			return err
-		}
-		if err := s.admit(ctx, tx, b, n); err != nil {
-			return err
-		}
-		if n.ThreadID != 0 {
-			if err := lockForReply(ctx, tx, b, n); err != nil {
-				return err
-			}
 		}
 		// The number is taken under the thread lock, so numbers in a thread grow in commit order.
 		if id, err = value[int64](ctx, tx, `SELECT nextval('post_number')`); err != nil {
@@ -85,10 +72,10 @@ func (s *Store) CreatePost(ctx context.Context, n NewPost) (int64, error) {
 			if err := createRoom(ctx, tx, id, n); err != nil {
 				return err
 			}
-		}
-		if n.Video != nil {
-			if err := enqueueVideo(ctx, tx, cmp.Or(n.ThreadID, id), id, n); err != nil {
-				return err
+			if n.Video != nil {
+				if err := enqueueVideo(ctx, tx, id, &id, n); err != nil {
+					return err
+				}
 			}
 		}
 		if n.Telegram != nil {
@@ -101,6 +88,27 @@ func (s *Store) CreatePost(ctx context.Context, n NewPost) (int64, error) {
 		return err
 	})
 	return id, err
+}
+
+func (s *Store) admitForm(ctx context.Context, tx pgx.Tx, n NewPost) (board.Board, error) {
+	// Openings must see the previous archive cutoff. Replies can share the board lock.
+	lock := " FOR SHARE"
+	if n.ThreadID == 0 {
+		lock = " FOR NO KEY UPDATE"
+	}
+	b, err := one[board.Board](ctx, tx, `SELECT `+boardColumns+` FROM boards WHERE slug = $1`+lock, n.Board)
+	if err != nil {
+		return b, err
+	}
+	if err := s.admit(ctx, tx, b, n); err != nil {
+		return b, err
+	}
+	if n.ThreadID != 0 {
+		if err := lockForReply(ctx, tx, b, n); err != nil {
+			return b, err
+		}
+	}
+	return b, nil
 }
 
 // admit checks who may write: access, bans, frequency and captcha credits.
