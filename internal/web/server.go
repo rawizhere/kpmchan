@@ -123,7 +123,6 @@ func (s *Server) routes() http.Handler {
 	handle("GET /rooms/{id}/panel", s.roomPanel)
 	upload("POST /rooms/{id}/videos", s.addVideo)
 	handle("POST /rooms/{id}/videos/{video}/up", s.upVideo)
-	handle("POST /rooms/{id}/videos/{video}/move", s.moveVideo)
 	handle("POST /rooms/{id}/videos/{video}/skip", s.skipVideo)
 	handle("POST /rooms/{id}/control", s.controlRoom)
 	handle("POST /rooms/{id}/claim", s.claimRoom)

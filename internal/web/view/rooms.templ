@@ -192,18 +192,13 @@ templ Room(p Page, r board.RoomView, t board.Thread, pager Pager, posts templ.Co
 				<div class="screen" data-screen></div>
 				@roomPlayer(r)
 				<p class="error" role="alert" data-room-error hidden></p>
-				<button type="button" data-open-queue aria-haspopup="dialog" hidden>{ tr(ctx, "Очередь") } <span data-queue-count>{ fmt.Sprint(len(r.Queue)) }</span></button>
 				<section class="queue-panel">
-					<header>
-						<h2 id="queue-title">{ tr(ctx, "Очередь") } <span class="tag" data-queue-count>{ fmt.Sprint(len(r.Queue)) }</span></h2>
-						<button type="button" class="dismiss" data-close-queue aria-label={ tr(ctx, "Закрыть") } hidden>×</button>
-					</header>
+					<h2>{ tr(ctx, "Очередь") } <span class="tag" data-queue-count>{ fmt.Sprint(len(r.Queue)) }</span></h2>
 					if add != nil {
 						@roomVideoForm(*add)
 					} else if r.HostOnly {
 						<p class="hint">{ tr(ctx, "Видео здесь ставит только ведущий.") }</p>
 					}
-					<p class="error" role="alert" data-queue-error hidden></p>
 					@roomQueue(r)
 				</section>
 				if r.HostTrip != "" && !r.IsHost {
@@ -303,14 +298,7 @@ templ roomQueue(r board.RoomView) {
 			<ol class="queue">
 				for _, q := range r.Queue {
 					<li>
-						<img src={ videoCover(q.Video) } width="96" height="54" alt="" loading="lazy"/>
 						<span><b>{ q.Title }</b> <small>{ clock(q.Seconds) } · { signature(ctx, q.Author, q.Tripcode) }</small></span>
-						if q.Mine && q.PrevID != 0 {
-							@moveButton(r.ID, q, "up", "↑", tr(ctx, "Переместить выше"))
-						}
-						if q.Mine && q.NextID != 0 {
-							@moveButton(r.ID, q, "down", "↓", tr(ctx, "Переместить ниже"))
-						}
 						if q.Mine || r.Manages {
 							@roomButton(r.ID, fmt.Sprintf("/videos/%d/skip", q.ID), "", "×", tr(ctx, "Убрать из очереди")+": "+q.Title, false)
 						}
@@ -321,14 +309,6 @@ templ roomQueue(r board.RoomView) {
 			<p class="hint">{ tr(ctx, "В очереди пока пусто.") }</p>
 		}
 	</div>
-}
-
-templ moveButton(id int64, q board.QueuedVideo, dir, text, label string) {
-	{{ path := fmt.Sprintf("/videos/%d/move", q.ID) }}
-	<form method="post" action={ roomPath(id, path) }>
-		<input type="hidden" name="dir" value={ dir }/>
-		<button aria-label={ label + ": " + q.Title } title={ label } data-key={ path + dir }>{ text }</button>
-	</form>
 }
 
 templ roomButton(id int64, path, control, text, label string, pressed bool) {

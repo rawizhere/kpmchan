@@ -61,8 +61,6 @@ type QueuedVideo struct {
 	Author   string
 	Tripcode string
 	Mine     bool
-	PrevID   int64 `db:"prev_id"`
-	NextID   int64 `db:"next_id"`
 }
 
 type RoomView struct {

@@ -169,12 +169,7 @@
   .bar a { padding-inline: 0.5rem; font-size: 0.9rem; }
   .queue { padding: 0; list-style: none; }
   .queue li { display: flex; align-items: center; gap: 0.6rem; padding-block: 0.35rem; border-top: 1px solid var(--line); }
-  .queue img { width: min(22%, 6rem); height: auto; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 0.3rem; background: #101113; }
-  .queue span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-  .queue small { display: block; }
-  .queue button { padding-inline: 0.65rem; min-width: 2.4rem; }
-  [data-open-queue] { padding-inline: 1.5rem; }
-  [data-open-queue] span { margin-inline-start: 0.4rem; font-variant-numeric: tabular-nums; }
+  .queue span { flex: 1; min-width: 0; }
   .queue b { font-weight: 600; }
   .in-room .feed { position: relative; overflow-y: auto; overscroll-behavior: contain; padding: 0.4rem 0.8rem 0.8rem; }
   .feed > .unread { position: sticky; bottom: 0.3rem; display: block; width: fit-content; margin-inline: auto; padding: 0.35rem 0.9rem; border-radius: 2rem; background: var(--accent); color: var(--on-accent); font-weight: 700; text-decoration: none; }
@@ -537,11 +532,6 @@
   .post-menu button { width: 100%; }
   .post-menu form p { color: var(--muted); }
   dialog { width: min(94%, 38rem); max-height: 92dvh; padding: 0; background: var(--raised); border: 1px solid var(--accent); color: var(--text); }
-  .room > dialog.queue-dialog { width: min(94%, 46rem); margin: auto; }
-  .queue-dialog .queue-panel { padding: 1rem; border: 0; }
-  .queue-dialog header { padding: 0; background: none; }
-  .queue-dialog .dismiss { font-size: 1.4rem; }
-  .queue-dialog [data-room-queue] { max-height: 46dvh; overflow-y: auto; overscroll-behavior: contain; }
   dialog::backdrop { background: oklch(15% 0.02 300 / 0.75); }
   html:has(dialog:modal) { overflow: hidden; scrollbar-gutter: stable; }
   dialog header { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding-inline-start: 1rem; background: var(--mark); font-weight: 700; }
@@ -670,8 +660,6 @@
   }
   @media (width < 36rem) {
     .add-video { grid-template-columns: minmax(0, 1fr); }
-    .queue li { gap: 0.3rem; }
-    .queue-dialog .queue-panel { padding: 0.65rem; }
     .jump a:is([href="#top"], [href="#bottom"]) span { display: none; }
     .jump .live-toggle { padding-inline: 0.25rem; gap: 0.3rem; }
     .jump .unread { font-size: 0; }

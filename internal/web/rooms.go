@@ -191,20 +191,6 @@ func (s *Server) upVideo(w http.ResponseWriter, r *http.Request, v *visitor) err
 	})
 }
 
-func (s *Server) moveVideo(w http.ResponseWriter, r *http.Request, v *visitor) error {
-	return s.roomAction(w, r, v, func(id int64) error {
-		video, err := pathID(r, "video")
-		if err != nil {
-			return err
-		}
-		if err := s.Store.MoveVideo(r.Context(), id, video, v.inRoom(), r.PostFormValue("dir")); err != nil {
-			return err
-		}
-		s.Hub.RoomChanged(id)
-		return nil
-	})
-}
-
 func (s *Server) skipVideo(w http.ResponseWriter, r *http.Request, v *visitor) error {
 	return s.roomAction(w, r, v, func(id int64) error {
 		video, err := pathID(r, "video")
