@@ -19,6 +19,10 @@ async function visitor(options = {}) {
   const extraHTTPHeaders = { 'X-Address': `10.0.0.${++visitors}` };
   const context = await browser.newContext({ extraHTTPHeaders, viewport: { width: 1280, height: 800 }, ...options });
   await context.route('https://www.youtube-nocookie.com/**', (route) => route.fulfill({ contentType: 'text/html', body: player }));
+  await context.route('**/posts/player/youtube/*/cover', (route) => route.fulfill({
+    contentType: 'image/svg+xml',
+    body: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 90"><rect width="160" height="90" fill="${route.request().url().includes('bbbbbbbbbbb') ? '#76418a' : '#226d78'}"/><path fill="white" d="M68 25v40l34-20z"/></svg>`,
+  }));
   const page = await context.newPage();
   page.errors = [];
   page.on('pageerror', (e) => page.errors.push(e.message));
@@ -66,7 +70,10 @@ try {
   const guestCmds = await commands(guest);
   assert.ok(guestCmds.some(([f, pos]) => f === 'seekTo' && pos >= 89), `guest did not seek to host position: ${JSON.stringify(guestCmds)}`);
   const search = host.locator('.queue-panel [name=link]');
-  await host.route('**/posts/player/youtube/*/cover', (route) => route.fulfill({ status: 204 }));
+  for (const page of [host, guest]) {
+    await page.locator('[data-open-queue]').click();
+    await page.locator('dialog.queue-dialog[open]').waitFor();
+  }
   await search.fill('kpop');
   await host.locator('.queue-panel [data-yt-search-btn]').click();
   const result = host.locator('.queue-panel .yt-results button', { hasText: 'Found kpop' });
@@ -75,11 +82,26 @@ try {
   await guest.locator('.add-video [name=link]').fill('youtu.be/bbbbbbbbbbb');
   await guest.locator('.add-video > button').click();
   await host.locator('.queue-panel .queue li').waitFor();
-  assert.equal(await host.locator('[data-queue-count]').textContent(), '1');
+  assert.equal(await host.locator('[data-open-queue] [data-queue-count]').textContent(), '1');
   assert.equal(await search.inputValue(), 'kpop');
   assert.ok(await result.isVisible());
   assert.equal(await host.locator('.feed .post').count(), messages);
+  await guest.locator('.add-video [name=link]').fill('youtu.be/ddddddddddd');
+  await guest.locator('.add-video > button').click();
+  await guest.locator('.queue button', { hasText: '↑' }).click();
+  for (const page of [host, guest]) {
+    await page.locator('.queue li:first-child', { hasText: 'Video ddddddddddd' }).waitFor();
+    assert.equal(await page.locator('[data-open-queue] [data-queue-count]').textContent(), '2');
+    assert.ok(await page.locator('.queue-dialog').evaluate((d) => d.scrollWidth <= d.clientWidth));
+  }
+  assert.ok(await result.isVisible());
+  await shot(host, 'queue');
+  await shot(guest, 'queue-mobile');
+  await guest.locator('.queue li:first-child button', { hasText: '×' }).click();
+  await host.locator('.queue li:only-child', { hasText: 'Video bbbbbbbbbbb' }).waitFor();
   await search.clear();
+  await host.keyboard.press('Escape');
+  await guest.locator('[data-close-queue]').click();
   await guest.locator('#reply textarea').fill('привет из телефона');
   await guest.locator('#reply .post-form > button').click();
   await host.locator('.feed .body', { hasText: 'привет из телефона' }).waitFor();
@@ -127,10 +149,13 @@ try {
 
   await frameOf(host).evaluate(() => report(150, 'onError'));
   await host.locator('[data-room-error]', { hasText: 'YouTube' }).waitFor();
+  await host.locator('[data-open-queue]').click();
   await host.locator('.add-video [name=link]').fill('https://example.com');
   await host.locator('.add-video > button').click();
   await host.locator('.add-video .error', { hasText: 'YouTube' }).waitFor();
   assert.equal(await host.locator('.add-video [name=link]').inputValue(), 'https://example.com');
+  await host.mouse.click(5, 5);
+  await host.locator('.queue-dialog').waitFor({ state: 'hidden' });
 
   await host.locator('.bar button', { hasText: 'Пропустить' }).click();
   await host.locator('.poster', { hasText: 'Очередь пуста' }).waitFor();
@@ -153,6 +178,12 @@ try {
   await plain.locator('.add-video > button').click();
   assert.equal(plain.url(), room);
   assert.ok(await plain.locator('.playing', { hasText: 'Video ccccccccccc' }).isVisible());
+  for (const id of ['eeeeeeeeeee', 'fffffffffff']) {
+    await plain.locator('.add-video [name=link]').fill('https://youtu.be/' + id);
+    await plain.locator('.add-video > button').click();
+  }
+  await plain.locator('.queue button', { hasText: '↓' }).click();
+  assert.equal(await plain.locator('.queue li:first-child b').textContent(), 'Video fffffffffff');
   await plain.locator('#reply textarea').fill('без скриптов');
   await plain.locator('#reply .post-form > button').click();
   assert.ok(await plain.locator('.feed .body', { hasText: 'без скриптов' }).isVisible());

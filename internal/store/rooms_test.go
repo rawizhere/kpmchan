@@ -94,6 +94,32 @@ func TestRoomQueueGoesRound(t *testing.T) {
 	}
 }
 
+func TestMoveVideoKeepsOtherTurns(t *testing.T) {
+	s, _, room := openRooms(t)
+	a, b := who("alice"), who("bob")
+	mustAdd(t, s, room, who("host"), "playing")
+	mustAdd(t, s, room, a, "a1")
+	mustAdd(t, s, room, b, "b1", "b2")
+	mustAdd(t, s, room, a, "a2")
+	q := view(t, s, room, a).Queue
+	if err := s.MoveVideo(ctx, room, q[0].ID, b, "down"); !errors.Is(err, board.ErrForbidden) {
+		t.Fatalf("moving another person's video: %v", err)
+	}
+	if err := s.MoveVideo(ctx, room, q[0].ID, a, "down"); err != nil {
+		t.Fatal(err)
+	}
+	moved := view(t, s, room, a).Queue
+	if got := fmt.Sprint(moved[0].Video, " ", moved[1].Video, " ", moved[2].Video, " ", moved[3].Video); got != "a2 b1 b2 a1" {
+		t.Fatalf("queue after move: %s", got)
+	}
+	if err := s.MoveVideo(ctx, room, q[0].ID, a, "up"); err != nil {
+		t.Fatal(err)
+	}
+	if got := view(t, s, room, a).Queue[0].Video; got != "a1" {
+		t.Fatalf("first video after moving back: %s", got)
+	}
+}
+
 func TestRoomVotes(t *testing.T) {
 	s, _, room := openRooms(t)
 	a, b, c := who("alice"), who("bob"), who("carol")
