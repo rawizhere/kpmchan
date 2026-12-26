@@ -173,11 +173,19 @@
   .queue b { font-weight: 600; }
   .in-room .feed { position: relative; overflow-y: auto; overscroll-behavior: contain; padding: 0.4rem 0.8rem 0.8rem; }
   .feed > .unread { position: sticky; bottom: 0.3rem; display: block; width: fit-content; margin-inline: auto; padding: 0.35rem 0.9rem; border-radius: 2rem; background: var(--accent); color: var(--on-accent); font-weight: 700; text-decoration: none; }
+  .room-splitter { display: none; }
   @media (width >= 60rem) {
-    main.in-room { grid-template: minmax(0, 1fr) auto / minmax(0, 1fr) clamp(26rem, 33vw, 38rem); height: calc(100dvh - var(--control) - 1px); }
-    .room { grid-row: 1 / 3; overflow-y: auto; padding: 0.5rem 1rem 1.5rem; }
+    main.in-room {
+      grid-template: minmax(0, 1fr) auto / minmax(0, 1fr) auto clamp(20rem, var(--chat-width, clamp(26rem, 33vw, 38rem)), 100% - 28rem - 12px);
+      height: calc(100dvh - var(--control) - 1px);
+    }
+    .room-splitter { display: grid; grid-area: 1 / 2 / 3; width: 12px; place-items: center; cursor: col-resize; touch-action: none; user-select: none; background: linear-gradient(var(--line), var(--line)) center / 1px 100% no-repeat; }
+    .room-splitter::after { content: ""; width: 4px; height: 3rem; border-radius: 2px; background: var(--muted); }
+    .room-splitter:is(:hover, :focus-visible, :active)::after { background: var(--accent); height: 5rem; }
+    .room { grid-area: 1 / 1 / 3; overflow-y: auto; padding: 0.5rem 1rem 1.5rem; }
     .room .screen { width: min(100%, (100dvh - 15rem) * 16 / 9); margin-inline: auto; border-radius: 0.6rem; }
-    .in-room .feed, .in-room #reply { border-inline-start: 1px solid var(--line); }
+    .in-room .feed, .in-room #reply { grid-column: 3; }
+    .in-room:has(.room-splitter[hidden]) :is(.feed, #reply) { border-inline-start: 1px solid var(--line); }
     .in-room #reply { max-height: 60dvh; overflow-y: auto; }
   }
   @media (width < 60rem) {

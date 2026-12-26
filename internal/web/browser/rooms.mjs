@@ -42,6 +42,37 @@ try {
   await create.locator(':scope > button').click();
   await host.waitForURL(/\/rooms\/\d+$/);
   const room = host.url();
+  const splitter = host.locator('.room-splitter');
+  const chatWidth = () => host.locator('.feed').evaluate((feed) => feed.offsetWidth);
+  const checkFit = async () => assert.ok(await host.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  const drag = async (x) => {
+    const box = await splitter.boundingBox();
+    await host.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await host.mouse.down();
+    await host.mouse.move(x, 400, { steps: 6 });
+    await host.mouse.up();
+    await checkFit();
+  };
+  await splitter.waitFor();
+  const initial = await chatWidth();
+  await drag(5);
+  assert.equal(await host.locator('.room').evaluate((room) => room.offsetWidth), 28 * 16);
+  await host.setViewportSize({ width: 960, height: 800 });
+  await checkFit();
+  await drag(955);
+  assert.equal(await chatWidth(), 20 * 16);
+  await host.setViewportSize({ width: 1280, height: 800 });
+  await drag(700);
+  const resized = await chatWidth();
+  assert.ok(resized > initial);
+  await shot(host, 'resized');
+  await host.reload();
+  await splitter.waitFor();
+  assert.equal(await chatWidth(), resized);
+  await splitter.press('ArrowRight');
+  assert.equal(await chatWidth(), resized - 24);
+  await splitter.dblclick();
+  assert.equal(await chatWidth(), initial);
 
   await host.locator('[data-watch]').click();
   await host.waitForFunction(() => document.querySelector('.screen iframe')?.dataset.state === '1');
@@ -58,6 +89,7 @@ try {
 
   const guest = await visitor({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
   await guest.goto(room);
+  assert.ok(await guest.locator('.room-splitter').isHidden());
   const early = await guest.evaluate(() => document.documentElement.scrollWidth - innerWidth);
   assert.ok(early <= 0, `the phone page is ${early}px too wide`);
   await shot(guest, 'phone');
@@ -149,6 +181,8 @@ try {
 
   const plain = await visitor({ javaScriptEnabled: false });
   await plain.goto(room);
+  assert.ok(await plain.locator('.room-splitter').isHidden());
+  assert.equal(await plain.locator('.feed').evaluate((feed) => feed.offsetWidth), initial);
   await plain.locator('.add-video [name=link]').fill('https://youtu.be/ccccccccccc');
   await plain.locator('.add-video > button').click();
   assert.equal(plain.url(), room);

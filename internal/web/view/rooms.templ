@@ -211,7 +211,8 @@ templ Room(p Page, r board.RoomView, t board.Thread, pager Pager, posts templ.Co
 					</details>
 				}
 			</section>
-			<div class="feed" tabindex="0" role="region" aria-label={ tr(ctx, "Чат комнаты") }>
+			<div class="room-splitter" role="separator" aria-orientation="vertical" aria-controls="room-chat" aria-label={ tr(ctx, "Ширина чата") } title={ tr(ctx, "Перетащите для изменения ширины чата. Двойной щелчок сбрасывает ширину.") } tabindex="0" hidden></div>
+			<div id="room-chat" class="feed" tabindex="0" role="region" aria-label={ tr(ctx, "Чат комнаты") }>
 				@threadPages(t, pager)
 				<article
 					class={ "thread", templ.KV("closed", form == nil) }
