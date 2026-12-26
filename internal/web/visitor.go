@@ -208,7 +208,7 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, v *visitor, err er
 
 func (s *Server) page(v *visitor, title string) view.Page {
 	settings := s.Store.Settings()
-	p := view.Page{Players: settings.Players, SearchEnabled: settings.Search, ChatFeed: settings.ChatFeed, Site: s.site, Title: title, Theme: v.theme, Boards: s.Store.Boards(), Staff: v.staff}
+	p := view.Page{Players: settings.Players, SearchEnabled: settings.Search, ChatFeed: settings.ChatFeed, Releases: settings.Releases, Site: s.site, Title: title, Theme: v.theme, Boards: s.Store.Boards(), Staff: v.staff}
 	if settings.Rooms {
 		p.Rooms, p.Watched = true, view.Watched(s.Rooms.All())
 	}

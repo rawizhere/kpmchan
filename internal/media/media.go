@@ -55,7 +55,7 @@ func Open(root string) (*Library, error) {
 	if err := os.RemoveAll(l.TempDir()); err != nil {
 		return nil, err
 	}
-	for _, dir := range []string{l.TempDir(), filepath.Join(root, "media"), filepath.Join(root, "thumb"), filepath.Join(root, "stickers")} {
+	for _, dir := range []string{l.TempDir(), filepath.Join(root, "media"), filepath.Join(root, "thumb"), filepath.Join(root, "stickers"), filepath.Join(root, "cover")} {
 		if err := os.MkdirAll(dir, 0o750); err != nil {
 			return nil, err
 		}

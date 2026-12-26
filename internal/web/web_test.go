@@ -27,6 +27,7 @@ import (
 	"github.com/rawizhere/kpmchan/internal/live"
 	"github.com/rawizhere/kpmchan/internal/media"
 	"github.com/rawizhere/kpmchan/internal/posting"
+	"github.com/rawizhere/kpmchan/internal/releases"
 	"github.com/rawizhere/kpmchan/internal/rooms"
 	"github.com/rawizhere/kpmchan/internal/store"
 	"github.com/rawizhere/kpmchan/internal/store/storetest"
@@ -70,7 +71,7 @@ func newSite(t *testing.T, settings board.Settings, tune ...func(*pgxpool.Config
 			ClientIPHeader: "X-Address", TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")},
 		},
 		Store: db, Library: library, Hub: hub, Captcha: solved{}, Rooms: watch,
-		Posting: posting.New(db, library, hub),
+		Posting: posting.New(db, library, hub), Releases: releases.New(db, library),
 		BotName: func() string { return "board_bot" },
 	})
 	if err != nil {

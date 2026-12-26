@@ -67,6 +67,19 @@ templ Layout(p Page) {
 						}
 					</a>
 				}
+				if p.Releases {
+					<a
+						class="releases-link"
+						href="/releases/"
+						title={ tr(ctx, "Релизы") }
+						aria-label={ tr(ctx, "Релизы") }
+						if p.Current == "releases" {
+							aria-current="page"
+						}
+					>
+						@glyph("M4 5h16v16H4zM4 10h16M8 2.5V7m8-4.5V7M11 18.500v-5l3-.8v4.500M11 18.500a1 1 0 1 1-2 0 1 1 0 0 1 2 0")
+					</a>
+				}
 				if p.SearchEnabled {
 					<a class="search-link" href={ templ.SafeURL(searchLink(p)) } aria-label={ tr(ctx, "Поиск") } title={ tr(ctx, "Поиск") }>@glyph("M20 20l-5-5M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0")</a>
 				}
@@ -116,7 +129,7 @@ templ boardLink(b board.Board, current string) {
 	>{ b.Slug }</a>
 }
 
-templ Home(p Page, latest templ.Component) {
+templ Home(p Page, latest, upcoming templ.Component) {
 	@Layout(p) {
 		<div class="banner">
 			<h1>{ p.Name }</h1>
@@ -151,6 +164,13 @@ templ Home(p Page, latest templ.Component) {
 					<h2>{ tr(ctx, "Сейчас смотрят") }</h2>
 					@roomCards(p.Watched[:min(len(p.Watched), 3)])
 					<p class="links"><a href="/rooms/">{ tr(ctx, "Все комнаты") }</a></p>
+				</section>
+			}
+			if upcoming != nil {
+				<section class="panel">
+					<h2>{ tr(ctx, "Ближайшие релизы") }</h2>
+					@upcoming
+					<p class="links"><a href="/releases/">{ tr(ctx, "Все релизы") }</a></p>
 				</section>
 			}
 			<section class="panel">
