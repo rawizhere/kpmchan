@@ -24,12 +24,20 @@ const (
 	maxAlbum     = 10
 )
 
+var errUnlinked = errors.New("the board has no chat")
+
 // maxQuotes caps how many replied-to posts are quoted in one message.
 const maxQuotes = 5
 
-func (b *Bot) sendDue(ctx context.Context) (int, error) {
+func (b *Bot) sendDue(ctx context.Context, l *lanes) error {
+	taken := l.taken()
 	due, err := b.Store.DueDeliveries(ctx)
-	return eachChat(due, func(d store.Delivery) { b.deliver(ctx, d) }), err
+	for _, d := range due {
+		if !taken[d.ChatID] {
+			l.start(d.ChatID, func() { b.deliver(ctx, d) })
+		}
+	}
+	return err
 }
 
 func (b *Bot) deliver(ctx context.Context, d store.Delivery) {
@@ -75,6 +83,10 @@ func (b *Bot) send(ctx context.Context, d store.Delivery) error {
 		return err
 	}
 	parts, err := b.parts(ctx, d, post)
+	// The board was unlinked after this delivery was read from the queue.
+	if errors.Is(err, errUnlinked) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -190,6 +202,9 @@ func (b *Bot) parts(ctx context.Context, d store.Delivery, p board.Post) ([]part
 		return nil, err
 	}
 	bridge, err := b.Store.Bridge(ctx, p.Board)
+	if errors.Is(err, board.ErrNotFound) {
+		return nil, errUnlinked
+	}
 	if err != nil {
 		return nil, err
 	}
