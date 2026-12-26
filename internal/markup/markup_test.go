@@ -10,6 +10,8 @@ func text(s string) Node { return Node{Kind: Text, Text: s} }
 
 func TestParse(t *testing.T) {
 	tests := map[string][]Node{
+		"*МИР*":                  {{Kind: Italic, Children: []Node{text("МИР")}}},
+		"*\u00a0текст*":          {text("*\u00a0текст*")},
 		"@ab*c @de**f @gh*****i": {text("@ab*c @de**f @gh*****i")},
 		"**@ab***c** *@de*f*":    {{Kind: Bold, Children: []Node{text("@ab***c")}}, text(" "), {Kind: Italic, Children: []Node{text("@de*f")}}},
 		"просто текст":           {text("просто текст")},
