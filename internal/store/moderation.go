@@ -286,17 +286,23 @@ func (s *Store) Report(ctx context.Context, postID int64, actor []byte, reason s
 	if reason == "" || utf8.RuneCountInString(reason) > board.MaxReason {
 		return reportReasonRule
 	}
-	recent, err := value[int](ctx, s.pool, `SELECT count(*) FROM reports
+	return s.runTx(ctx, func(tx pgx.Tx) error {
+		// The first report has no row to lock, so serialize the count and insert by actor.
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended(encode($1::bytea,'hex'), 0))`, actor); err != nil {
+			return err
+		}
+		recent, err := value[int](ctx, tx, `SELECT count(*) FROM reports
 		WHERE actor = $1 AND created_at > now() - interval '1 hour'`, actor)
-	if err != nil {
-		return err
-	}
-	if recent >= reportsPerHour {
-		return tooManyReports
-	}
-	return mustAffect(s.pool.Exec(ctx, `INSERT INTO reports (post_id, actor, reason)
+		if err != nil {
+			return err
+		}
+		if recent >= reportsPerHour {
+			return tooManyReports
+		}
+		return mustAffect(tx.Exec(ctx, `INSERT INTO reports (post_id, actor, reason)
 		SELECT id, $2, $3 FROM posts WHERE id = $1
 		ON CONFLICT (post_id, actor) DO UPDATE SET reason = excluded.reason`, postID, actor, reason))
+	})
 }
 
 // Reports groups complaints by post, most reported first. A nil list of boards means all.
