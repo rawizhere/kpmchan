@@ -8,3 +8,4 @@
 !internal/web/static/icons/
 !internal/web/static/icons/*.png
 node_modules/
+/backups/
