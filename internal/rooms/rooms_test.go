@@ -44,10 +44,10 @@ func TestTickMovesTheRoom(t *testing.T) {
 	if r := tick(time.Second); r.Video != "a1" || r.Paused {
 		t.Errorf("at first: %+v", r)
 	}
-	if e := <-events; e.Viewers == nil || *e.Viewers != 1 {
+	if e := <-events; e.Name != "viewers" || e.Data != "1" {
 		t.Errorf("no viewer count: %+v", e)
 	}
-	if e := <-events; !e.Room {
+	if e := <-events; e.Name != "room" {
 		t.Errorf("no news about the video: %+v", e)
 	}
 	time.Sleep(2100 * time.Millisecond)

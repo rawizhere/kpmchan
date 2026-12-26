@@ -1,7 +1,6 @@
 package web
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -65,7 +64,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request, v *visitor) erro
 	seen := make(map[int64]bool, len(missed))
 	for _, p := range missed {
 		seen[p.ID] = true
-		out.send(live.Event{PostID: p.ID, HTML: render(p, v.lang)})
+		out.send(live.Posted(p.ID, render(p, v.lang)))
 	}
 	// The browser reconnects with the last number it got and takes the next batch.
 	if len(missed) == replayBatch {
@@ -90,7 +89,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request, v *visitor) erro
 			if !s.stillSees(r, v, t.Board) {
 				return nil
 			}
-			if e.HTML == "" || !seen[e.PostID] {
+			if !seen[e.ID] {
 				out.send(e)
 			}
 		}
@@ -132,25 +131,11 @@ type stream struct {
 }
 
 func (s *stream) send(e live.Event) {
-	if e.Reactions != nil {
-		data, _ := json.Marshal(map[string]any{"id": e.PostID, "counts": e.Reactions})
-		s.write(fmt.Sprintf("event: reactions\ndata: %s\n\n", data))
-		return
+	id := ""
+	if e.ID != 0 {
+		id = fmt.Sprintf("id: %d\n", e.ID)
 	}
-	if e.Room {
-		s.write("event: room\ndata: 1\n\n")
-		return
-	}
-	if e.Viewers != nil {
-		s.write(fmt.Sprintf("event: viewers\ndata: %d\n\n", *e.Viewers))
-		return
-	}
-	if e.HTML == "" {
-		s.write(fmt.Sprintf("event: removed\ndata: %d\n\n", e.PostID))
-		return
-	}
-	data, _ := json.Marshal(e.HTML)
-	s.write(fmt.Sprintf("event: post\nid: %d\ndata: %s\n\n", e.PostID, data))
+	s.write(fmt.Sprintf("event: %s\n%sdata: %s\n\n", e.Name, id, e.Data))
 }
 
 func (s *stream) write(text string) {

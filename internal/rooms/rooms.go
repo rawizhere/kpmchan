@@ -5,7 +5,7 @@ import (
 	"context"
 	"log/slog"
 	"slices"
-	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rawizhere/kpmchan/internal/board"
@@ -25,8 +25,7 @@ type Service struct {
 	hub    *live.Hub
 	lookup Lookup
 
-	mu    sync.Mutex
-	rooms []board.Room
+	rooms atomic.Pointer[[]board.Room]
 
 	seen    map[int64]board.Room
 	empty   map[int64]time.Time
@@ -47,9 +46,25 @@ func (s *Service) Video(ctx context.Context, id string) (board.Video, error) {
 }
 
 func (s *Service) All() []board.Room {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.rooms
+	if rooms := s.rooms.Load(); rooms != nil {
+		return *rooms
+	}
+	return nil
+}
+
+func (s *Service) View(ctx context.Context, id int64, by store.RoomActor) (board.RoomView, error) {
+	room, err := s.store.RoomView(ctx, id, by)
+	audience := s.audience(id, by)
+	room.Viewers, room.NeedSkip = audience.Viewers, audience.SkipsNeeded()
+	return room, err
+}
+
+func (s *Service) Skip(ctx context.Context, id, video int64, by store.RoomActor) error {
+	return s.store.SkipVideo(ctx, id, video, by, s.audience(id, by))
+}
+
+func (s *Service) audience(id int64, by store.RoomActor) board.Audience {
+	return s.hub.Audience(id, string(by.Actor))
 }
 
 func (s *Service) Run(ctx context.Context) {
@@ -104,9 +119,7 @@ func (s *Service) Tick(ctx context.Context, now time.Time) error {
 		}
 		return cmp.Compare(b.Viewers, a.Viewers)
 	})
-	s.mu.Lock()
-	s.rooms = rooms
-	s.mu.Unlock()
+	s.rooms.Store(&rooms)
 	if len(playing) > 0 && now.Sub(s.touched) >= touchEvery {
 		s.touched = now
 		return s.store.TouchRooms(ctx, playing)

@@ -16,7 +16,7 @@ func TestDeliversOnlyToTheThread(t *testing.T) {
 	second, stopSecond := h.Subscribe(2, "a", "ru")
 	defer stopSecond()
 	h.Posted(board.Post{ID: 5, ThreadID: 1})
-	if e := <-first; e.PostID != 5 || e.HTML != "html" {
+	if e := <-first; e != Posted(5, "html") {
 		t.Errorf("got %+v", e)
 	}
 	if len(second) != 0 {
@@ -82,7 +82,7 @@ func TestRenderOncePerLanguage(t *testing.T) {
 	en, _ := h.Subscribe(1, "b", "en")
 	other, _ := h.Subscribe(1, "c", "en")
 	h.Posted(board.Post{ID: 5, ThreadID: 1})
-	if calls != 2 || (<-ru).HTML != "ru" || (<-en).HTML != "en" || (<-other).HTML != "en" {
+	if calls != 2 || <-ru != Posted(5, "ru") || <-en != Posted(5, "en") || <-other != Posted(5, "en") {
 		t.Fatal("incorrect language fan-out")
 	}
 }
