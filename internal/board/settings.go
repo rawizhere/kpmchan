@@ -38,6 +38,7 @@ type Settings struct {
 	AudioVideo        bool         `json:"audio_video"`
 	MaxFileMB         int          `json:"max_file_mb"`
 	TelegramMaxFileMB int          `json:"telegram_max_file_mb"`
+	SimilarBans       bool         `json:"similar_bans"`
 	CompressImages    bool         `json:"compress_images"`
 	MaxImageSide      int          `json:"max_image_side"`
 	ImageQuality      int          `json:"image_quality"`

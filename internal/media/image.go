@@ -74,6 +74,7 @@ func processImage(f *board.File, src []byte, settings board.Settings) (clean, th
 		return nil, nil, errCorrupt
 	}
 	small := orient(shrink(thumbnailSource(img), thumbBox), orientation)
+	f.Fingerprint = fingerprint(small)
 	f.Width, f.Height = cfg.Width, cfg.Height
 	if orientation > 4 {
 		f.Width, f.Height = f.Height, f.Width

@@ -141,7 +141,7 @@ func listen(ctx context.Context, addr string, handler http.Handler, hub *live.Hu
 
 func upkeep(ctx context.Context, db *store.Store, library *media.Library) {
 	for {
-		if err := errors.Join(db.Expire(ctx), db.DropUnusedFiles(ctx, library.Remove)); err != nil && ctx.Err() == nil {
+		if err := errors.Join(db.Expire(ctx), db.CleanMedia(ctx, library), db.DropUnusedFiles(ctx, library.Remove)); err != nil && ctx.Err() == nil {
 			slog.ErrorContext(ctx, "upkeep", "err", err)
 		}
 		select {

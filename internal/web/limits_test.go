@@ -3,6 +3,7 @@ package web_test
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"image"
 	"image/jpeg"
@@ -10,9 +11,13 @@ import (
 	"math/rand/v2"
 	"mime/multipart"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/rawizhere/kpmchan/internal/board"
 	"github.com/rawizhere/kpmchan/internal/store"
@@ -205,5 +210,40 @@ func TestStreamEndsWithTheSession(t *testing.T) {
 				t.Error("the stream outlived the rights")
 			}
 		})
+	}
+}
+
+func TestOldFileNames(t *testing.T) {
+	s := newSite(t, storetest.Relaxed())
+	old, clean := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	f := board.File{SHA256: clean, Kind: board.KindImage, Ext: "png", ThumbExt: "webp", Size: 1, Width: 1, Height: 1}
+	id, err := s.store.SaveFile(t.Context(), f, func() error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for kind, name := range map[string]string{"media": f.SourceName(), "thumb": f.ThumbName()} {
+		dir := filepath.Join(s.data, kind, clean[:2])
+		if err := errors.Join(os.MkdirAll(dir, 0o700), os.WriteFile(filepath.Join(dir, name), []byte(kind), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conn, err := pgx.Connect(t.Context(), s.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(t.Context()) }()
+	_, err = conn.Exec(t.Context(), `INSERT INTO media_aliases (original, thumbnail, file_id) VALUES ($1, $2, $3)`, old+".jpg", old+".webp", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]int{
+		"/media/" + old + ".jpg":                      http.StatusOK,
+		"/thumb/" + old + ".webp":                     http.StatusOK,
+		"/media/" + strings.Repeat("c", 64) + ".jpg":  http.StatusNotFound,
+		"/thumb/" + strings.Repeat("c", 64) + ".webp": http.StatusNotFound,
+	} {
+		if got := s.browser().get(path); got.status != want {
+			t.Errorf("%s: %d, want %d", path, got.status, want)
+		}
 	}
 }

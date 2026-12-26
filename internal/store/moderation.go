@@ -129,20 +129,24 @@ func banFiles(ctx context.Context, tx pgx.Tx, by *board.Staff, slug string, post
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO banned_files (sha256, created_by) SELECT sha256, $2 FROM files WHERE id = ANY($1)
+	_, err = tx.Exec(ctx, `INSERT INTO banned_files (sha256, created_by, fingerprint) SELECT sha256, $2, fingerprint FROM files WHERE id = ANY($1)
 		ON CONFLICT DO NOTHING`, ids, by.Name)
 	if err != nil {
 		return err
 	}
+	if err := detachFiles(ctx, tx, ids); err != nil {
+		return err
+	}
+	return logAction(ctx, tx, by, "Запрет файлов", &slug, &postID, fmt.Sprintf("файлов: %d", len(ids)))
+}
+
+func detachFiles(ctx context.Context, tx pgx.Tx, ids []int64) error {
 	threads, err := column[int64](ctx, tx, `WITH gone AS (DELETE FROM post_files WHERE file_id = ANY($1) RETURNING post_id)
 		SELECT DISTINCT p.thread_id FROM gone JOIN posts p ON p.id = gone.post_id`, ids)
 	if err != nil {
 		return err
 	}
-	if err := recount(ctx, tx, threads); err != nil {
-		return err
-	}
-	return logAction(ctx, tx, by, "Запрет файлов", &slug, &postID, fmt.Sprintf("файлов: %d", len(ids)))
+	return recount(ctx, tx, threads)
 }
 
 func applyDelete(ctx context.Context, tx pgx.Tx, by *board.Staff, t target, postID int64, v Verdict) ([]Removed, error) {

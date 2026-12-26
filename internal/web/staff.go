@@ -337,6 +337,7 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request, v *visitor
 		ThreadInterval: number(f, "thread_interval"), ReplyInterval: number(f, "reply_interval"),
 		Uploads: checked(f, "uploads"), AudioVideo: checked(f, "audio_video"), MaxFileMB: number(f, "max_file_mb"),
 		TelegramMaxFileMB: number(f, "telegram_max_file_mb"),
+		SimilarBans:       checked(f, "similar_bans"),
 		CompressImages:    checked(f, "compress_images"), MaxImageSide: number(f, "max_image_side"),
 		ImageQuality: number(f, "image_quality"), CompressVideo: checked(f, "compress_video"),
 		MaxVideoSide: number(f, "max_video_side"), Live: checked(f, "live"), Reactions: checked(f, "reactions"),
