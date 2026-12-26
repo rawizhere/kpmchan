@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/gif"
 	"image/jpeg"
 	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/rawizhere/kpmchan/internal/board"
@@ -70,6 +72,9 @@ func TestJPEGLosesMetadataAndKeepsRotation(t *testing.T) {
 	plain := jpegBytes(t, 600, 300)
 	src := append([]byte{0xff, 0xd8}, orientationSegment(6)...)
 	src = append(src, segment(0xe1, "http://ns.adobe.com/xap/1.0/ GPS")...)
+	src = append(src, segment(0xe0, "JFXX\x00GPS")...)
+	src = append(src, segment(0xe2, "MPF\x00GPS")...)
+	src = append(src, segment(0xee, "GPS")...)
 	src = append(src, segment(0xfe, "GPS comment")...)
 	src = append(src, plain[2:]...)
 	src = append(src, "Rar! GPS hidden archive"...)
@@ -122,7 +127,7 @@ func TestStripWebP(t *testing.T) {
 		binary.LittleEndian.PutUint32(size, uint32(len(data)))
 		return name + string(size) + data
 	}
-	body := "WEBP" + chunk("VP8X", "\x0c\x00\x00\x00\x00\x00\x00\x00\x00\x00") + chunk("VP8 ", "data") + chunk("EXIF", "GPS!")
+	body := "WEBP" + chunk("VP8X", "\x0c\x00\x00\x00\x00\x00\x00\x00\x00\x00") + chunk("VP8 ", "data") + chunk("EXIF", "GPS!") + chunk("META", "GPS!")
 	src := []byte("RIFF\x00\x00\x00\x00" + body)
 	binary.LittleEndian.PutUint32(src[4:], uint32(len(body)))
 	got, err := stripWebP(src)
@@ -267,11 +272,15 @@ func TestConvertForeignVideo(t *testing.T) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg is not installed")
 	}
+	chapters := filepath.Join(t.TempDir(), "chapters.txt")
+	if err := os.WriteFile(chapters, []byte(";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=900\ntitle=GPS chapter\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	tests := []struct {
 		name string
 		args []string
 	}{
-		{"clip.mkv", []string{"-f", "lavfi", "-i", "testsrc=s=640x360:d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p"}},
+		{"clip.mkv", []string{"-f", "lavfi", "-i", "testsrc=s=640x360:d=1", "-i", chapters, "-map_chapters", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p"}},
 		{"clip.avi", []string{"-f", "lavfi", "-i", "testsrc=s=640x360:d=1", "-c:v", "mpeg4"}},
 		{"clip.wmv", []string{"-f", "lavfi", "-i", "testsrc=s=640x360:d=1", "-c:v", "wmv2"}},
 		{"clip.flv", []string{"-f", "lavfi", "-i", "testsrc=s=640x360:d=1", "-c:v", "flv"}},
@@ -297,6 +306,12 @@ func TestConvertForeignVideo(t *testing.T) {
 			f := staged.File
 			if f.Kind != board.KindVideo || f.Ext != "mp4" || f.ThumbExt != "jpg" {
 				t.Errorf("got %+v", f)
+			}
+			if tt.name == "clip.mkv" {
+				chapters, err := exec.CommandContext(t.Context(), "ffprobe", "-v", "error", "-show_chapters", staged.path("media")).Output()
+				if err != nil || len(chapters) != 0 {
+					t.Errorf("chapters retained: %s %v", chapters, err)
+				}
 			}
 			clean, _ := os.ReadFile(staged.path("media"))
 			if bytes.Contains(clean, []byte("GPS")) {
@@ -346,6 +361,7 @@ func FuzzStrip(f *testing.F) {
 	f.Fuzz(func(_ *testing.T, src []byte) {
 		_, _, _ = stripJPEG(src)
 		_, _ = stripPNG(src)
+		_, _ = stripGIF(src)
 		_, _ = stripWebP(src)
 	})
 }
@@ -377,5 +393,41 @@ func TestThumbnailSource(t *testing.T) {
 	odd := image.NewYCbCr(image.Rect(0, 0, 4*thumbBox+1, 4), image.YCbCrSubsampleRatio420)
 	if thumbnailSource(odd) != odd {
 		t.Fatal("odd edge was cropped")
+	}
+}
+
+func TestGIFPreservesAnimationWithoutMetadata(t *testing.T) {
+	frame := image.NewPaletted(image.Rect(0, 0, 2, 2), color.Palette{color.Black, color.White})
+	var buf bytes.Buffer
+	if err := gif.EncodeAll(&buf, &gif.GIF{Image: []*image.Paletted{frame, frame}, Delay: []int{1, 2}, LoopCount: 3}); err != nil {
+		t.Fatal(err)
+	}
+	plain := buf.Bytes()
+	dirty := bytes.Join([][]byte{plain[:len(plain)-1], []byte("!\xfe\x03GPS\x00!\xff\x0bXMP DataXMP\x03GPS\x00;GPS")}, nil)
+	staged, err := open(t).Stage(t.Context(), bytes.NewReader(dirty), "a.gif", small)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer staged.Discard()
+	clean, err := os.ReadFile(staged.path("media"))
+	if err != nil || !bytes.Equal(clean, plain) {
+		t.Errorf("animation changed or metadata retained: %v", err)
+	}
+	if _, err := open(t).Stage(t.Context(), bytes.NewReader(plain[:len(plain)-1]), "bad.gif", small); !errors.Is(err, errCorrupt) {
+		t.Errorf("truncated animation: %v", err)
+	}
+}
+
+func TestStickerTooLarge(t *testing.T) {
+	lib := open(t)
+	if err := lib.SaveSticker("sticker123", bytes.NewReader(make([]byte, 2<<20+1))); err == nil || lib.HasSticker("sticker123") {
+		t.Fatal("saved a truncated sticker")
+	}
+}
+
+func TestLongName(t *testing.T) {
+	want := strings.Repeat("ф", maxName) + ".jpg"
+	if got := cleanName(strings.Repeat("ф", maxName+1)+".jpeg", "jpg"); got != want {
+		t.Errorf("name: %q", got)
 	}
 }

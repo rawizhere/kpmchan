@@ -48,6 +48,8 @@ func processImage(f *board.File, src []byte, settings board.Settings) (clean, th
 	switch f.Ext {
 	case "jpg":
 		clean, orientation, err = stripJPEG(src)
+	case "gif":
+		clean, err = stripGIF(src)
 	case "png":
 		clean, err = stripPNG(src)
 	case "webp":
@@ -156,9 +158,13 @@ func shrink(src image.Image, box int) *image.RGBA {
 		w, h = max(1, w*box/longest), max(1, h*box/longest)
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
-	if dst.Bounds().Size() == b.Size() {
+	switch {
+	case dst.Bounds().Size() == b.Size():
 		draw.Draw(dst, dst.Bounds(), src, b.Min, draw.Src)
-	} else {
+	case w*b.Dy() > 4_000_000:
+		// CatmullRom needs 32 bytes per intermediate pixel.
+		draw.ApproxBiLinear.Scale(dst, dst.Bounds(), src, b, draw.Src, nil)
+	default:
 		draw.CatmullRom.Scale(dst, dst.Bounds(), src, b, draw.Src, nil)
 	}
 	return dst
