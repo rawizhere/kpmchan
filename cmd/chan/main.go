@@ -6,19 +6,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 	_ "time/tzdata"
 
-	"github.com/rawizhere/kpmchan/internal/board"
 	"github.com/rawizhere/kpmchan/internal/captcha"
 	"github.com/rawizhere/kpmchan/internal/config"
 	"github.com/rawizhere/kpmchan/internal/identity"
@@ -69,37 +66,8 @@ func run(ctx context.Context, args []string) error {
 		})
 	case len(args) == 2 && args[0] == "password":
 		return withPassword(func(password string) error { return db.SetPassword(ctx, args[1], password) })
-	case (len(args) == 4 || len(args) == 5) && args[0] == "chat-thread":
-		var imagePath string
-		if len(args) == 5 {
-			imagePath = args[4]
-		}
-		return updateChatThreadCLI(ctx, cfg, db, args[1], args[2], args[3], imagePath)
 	}
-	return errors.New("usage: chan [boards | admin NAME | password NAME | chat-thread BOARD SUBJECT BODY [IMAGE]]")
-}
-
-func updateChatThreadCLI(ctx context.Context, cfg config.Config, db *store.Store, slug, subject, body, imagePath string) error {
-	library, err := media.Open(cfg.DataDir)
-	if err != nil {
-		return err
-	}
-	bridge, err := db.Bridge(ctx, slug)
-	if err != nil {
-		return err
-	}
-	if bridge.ThreadID == nil {
-		return errors.New("board has no linked chat thread")
-	}
-	var upload *posting.Upload
-	if imagePath != "" {
-		upload = &posting.Upload{
-			Name: filepath.Base(imagePath),
-			Open: func() (io.ReadCloser, error) { return os.Open(imagePath) },
-		}
-	}
-	svc := posting.New(db, library, live.NewHub(view.RenderPost(cfg.Location)))
-	return svc.UpdateThreadOP(ctx, &board.Staff{Name: "cli", IsAdmin: true}, slug, *bridge.ThreadID, subject, body, upload, false)
+	return errors.New("usage: chan [boards | admin NAME | password NAME]")
 }
 
 func withPassword(fn func(string) error) error {
