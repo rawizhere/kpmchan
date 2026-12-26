@@ -6,6 +6,7 @@ An anonymous imageboard. One Go binary, PostgreSQL and ffmpeg.
 - Long threads open on the newest replies. The number is a setting, and earlier replies load in place or by page.
 - Reports, bans, file bans that can also catch similar pictures, board roles and a moderation log. Visitor addresses are stored only as keyed hashes, and [most of them expire](#what-is-stored-about-visitors).
 - A two-way Telegram bridge: a chat and a board share posts, media and replies.
+- [Rooms](#rooms) to watch YouTube together: a shared queue, a player in step for everybody and a chat. Off by default.
 - Optional names with tripcodes. They depend on `SECRET`, so a new secret changes all tripcodes.
 - Settings for posting, captcha, files, compression and Telegram change in the admin panel without a restart.
 
@@ -55,12 +56,25 @@ Addresses, cookies and Telegram accounts are stored only as hashes keyed with `S
 | Posting pace | address or Telegram account | 1 day |
 | Solved captcha | cookie | 12 hours |
 | Ban | address or Telegram account | until it expires or is lifted |
+| Room host | cookie | as long as the room |
+| Room vote | address | until the video ends |
 | Reaction | cookie or Telegram account | as long as the reaction |
 | Chat nick | Telegram account | until `/nick -` |
 
 A chat message waits in the queue with its sender as Telegram sent it. It leaves the queue once it is on the board. A message that failed ten times stays for 30 days so an admin can retry it.
 
 Backups keep all of this until the copy itself is removed.
+
+## Rooms
+
+Visitors open rooms at `/rooms/`, add YouTube links and watch them at the same time. Nobody needs an account. The server keeps the time, so everybody sees the same moment of the video, and the queue goes round between the people who add videos.
+
+1. Create a YouTube Data API v3 key in the Google Cloud console and put it into `YOUTUBE_API_KEY`. The site uses it to check the title, the length and whether the video may play on other sites.
+2. Restart the site and turn rooms on in the admin panel, in the site settings.
+
+The visitor who opened a room can pause, rewind and skip. A name with a password, `Name#password`, lets them do it from another browser too. Others vote to skip.
+
+A room where nothing plays and nobody writes is deleted with its chat after 24 hours. The settings change that time, from 1 hour to 30 days. The shared room always stays. Rooms have no link to Telegram.
 
 ## Telegram
 

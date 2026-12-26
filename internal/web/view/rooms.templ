@@ -1,0 +1,314 @@
+package view
+
+import (
+	"fmt"
+	"github.com/rawizhere/kpmchan/internal/board"
+)
+
+templ Rooms(p Page, rooms []board.Room, form *RoomForm) {
+	@Layout(p) {
+		<main id="content" class="lobby">
+			<header>
+				<div>
+					<h1>{ tr(ctx, "Комнаты") }</h1>
+					<p>{ tr(ctx, board.RoomsBoard.Description) }</p>
+				</div>
+				<input class="catalog-filter" type="search" placeholder={ tr(ctx, "Найти комнату…") } aria-label={ tr(ctx, "Найти комнату") } data-catalog-filter hidden/>
+				if form != nil {
+					<details class="new-thread">
+						<summary>{ tr(ctx, "Создать комнату") }</summary>
+						@roomCreateForm(*form)
+					</details>
+				}
+			</header>
+			{{ busy, quiet := splitRooms(rooms) }}
+			if len(busy) > 0 {
+				<h2>{ tr(ctx, "Сейчас смотрят") }</h2>
+				@roomCards(busy)
+			}
+			if len(quiet) > 0 {
+				<h2>{ tr(ctx, "Тихие комнаты") }</h2>
+				@roomCards(quiet)
+			}
+			if len(rooms) == 0 {
+				<p class="empty">{ tr(ctx, "Комнат пока нет.") }</p>
+			}
+		</main>
+	}
+}
+
+templ roomCards(rooms []board.Room) {
+	<ul class="cards rooms">
+		for i, r := range rooms {
+			<li>
+				<a href={ roomPath(r.ID, "") }>
+					<span class="screen">
+						@roomCover(r, i < 4)
+						if r.Viewers > 0 {
+							<span class="viewers">
+								@viewerCount(r.Viewers)
+							</span>
+						}
+					</span>
+					<strong>{ roomName(ctx, r) }</strong>
+				</a>
+				<p class="meta">
+					if r.Shared {
+						{ tr(ctx, "Для всех") }
+					} else if r.Host != "" || r.HostTrip != "" {
+						{ r.Host }<span class="tripcode">{ r.HostTrip }</span>
+					} else {
+						{ tr(ctx, "Аноним") }
+					}
+				</p>
+				<p class="now" title={ r.Title }>{ roomNow(ctx, r) }</p>
+			</li>
+		}
+	</ul>
+}
+
+templ roomCover(r board.Room, eager bool) {
+	if r.PlayingID != 0 {
+		<img
+			src={ videoCover(r.Video) }
+			alt=""
+			width="480"
+			height="270"
+			if !eager {
+				loading="lazy"
+			}
+			decoding="async"
+		/>
+	} else {
+		<span class="blank" aria-hidden="true">▶</span>
+	}
+}
+
+templ viewerCount(n int) {
+	@glyph("M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0")
+	<span data-viewers aria-label={ tr(ctx, "Зрителей") }>{ fmt.Sprint(n) }</span>
+}
+
+templ roomCreateForm(f RoomForm) {
+	<form class="post-form" method="post" action="/rooms/" enctype="multipart/form-data" data-form>
+		@roomFormStart(f)
+		<label>
+			{ tr(ctx, "Название") }
+			<input name="subject" required maxlength={ fmt.Sprint(board.MaxSubject) } value={ f.Subject } autocomplete="off"/>
+		</label>
+		<label>
+			{ tr(ctx, "Первое видео") }
+			@linkInput(f)
+		</label>
+		if f.Names {
+			<label>
+				{ tr(ctx, "Имя, с трипкодом: имя#пароль") }
+				<input name="name" maxlength="100" value={ f.Name } placeholder={ tr(ctx, "Аноним") } autocomplete="off"/>
+				<small>{ tr(ctx, "Без пароля управлять комнатой можно только из этого браузера.") }</small>
+			</label>
+		}
+		<label>
+			{ tr(ctx, "Длина видео, не больше") }
+			<select name="max_seconds">
+				for _, n := range board.RoomLengths {
+					<option value={ fmt.Sprint(n) } selected?={ n == f.MaxSeconds }>{ roomLength(ctx, n) }</option>
+				}
+			</select>
+		</label>
+		<label>
+			{ tr(ctx, "Кто ставит видео") }
+			<select name="host_only">
+				<option value="0">{ tr(ctx, "Все по очереди") }</option>
+				<option value="1" selected?={ f.HostOnly }>{ tr(ctx, "Только ведущий") }</option>
+			</select>
+		</label>
+		if !f.IsStaff {
+			@captcha(f.Form)
+		}
+		<button>{ tr(ctx, "Создать комнату") }</button>
+	</form>
+}
+
+templ roomFormStart(f RoomForm) {
+	<p class="error" role="alert" hidden?={ f.Error == "" }>{ f.Error }</p>
+	<label class="hp" aria-hidden="true">Website<input name="website" tabindex="-1" autocomplete="off"/></label>
+}
+
+templ linkInput(f RoomForm) {
+	<input name="link" required maxlength="300" value={ f.Link } placeholder={ tr(ctx, "Ссылка на YouTube") } aria-label={ tr(ctx, "Ссылка на YouTube") } inputmode="url" autocomplete="off"/>
+}
+
+templ roomVideoForm(f RoomForm) {
+	<form class="add-video" method="post" action={ roomPath(f.ThreadID, "/videos") } enctype="multipart/form-data" data-form>
+		@roomFormStart(f)
+		if !f.IsStaff {
+			@captcha(f.Form)
+		}
+		@linkInput(f)
+		<button>{ tr(ctx, "Добавить видео") }</button>
+		if f.Names {
+			<details class="extras">
+				<summary>{ tr(ctx, "Указать имя") }</summary>
+				<label>
+					{ tr(ctx, "Имя, с трипкодом: имя#пароль") }
+					<input name="name" maxlength="100" value={ f.Name } placeholder={ tr(ctx, "Аноним") } autocomplete="off"/>
+				</label>
+			</details>
+		}
+	</form>
+}
+
+templ RoomError(p Page, f RoomForm) {
+	@Layout(p) {
+		<main id="content">
+			<section class="narrow">
+				if f.ThreadID == 0 {
+					<h1>{ tr(ctx, "Комната не создана") }</h1>
+					@roomCreateForm(f)
+				} else {
+					<h1>{ tr(ctx, "Видео не добавлено") }</h1>
+					@roomVideoForm(f)
+					<p class="links"><a href={ roomPath(f.ThreadID, "") }>{ tr(ctx, "Вернуться в комнату") }</a></p>
+				}
+			</section>
+		</main>
+	}
+}
+
+templ Room(p Page, r board.RoomView, t board.Thread, pager Pager, posts templ.Component, form *Form, add *RoomForm) {
+	{{ p.Live = true }}
+	@Layout(p) {
+		<main id="content" class="in-room">
+			<section class="room" data-room={ num(r.ID) } aria-label={ tr(ctx, "Плеер") }>
+				<nav class="links" aria-label={ tr(ctx, "Навигация") }>
+					<a href="/rooms/">{ tr(ctx, "Все комнаты") }</a>
+					<h1>{ roomName(ctx, r.Room) }</h1>
+					<span class="viewers">
+						@viewerCount(r.Viewers)
+					</span>
+				</nav>
+				<div class="screen" data-screen></div>
+				@roomPlayer(r)
+				<p class="error" role="alert" data-room-error hidden></p>
+				if add != nil {
+					@roomVideoForm(*add)
+				} else if r.HostOnly {
+					<p class="hint">{ tr(ctx, "Видео здесь ставит только ведущий.") }</p>
+				}
+				@roomQueue(r)
+				if r.HostTrip != "" && !r.IsHost {
+					<details class="extras">
+						<summary>{ tr(ctx, "Это моя комната") }</summary>
+						<form class="inline" method="post" action={ roomPath(r.ID, "/claim") } data-room-claim>
+							<input type="password" name="password" required maxlength="100" placeholder={ tr(ctx, "Пароль от трипкода") } aria-label={ tr(ctx, "Пароль от трипкода") } autocomplete="off"/>
+							<button>{ tr(ctx, "Управлять") }</button>
+						</form>
+					</details>
+				}
+			</section>
+			<div class="feed" tabindex="0" role="region" aria-label={ tr(ctx, "Чат комнаты") }>
+				@threadPages(t, pager)
+				<article
+					class={ "thread", templ.KV("closed", form == nil) }
+					data-thread={ num(t.ID) }
+					data-chat-feed
+					data-replies={ fmt.Sprint(t.Replies()) }
+					data-newest
+					data-live
+				>
+					@posts
+				</article>
+				<a href="#reply" class="unread" aria-live="polite" hidden></a>
+			</div>
+			<div id="reply">
+				if form != nil {
+					@PostForm(*form)
+				} else {
+					<p class="empty">{ tr(ctx, "Писать в эту комнату нельзя.") }</p>
+				}
+			</div>
+		</main>
+	}
+}
+
+templ RoomPanel(r board.RoomView) {
+	@roomPlayer(r)
+	@roomQueue(r)
+}
+
+templ roomPlayer(r board.RoomView) {
+	<div
+		data-room-panel
+		data-item={ num(r.PlayingID) }
+		data-video={ r.Video }
+		data-seconds={ fmt.Sprint(r.Seconds) }
+		data-elapsed={ fmt.Sprintf("%.1f", r.Elapsed) }
+		data-paused?={ r.Paused && !r.Idle }
+	>
+		if r.PlayingID != 0 {
+			<div class="screen poster">
+				@roomCover(r.Room, true)
+				<button type="button" data-watch hidden>▶ { tr(ctx, "Смотреть вместе") }</button>
+			</div>
+			<div class="playing">
+				<div>
+					<strong>{ r.Title }</strong>
+					<small>
+						{ clock(r.Seconds) } · { tr(ctx, "поставил") } { signature(ctx, r.Author, r.Tripcode) }
+						if r.Paused && !r.Idle {
+							· { tr(ctx, "пауза") }
+						}
+					</small>
+				</div>
+				<div class="bar">
+					@roomButton(r.ID, fmt.Sprintf("/videos/%d/up", r.PlayingID), "", "♥ "+fmt.Sprint(r.Ups), tr(ctx, "Нравится"), r.Upped)
+					if r.IsHost {
+						@roomButton(r.ID, "/control", "back", "−15", tr(ctx, "Назад на 15 секунд"), false)
+						if r.Paused {
+							@roomButton(r.ID, "/control", "resume", "▶", tr(ctx, "Продолжить"), false)
+						} else {
+							@roomButton(r.ID, "/control", "pause", "❚❚", tr(ctx, "Пауза"), false)
+						}
+						@roomButton(r.ID, "/control", "forward", "+15", tr(ctx, "Вперёд на 15 секунд"), false)
+					}
+					if r.CanSkip {
+						@roomButton(r.ID, fmt.Sprintf("/videos/%d/skip", r.PlayingID), "", tr(ctx, "Пропустить"), tr(ctx, "Пропустить"), false)
+					} else {
+						{{ votes := fmt.Sprintf("%s %d/%d", tr(ctx, "Пропустить"), r.Skips, r.NeedSkip) }}
+						@roomButton(r.ID, fmt.Sprintf("/videos/%d/skip", r.PlayingID), "", votes, votes, r.Voted)
+					}
+					<a href={ watchLink(r.Video) } target="_blank" rel="noopener noreferrer">YouTube ↗</a>
+				</div>
+			</div>
+		} else {
+			<div class="screen poster"><p>{ tr(ctx, "Очередь пуста. Добавьте видео, и оно сразу заиграет.") }</p></div>
+		}
+	</div>
+}
+
+templ roomQueue(r board.RoomView) {
+	<div data-room-queue>
+		if len(r.Queue) > 0 {
+			<h2>{ tr(ctx, "Дальше") }</h2>
+			<ol class="queue">
+				for _, q := range r.Queue {
+					<li>
+						<span><b>{ q.Title }</b> <small>{ clock(q.Seconds) } · { signature(ctx, q.Author, q.Tripcode) }</small></span>
+						if q.Mine || r.Manages {
+							@roomButton(r.ID, fmt.Sprintf("/videos/%d/skip", q.ID), "", "×", tr(ctx, "Убрать из очереди")+": "+q.Title, false)
+						}
+					</li>
+				}
+			</ol>
+		}
+	</div>
+}
+
+templ roomButton(id int64, path, control, text, label string, pressed bool) {
+	<form method="post" action={ roomPath(id, path) }>
+		if control != "" {
+			<input type="hidden" name="control" value={ control }/>
+		}
+		<button aria-label={ label } title={ label } data-key={ path + control } aria-pressed?={ pressed }>{ text }</button>
+	</form>
+}

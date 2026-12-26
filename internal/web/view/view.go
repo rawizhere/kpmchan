@@ -32,6 +32,8 @@ type Page struct {
 	SearchEnabled bool
 	ChatFeed      bool
 	Live          bool
+	Rooms         bool
+	Watched       []board.Room
 	ThreadID      int64
 	Site
 	Title       string
@@ -89,7 +91,71 @@ type Form struct {
 	Files       bool
 	AudioVideo  bool
 	MaxFileMB   int
+	Compact     bool
 	Error       string
+}
+
+type RoomForm struct {
+	Form
+	Link       string
+	HostOnly   bool
+	MaxSeconds int
+}
+
+func Watched(rooms []board.Room) []board.Room {
+	return slices.DeleteFunc(slices.Clone(rooms), func(r board.Room) bool { return r.Viewers == 0 || r.PlayingID == 0 })
+}
+
+func splitRooms(rooms []board.Room) (busy, quiet []board.Room) {
+	for _, r := range rooms {
+		if r.Viewers > 0 {
+			busy = append(busy, r)
+		} else {
+			quiet = append(quiet, r)
+		}
+	}
+	return busy, quiet
+}
+
+func roomName(ctx context.Context, r board.Room) string {
+	if r.Shared {
+		return tr(ctx, r.Name)
+	}
+	return r.Name
+}
+
+func roomNow(ctx context.Context, r board.Room) string {
+	switch {
+	case r.PlayingID == 0:
+		return tr(ctx, "Ничего не играет")
+	case r.Paused:
+		return "❚❚ " + r.Title
+	}
+	return "▶ " + r.Title
+}
+
+func roomPath(id int64, rest string) templ.SafeURL {
+	return templ.SafeURL(threadPath(board.RoomsSlug, id) + rest)
+}
+
+func videoCover(video string) string { return "/posts/player/youtube/" + video + "/cover" }
+
+func watchLink(video string) templ.SafeURL {
+	return templ.SafeURL("https://www.youtube.com/watch?v=" + video)
+}
+
+func clock(seconds int) string {
+	if seconds >= 3600 {
+		return fmt.Sprintf("%d:%02d:%02d", seconds/3600, seconds/60%60, seconds%60)
+	}
+	return fmt.Sprintf("%d:%02d", seconds/60, seconds%60)
+}
+
+func roomLength(ctx context.Context, seconds int) string {
+	if seconds < 3600 {
+		return plural(ctx, seconds/60, "минута", "минуты", "минут")
+	}
+	return plural(ctx, seconds/3600, "час", "часа", "часов")
 }
 
 func (f Form) action() templ.SafeURL {
@@ -223,4 +289,11 @@ func RenderPost(zone *time.Location) func(board.Post, string) string {
 		}
 		return b.String()
 	}
+}
+
+func signature(ctx context.Context, author, tripcode string) string {
+	if author == "" && tripcode == "" {
+		return tr(ctx, "Аноним")
+	}
+	return author + tripcode
 }

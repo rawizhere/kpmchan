@@ -12,11 +12,10 @@ import (
 const boardColumns = `slug, title, description, category, position, accent, bump_limit, thread_limit, max_files,
 	nsfw, read_only, staff_only`
 
-// Boards returns the current board list from memory.
 func (s *Store) Boards() []board.Board { return *s.boards.Load() }
 
 func readBoards(ctx context.Context, q querier) ([]board.Board, error) {
-	return list[board.Board](ctx, q, `SELECT `+boardColumns+` FROM boards
+	return list[board.Board](ctx, q, `SELECT `+boardColumns+` FROM boards WHERE slug <> '`+board.RoomsSlug+`'
  ORDER BY min(position) OVER (PARTITION BY category), category, position, slug`)
 }
 

@@ -16,9 +16,10 @@ A server-rendered imageboard. Go standard library HTTP, templ, pgx, plain CSS an
 - `internal/posting`: the one path that creates posts, for the site and for Telegram.
 - `internal/media`: file checks, metadata removal, thumbnails, compression.
 - `internal/telegram`: the bot. Reads `telegram_inbox`, writes from `telegram_outbox`.
+- `internal/rooms`: the clock of the video rooms and the YouTube Data API.
 - `internal/live`: server-sent events.
 - `internal/web`: handlers, `view` templates, `static` assets.
-- `internal/web/static/*.js`: `app.js` (posts, forms, menus), `live.js` (live updates), `previews.js` (post previews), `viewer.js` (file viewer), `ui.js` (i18n, storage and dialog helpers), `players.js` (embeds), `pickers.js` (icons/stickers/uploads), `reactions.js` (reaction buttons).
+- `internal/web/static/*.js`: `app.js` (posts, forms, menus), `live.js` (live updates), `previews.js` (post previews), `viewer.js` (file viewer), `ui.js` (i18n, storage and dialog helpers), `players.js` (embeds), `pickers.js` (icons/stickers/uploads), `reactions.js` (reaction buttons), `rooms.js` (room player and queue).
 
 ## Rules
 

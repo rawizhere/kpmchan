@@ -46,6 +46,8 @@ type Settings struct {
 	MaxVideoSide      int          `json:"max_video_side"`
 	Live              bool         `json:"live"`
 	ThreadTail        int          `json:"thread_tail"`
+	Rooms             bool         `json:"rooms"`
+	RoomHours         int          `json:"room_hours"`
 	Telegram          TelegramMode `json:"telegram"`
 }
 
@@ -54,7 +56,7 @@ func DefaultSettings() Settings {
 		TelegramPreviews: true, Players: true, Search: true, ChatFeed: true, Reactions: true, ChatReactions: true, Posting: true, Names: true, MaskMentions: true, Icons: true, Stickers: true, StickerPack: "pawsoff", Captcha: true, PassCredits: 20, ThreadInterval: 60, ReplyInterval: 5,
 		Uploads: true, AudioVideo: true, MaxFileMB: 40, TelegramMaxFileMB: 300,
 		MaxImageSide: 2560, ImageQuality: 85, MaxVideoSide: 1280,
-		Live: true, ThreadTail: 100, Telegram: TelegramOn,
+		Live: true, ThreadTail: 100, RoomHours: 24, Telegram: TelegramOn,
 	}
 }
 
@@ -67,6 +69,7 @@ func (s Settings) Validate() error {
 		{"Пауза между тредами", s.ThreadInterval, 0, 3600},
 		{"Пауза между ответами", s.ReplyInterval, 0, 3600},
 		{"Ответов на странице треда", s.ThreadTail, 10, 1000},
+		{"Часов до удаления пустой комнаты", s.RoomHours, 1, 720},
 		{"Размер файла", s.MaxFileMB, 1, 90},
 		{"Размер файла из Telegram", s.TelegramMaxFileMB, 1, 2000},
 		{"Сторона картинки", s.MaxImageSide, 640, 8000},

@@ -159,92 +159,136 @@ templ PostForm(f Form) {
 	<form class="post-form" method="post" action={ f.action() } enctype="multipart/form-data" data-form>
 		<p class="error" role="alert" hidden?={ f.Error == "" }>{ f.Error }</p>
 		<label class="hp" aria-hidden="true">Website<input name="website" tabindex="-1" autocomplete="off"/></label>
-		if f.Names {
-			<label>
-				{ tr(ctx, "Имя, с трипкодом: имя#пароль") }
-				<input name="name" maxlength="100" value={ f.Name } placeholder={ tr(ctx, "Аноним") } autocomplete="off"/>
-			</label>
-		}
-		if f.Icons {
-			<label>
-				{ tr(ctx, "Иконка") }
-				<select name="icon">
-					<option value="">{ tr(ctx, "Без иконки") }</option>
-					for _, ic := range board.Icons {
-						<option value={ ic.Slug } selected?={ ic.Slug == f.Icon }>{ ic.Label }</option>
-					}
-				</select>
-			</label>
-		}
-		if f.ThreadID == 0 {
-			<label>
-				{ tr(ctx, "Тема") }
-				<input name="subject" required maxlength={ fmt.Sprint(board.MaxSubject) } value={ f.Subject } autocomplete="off"/>
-			</label>
-		}
-		<label>
-			{ tr(ctx, "Текст") }
-			<textarea name="body" rows="4" maxlength={ fmt.Sprint(board.MaxBody) }>{ f.Body }</textarea>
-		</label>
-		if f.Stickers {
-			<input type="hidden" name="sticker" value={ f.Sticker }/>
-		}
-		<details class="hint">
-			<summary>{ tr(ctx, "Разметка") }</summary>
-			<p>
-				<code>{ tr(ctx, ">цитата") }</code> <code>&gt;&gt;123</code> <code>{ tr(ctx, "**жирный**") }</code> <code>{ tr(ctx, "*курсив*") }</code>
-				<code>{ tr(ctx, "~~зачёркнутый~~") }</code> <code>{ tr(ctx, "||спойлер||") }</code> <code>{ tr(ctx, "`код`") }</code>
-				<code>/roll 1-100</code> <code>/flip 50%</code>
-			</p>
-		</details>
-		if f.Files {
-			<label>
-				if LangOf(ctx) == "en" {
-					Files: up to { fmt.Sprint(f.Board.MaxFiles) }, max { fmt.Sprint(f.MaxFileMB) } MB each
-				} else {
-					Файлы: до { fmt.Sprint(f.Board.MaxFiles) }, каждый до { fmt.Sprint(f.MaxFileMB) } МБ
-				}
-				<input type="file" name="files" multiple accept={ f.accept() } data-max-files={ fmt.Sprint(f.Board.MaxFiles) } data-max-file-mb={ fmt.Sprint(f.MaxFileMB) }/>
-			</label>
-			<label class="check"><input type="checkbox" name="spoiler" value="1"/> { tr(ctx, "Скрыть под спойлер") }</label>
-		}
-		if f.ThreadID != 0 {
-			<label class="check"><input type="checkbox" name="sage" value="1" checked?={ f.Sage }/> { tr(ctx, "Не поднимать тред (sage)") }</label>
-		}
-		if f.IsStaff {
-			<label class="check"><input type="checkbox" name="capcode" value="1"/> { tr(ctx, "Показать должность") }</label>
+		if f.Compact {
+			@compactFields(f)
 		} else {
-			<fieldset class="captcha" data-captcha hidden?={ !f.NeedCaptcha } disabled?={ !f.NeedCaptcha }>
-				<legend>{ tr(ctx, "Капча") }</legend>
-				<img
-					if f.CaptchaID != "" {
-						src={ "/captcha/" + f.CaptchaID + ".png" }
-					}
-					width="220"
-					height="80"
-					alt={ tr(ctx, "Цифры с картинки") }
-					loading="lazy"
-				/>
-				<a
-					if f.CaptchaID != "" {
-						href={ templ.SafeURL("/captcha/" + f.CaptchaID + ".wav") }
-					}
-				>{ tr(ctx, "Прослушать") }</a>
-				<input type="hidden" name="captcha_id" value={ f.CaptchaID }/>
-				<label>
-					{ tr(ctx, "Цифры") }
-					<input name="captcha" inputmode="numeric" autocomplete="off" maxlength="6" required/>
-				</label>
-			</fieldset>
+			@fullFields(f)
 		}
-		<button>
-			if f.ThreadID == 0 {
-				{ tr(ctx, "Создать тред") }
-			} else {
-				{ tr(ctx, "Ответить") }
-			}
-		</button>
 	</form>
+}
+
+templ compactFields(f Form) {
+	if !f.IsStaff {
+		@captcha(f)
+	}
+	<textarea name="body" rows="1" maxlength={ fmt.Sprint(board.MaxBody) } placeholder={ tr(ctx, "Сообщение") } aria-label={ tr(ctx, "Сообщение") }>{ f.Body }</textarea>
+	<button>{ tr(ctx, "Ответить") }</button>
+	<details class="extras">
+		<summary>{ tr(ctx, "Имя, файлы, оформление") }</summary>
+		@formMarkup(f)
+		@formIdentity(f)
+		@formFiles(f)
+		@formCapcode(f)
+	</details>
+}
+
+templ fullFields(f Form) {
+	@formIdentity(f)
+	if f.ThreadID == 0 {
+		<label>
+			{ tr(ctx, "Тема") }
+			<input name="subject" required maxlength={ fmt.Sprint(board.MaxSubject) } value={ f.Subject } autocomplete="off"/>
+		</label>
+	}
+	<label>
+		{ tr(ctx, "Текст") }
+		<textarea name="body" rows="4" maxlength={ fmt.Sprint(board.MaxBody) }>{ f.Body }</textarea>
+	</label>
+	@formMarkup(f)
+	@formFiles(f)
+	@formCapcode(f)
+	if !f.IsStaff {
+		@captcha(f)
+	}
+	<button>
+		if f.ThreadID == 0 {
+			{ tr(ctx, "Создать тред") }
+		} else {
+			{ tr(ctx, "Ответить") }
+		}
+	</button>
+}
+
+templ formMarkup(f Form) {
+	if f.Stickers {
+		<input type="hidden" name="sticker" value={ f.Sticker }/>
+	}
+	<details class="hint">
+		<summary>{ tr(ctx, "Разметка") }</summary>
+		<p>
+			<code>{ tr(ctx, ">цитата") }</code> <code>&gt;&gt;123</code> <code>{ tr(ctx, "**жирный**") }</code> <code>{ tr(ctx, "*курсив*") }</code>
+			<code>{ tr(ctx, "~~зачёркнутый~~") }</code> <code>{ tr(ctx, "||спойлер||") }</code> <code>{ tr(ctx, "`код`") }</code>
+			<code>/roll 1-100</code> <code>/flip 50%</code>
+		</p>
+	</details>
+}
+
+templ formCapcode(f Form) {
+	if f.IsStaff {
+		<label class="check"><input type="checkbox" name="capcode" value="1"/> { tr(ctx, "Показать должность") }</label>
+	}
+}
+
+templ formIdentity(f Form) {
+	if f.Names {
+		<label>
+			{ tr(ctx, "Имя, с трипкодом: имя#пароль") }
+			<input name="name" maxlength="100" value={ f.Name } placeholder={ tr(ctx, "Аноним") } autocomplete="off"/>
+		</label>
+	}
+	if f.Icons {
+		<label>
+			{ tr(ctx, "Иконка") }
+			<select name="icon">
+				<option value="">{ tr(ctx, "Без иконки") }</option>
+				for _, ic := range board.Icons {
+					<option value={ ic.Slug } selected?={ ic.Slug == f.Icon }>{ ic.Label }</option>
+				}
+			</select>
+		</label>
+	}
+}
+
+templ formFiles(f Form) {
+	if f.Files {
+		<label>
+			if LangOf(ctx) == "en" {
+				Files: up to { fmt.Sprint(f.Board.MaxFiles) }, max { fmt.Sprint(f.MaxFileMB) } MB each
+			} else {
+				Файлы: до { fmt.Sprint(f.Board.MaxFiles) }, каждый до { fmt.Sprint(f.MaxFileMB) } МБ
+			}
+			<input type="file" name="files" multiple accept={ f.accept() } data-max-files={ fmt.Sprint(f.Board.MaxFiles) } data-max-file-mb={ fmt.Sprint(f.MaxFileMB) }/>
+		</label>
+		<label class="check"><input type="checkbox" name="spoiler" value="1"/> { tr(ctx, "Скрыть под спойлер") }</label>
+	}
+	if f.ThreadID != 0 && !f.Compact {
+		<label class="check"><input type="checkbox" name="sage" value="1" checked?={ f.Sage }/> { tr(ctx, "Не поднимать тред (sage)") }</label>
+	}
+}
+
+templ captcha(f Form) {
+	<fieldset class="captcha" data-captcha hidden?={ !f.NeedCaptcha } disabled?={ !f.NeedCaptcha }>
+		<legend>{ tr(ctx, "Капча") }</legend>
+		<img
+			if f.CaptchaID != "" {
+				src={ "/captcha/" + f.CaptchaID + ".png" }
+			}
+			width="220"
+			height="80"
+			alt={ tr(ctx, "Цифры с картинки") }
+			loading="lazy"
+		/>
+		<a
+			if f.CaptchaID != "" {
+				href={ templ.SafeURL("/captcha/" + f.CaptchaID + ".wav") }
+			}
+		>{ tr(ctx, "Прослушать") }</a>
+		<input type="hidden" name="captcha_id" value={ f.CaptchaID }/>
+		<label>
+			{ tr(ctx, "Цифры") }
+			<input name="captcha" inputmode="numeric" autocomplete="off" maxlength="6" required/>
+		</label>
+	</fieldset>
 }
 
 // PostError is shown to visitors without JavaScript. It keeps what they typed.

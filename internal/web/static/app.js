@@ -4,7 +4,7 @@ import { showReactions } from './reactions.js';
 const pickersReady = new WeakSet();
 let pickersMod;
 function ensurePickers(form) {
-  if (!form || pickersReady.has(form)) return;
+  if (!form?.elements.body || pickersReady.has(form)) return;
   pickersReady.add(form);
   (pickersMod ||= import('./pickers.js')).then(({ setupPickers }) => setupPickers(form));
 }
@@ -33,6 +33,8 @@ const thread = document.querySelector('[data-thread]');
 // Only the page with the newest replies takes new posts.
 const newest = !!thread && 'newest' in thread.dataset;
 const chatFeed = !!thread && 'chatFeed' in thread.dataset;
+const chatBox = document.querySelector('.in-room .feed');
+const scroller = chatBox || document.documentElement;
 const title = document.title;
 let unread = 0;
 
@@ -89,11 +91,11 @@ function movable(dialog) {
 }
 
 function atEnd() {
-  return document.documentElement.scrollHeight - scrollY - innerHeight < 32;
+  return scroller.scrollHeight - scroller.scrollTop - (chatBox?.clientHeight ?? innerHeight) < 32;
 }
 
 function latest() {
-  scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' });
+  scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'instant' });
 }
 
 function setupFeed() {
@@ -105,7 +107,7 @@ function setupFeed() {
 
   // Lazy thumbnails can grow after the initial scroll or a live update.
   let following = false;
-  document.addEventListener('scroll', () => { following = atEnd(); }, { passive: true });
+  document.addEventListener('scroll', () => { following = atEnd(); }, { capture: true, passive: true });
   new ResizeObserver(() => {
     if (following && !document.hidden && !unread) latest();
   }).observe(thread);
@@ -135,6 +137,10 @@ function compose(anchor) {
   const form = reply?.querySelector('form');
   if (!form) {
     document.querySelector('.composer textarea')?.focus();
+    return;
+  }
+  if (chatBox) {
+    form.elements.body.focus();
     return;
   }
   const compact = matchMedia('(width < 46rem)').matches;
@@ -344,7 +350,7 @@ async function showEarlier(link) {
   const posts = [...page.querySelectorAll('[data-thread] .post')].filter((post) => !document.getElementById(post.id));
   const next = page.querySelector('[data-earlier]');
   const top = first.getBoundingClientRect().top;
-  root.style.overflowAnchor = 'none';
+  scroller.style.overflowAnchor = 'none';
   first.before(...posts);
   for (const post of posts) {
     enhancePost(post);
@@ -357,9 +363,9 @@ async function showEarlier(link) {
   } else {
     link.parentElement.remove();
   }
-  scrollBy({ top: first.getBoundingClientRect().top - top, behavior: 'instant' });
+  scroller.scrollBy({ top: first.getBoundingClientRect().top - top, behavior: 'instant' });
   requestAnimationFrame(() => {
-    root.style.overflowAnchor = '';
+    scroller.style.overflowAnchor = '';
   });
 }
 
@@ -418,7 +424,8 @@ let replies = Number(thread?.dataset.replies);
 function changeCount(by) {
   replies = Math.max(0, replies + by);
   const unit = en ? { one: 'reply', other: 'replies' } : { one: 'ответ', few: 'ответа', many: 'ответов' };
-  document.querySelector('.links .count').textContent = replies + ' ' + unit[plurals.select(replies)];
+  const count = document.querySelector('.links .count');
+  if (count) count.textContent = replies + ' ' + unit[plurals.select(replies)];
 }
 
 function insertPost(id, html) {
@@ -437,7 +444,7 @@ function insertPost(id, html) {
   addReplyLinks(post, id);
   changeCount(1);
   if (follow) latest();
-  const edge = document.querySelector('.jump')?.getBoundingClientRect().top ?? innerHeight;
+  const edge = chatBox?.getBoundingClientRect().bottom ?? document.querySelector('.jump')?.getBoundingClientRect().top ?? innerHeight;
   if (document.hidden || post.getBoundingClientRect().bottom > edge + 1) {
     if (!unread) counter.href = '#p' + id;
     unread += 1;
@@ -477,7 +484,7 @@ function markRead() {
   document.title = title;
 }
 document.addEventListener('visibilitychange', markRead);
-document.addEventListener('scroll', markRead, { passive: true });
+document.addEventListener('scroll', markRead, { capture: true, passive: true });
 
 function showCaptcha(form, id) {
   const box = form.querySelector('[data-captcha]');
@@ -527,7 +534,7 @@ for (const form of document.querySelectorAll('[data-form]')) {
   if (disclosure) {
     if (disclosure.open) ensurePickers(form);
     else disclosure.addEventListener('toggle', () => { if (disclosure.open) ensurePickers(form); }, { once: true });
-  } else if (!form.closest('#reply')) {
+  } else if (chatBox || !form.closest('#reply')) {
     ensurePickers(form);
   }
   const error = form.querySelector('.error');
@@ -541,7 +548,7 @@ for (const form of document.querySelectorAll('[data-form]')) {
       error.scrollIntoView({ block: 'nearest' });
       return;
     }
-    if (!form.elements.body.value && !filesInput?.files.length && !form.elements.sticker?.value) {
+    if (form.elements.body?.value === '' && !filesInput?.files.length && !form.elements.sticker?.value) {
       error.textContent = tr('Напишите текст, выберите стикер или приложите файл.', 'Write a message, pick a sticker or attach a file.');
       error.hidden = false;
       form.elements.body.focus();
@@ -588,7 +595,7 @@ for (const form of document.querySelectorAll('[data-form]')) {
 loadPersonal();
 localTimes(document);
 loadPlayers(document);
-if (reply?.querySelector('form')) reply.hidden = true;
+if (reply?.querySelector('form') && !chatBox) reply.hidden = true;
 if (chatFeed) setupFeed();
 if (thread && new URLSearchParams(location.search).has('reply')) {
   // The fragment can move focus after the module runs.
@@ -603,8 +610,10 @@ if (thread && !location.search && /^#p\d+$/.test(location.hash) && !document.get
   location.replace(`${location.pathname}?post=${location.hash.slice(2)}${location.hash}`);
 }
 if (thread && 'live' in thread.dataset) {
-  import('./live.js').then(({ setupLive }) => {
+  const room = document.querySelector('[data-room]');
+  Promise.all([import('./live.js'), room && import('./rooms.js')]).then(([{ setupLive }, rooms]) => {
     stopLive = setupLive(thread, {
+      ...rooms?.setupRoom(room, fromServer),
       onPost: insertPost,
       onReactions: (id, counts) => showReactions(document.getElementById('p' + id), counts),
       onRemoved: removePost,

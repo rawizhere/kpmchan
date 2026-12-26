@@ -20,11 +20,12 @@ import (
 
 // Routes with a parameter that names no board, thread or post.
 var publicRoutes = map[string]string{
-	"GET /posts/player/{kind}/{mediaID}": "an outside service",
-	"GET /media/{name}":                  "the name is a hash that only the post shows",
-	"GET /thumb/{name}":                  "the name is a hash that only the post shows",
-	"GET /sticker/{name}":                "stickers are public",
-	"GET /captcha/{file}":                "a random id",
+	"GET /posts/player/{kind}/{mediaID}":        "an outside service",
+	"GET /posts/player/youtube/{mediaID}/cover": "an outside service",
+	"GET /media/{name}":                         "the name is a hash that only the post shows",
+	"GET /thumb/{name}":                         "the name is a hash that only the post shows",
+	"GET /sticker/{name}":                       "stickers are public",
+	"GET /captcha/{file}":                       "a random id",
 }
 
 // Every new route has to hide a staff board, or be listed above with the reason.

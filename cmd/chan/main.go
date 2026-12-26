@@ -22,6 +22,7 @@ import (
 	"github.com/rawizhere/kpmchan/internal/live"
 	"github.com/rawizhere/kpmchan/internal/media"
 	"github.com/rawizhere/kpmchan/internal/posting"
+	"github.com/rawizhere/kpmchan/internal/rooms"
 	"github.com/rawizhere/kpmchan/internal/store"
 	"github.com/rawizhere/kpmchan/internal/telegram"
 	"github.com/rawizhere/kpmchan/internal/web"
@@ -111,8 +112,15 @@ func serve(ctx context.Context, cfg config.Config, db *store.Store) error {
 	}
 	background.Go(func() { upkeep(ctx, db, library) })
 
+	var lookup rooms.Lookup
+	if cfg.YouTubeKey != "" {
+		lookup = rooms.NewYouTube(cfg.YouTubeKey)
+	}
+	watch := rooms.New(db, hub, lookup)
+	background.Go(func() { watch.Run(ctx) })
+
 	handler, err := web.New(web.Deps{
-		Config: cfg, Store: db, Library: library, Posting: posts, Hub: hub, Captcha: captcha.New(), BotName: botName, SyncStickers: syncStickers,
+		Config: cfg, Store: db, Library: library, Posting: posts, Hub: hub, Captcha: captcha.New(), Rooms: watch, BotName: botName, SyncStickers: syncStickers,
 	})
 	if err != nil {
 		return err

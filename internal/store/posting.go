@@ -35,6 +35,8 @@ type NewPost struct {
 	Poster    []byte
 	Staff     *board.Staff
 	Telegram  *TelegramOrigin
+	Room      *NewRoom
+	Video     *board.Video
 }
 
 type Attachment struct {
@@ -78,6 +80,16 @@ func (s *Store) CreatePost(ctx context.Context, n NewPost) (int64, error) {
 		}
 		if err := insertPost(ctx, tx, b, id, n, s.Settings().SimilarBans); err != nil {
 			return err
+		}
+		if n.Room != nil {
+			if err := createRoom(ctx, tx, id, n); err != nil {
+				return err
+			}
+		}
+		if n.Video != nil {
+			if err := enqueueVideo(ctx, tx, cmp.Or(n.ThreadID, id), id, n); err != nil {
+				return err
+			}
 		}
 		if n.Telegram != nil {
 			return recordTelegram(ctx, tx, id, n)

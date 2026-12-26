@@ -9,7 +9,7 @@ func searchLink(p Page) string {
 	if p.ThreadID > 0 {
 		return "/posts/search?scope=thread&thread=" + num(p.ThreadID)
 	}
-	if p.Current != "" {
+	if p.Current != "" && p.Current != board.RoomsSlug {
 		return "/posts/search?scope=" + p.Current
 	}
 	return "/posts/search"

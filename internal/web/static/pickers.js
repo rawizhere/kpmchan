@@ -174,6 +174,7 @@ function attachments(form) {
     const transfer = new DataTransfer();
     list.replaceChildren();
     list.hidden = !files.length;
+    if (files.length) list.closest('.extras')?.setAttribute('open', '');
     files.forEach((file, index) => {
       transfer.items.add(file);
       const row = document.createElement('div');

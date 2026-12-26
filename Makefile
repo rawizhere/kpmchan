@@ -21,4 +21,4 @@ lint: generate
 
 .PHONY: browser
 browser: generate
-	CI=1 go test -tags browser -count=1 -run '^TestBrowser$$' ./internal/web
+	CI=1 go test -tags browser -count=1 -run Browser ./internal/web
