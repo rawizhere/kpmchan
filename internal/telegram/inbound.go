@@ -21,9 +21,15 @@ const (
 	errSkipped  = board.Invalid("Мост не передаёт такие файлы.")
 )
 
-func (b *Bot) receiveDue(ctx context.Context) (int, error) {
+func (b *Bot) receiveDue(ctx context.Context, l *lanes) error {
+	taken := l.taken()
 	groups, err := b.Store.DueUpdates(ctx)
-	return eachChat(groups, func(g []store.Update) { b.receive(ctx, g) }), err
+	for _, g := range groups {
+		if !taken[g[0].ChatID] {
+			l.start(g[0].ChatID, func() { b.receive(ctx, g) })
+		}
+	}
+	return err
 }
 
 // receive handles one message or one album. Rows leave the inbox only when they are published or need no post.

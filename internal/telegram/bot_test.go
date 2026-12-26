@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -618,6 +619,7 @@ func TestRepliesBothWays(t *testing.T) {
 	}
 
 	// The fake API numbers messages in a row, so the copy of the plain post comes right after the question.
+	w.published(question + 1)
 	second := w.api.say(6, map[string]any{"text": "из чата", "reply_to_message": map[string]any{"message_id": question + 1}})
 	answer := w.published(second)
 	if want := fmt.Sprintf(">>%d\nиз чата", plain.ID); answer.Body != want {
@@ -1002,6 +1004,14 @@ func TestStickerAdmissionAndHistory(t *testing.T) {
 	if count, err := bot.SyncStickers(ctx, "pawsoff"); err != nil || count != 1 {
 		t.Fatalf("sync %d: %v", count, err)
 	}
+	send := func() {
+		t.Helper()
+		l := newLanes()
+		if err := bot.sendDue(ctx, l); err != nil {
+			t.Fatal(err)
+		}
+		l.running.Wait()
+	}
 	st := &message{Sticker: &attachment{UniqueID: "testID", Emoji: "❤"}}
 	check := func(media store.BridgeMedia, want string) {
 		t.Helper()
@@ -1038,15 +1048,11 @@ func TestStickerAdmissionAndHistory(t *testing.T) {
 	if err := w.store.ReplaceStickers(ctx, "pawsoff", nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := bot.sendDue(ctx); err != nil {
-		t.Fatal(err)
-	}
+	send()
 	if got := w.api.requests(); len(got) != 1 || got[0].method != "sendSticker" {
 		t.Fatalf("history lost: %+v", got)
 	}
-	if _, err := bot.sendDue(ctx); err != nil {
-		t.Fatal(err)
-	}
+	send()
 	if got := w.api.requests(); len(got) != 2 || got[1].method != "sendMessage" || !strings.Contains(got[1].text(), "Стикер") {
 		t.Fatalf("media disabled: %+v", got)
 	}
@@ -1135,5 +1141,164 @@ func TestRetryAfterRemovingFirstFile(t *testing.T) {
 	}
 	if q, err := w.store.TelegramQueue(ctx); err != nil || q.Waiting != 0 {
 		t.Fatalf("unexpected queue %+v: %v", q, err)
+	}
+}
+
+func TestUnreadableUpdateIsSkipped(t *testing.T) {
+	w := newWorld(t)
+	w.link()
+	w.api.mu.Lock()
+	w.api.nextID++
+	w.api.updates = append(w.api.updates, map[string]any{"update_id": w.api.nextID, "message": map[string]any{"text": 5}})
+	w.api.mu.Unlock()
+	w.run()
+	if p := w.published(w.api.say(5, map[string]any{"text": "привет"})); p.Body != "привет" {
+		t.Errorf("post %+v", p)
+	}
+}
+
+func TestUnlinkedBoardSendsNothing(t *testing.T) {
+	w := newWorld(t)
+	w.link()
+	p := w.post("тайна")
+	due, err := w.store.DueDeliveries(t.Context())
+	if err != nil || len(due) != 1 || *due[0].PostID != p.ID {
+		t.Fatalf("queue %+v, %v", due, err)
+	}
+	if err := w.store.Unlink(t.Context(), storetest.Admin, "kpop"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.bot().send(t.Context(), due[0]); err != nil || len(w.api.requests()) != 0 {
+		t.Errorf("sent %+v, %v", w.api.requests(), err)
+	}
+}
+
+func TestSlowChatDoesNotHoldOthers(t *testing.T) {
+	w := newWorld(t)
+	w.link()
+	storetest.Board(t, w.store, "talk", nil)
+	const otherChat = chatID - 1
+	code, err := w.store.NewLinkCode(t.Context(), storetest.Admin, "talk", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.store.LinkChat(t.Context(), code, otherChat, 0, "Другие"); err != nil {
+		t.Fatal(err)
+	}
+	other, err := w.store.ChatThread(t.Context(), "talk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stuck, release := make(chan struct{}), make(chan struct{})
+	b := w.bot()
+	b.api.http = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/sendPhoto") {
+			close(stuck)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+		}
+		return http.DefaultTransport.RoundTrip(r)
+	})}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); b.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
+
+	w.post("фото", photo(300))
+	<-stuck
+	w.post("после фото")
+	for _, body := range []string{"раз", "два", "три"} {
+		if _, err := w.posts.Create(t.Context(), store.NewPost{Board: "talk", ThreadID: other, Body: body, Staff: storetest.Admin}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, r := range w.sent(3) {
+		if r.params["chat_id"] != float64(otherChat) {
+			t.Errorf("message %d went to %v", i, r.params["chat_id"])
+		}
+	}
+	close(release)
+	sent := w.sent(5)
+	if len(sent) != 5 || sent[3].method != "sendPhoto" || !strings.Contains(sent[4].text(), "после фото") {
+		t.Errorf("order in the slow chat: %+v", sent[3:])
+	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// Telegram repeats updates when the server dies before it confirms them.
+func TestUpdatesDeliveredTwice(t *testing.T) {
+	w := newWorld(t)
+	w.link()
+	w.api.files["pic"] = photo(200)
+	question := w.api.say(5, map[string]any{"text": "вопрос"})
+	w.api.say(5, map[string]any{"text": "ответ", "reply_to_message": map[string]any{"message_id": question}})
+	w.api.say(5, map[string]any{"photo": []any{map[string]any{"file_id": "pic", "file_unique_id": "pic", "width": 200, "height": 200}}, "caption": "раз", "media_group_id": "a"})
+	w.api.say(5, map[string]any{"photo": []any{map[string]any{"file_id": "pic", "file_unique_id": "pic", "width": 200, "height": 200}}, "caption": "два", "media_group_id": "a"})
+	w.api.say(adminID, map[string]any{"text": "/thread Тема\nтекст", "entities": []any{map[string]any{"type": "bot_command", "offset": 0, "length": 7}}})
+	last := w.api.say(5, map[string]any{"text": "последнее"})
+	w.api.mu.Lock()
+	sent := slices.Clone(w.api.updates)
+	w.api.mu.Unlock()
+
+	posts := func() (all []string) {
+		t.Helper()
+		threads, err := w.store.Catalog(t.Context(), "kpop", 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, thread := range threads {
+			page, err := w.store.ThreadPage(t.Context(), thread.ID, 0, 100)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range page.Posts {
+				all = append(all, fmt.Sprintf("%d in %d, %d files: %s", p.ID, p.ThreadID, len(p.Files), p.Body))
+			}
+		}
+		slices.Sort(all)
+		return all
+	}
+	handled := func() {
+		t.Helper()
+		w.published(last)
+		w.wait("empty inbox", func() bool {
+			q, err := w.store.TelegramQueue(t.Context())
+			return err == nil && q.Waiting == 0
+		})
+	}
+	stop := w.run()
+	handled()
+	stop()
+	want := posts()
+	if len(want) != 6 {
+		t.Fatalf("first delivery: %q", want)
+	}
+
+	w.api.mu.Lock()
+	w.api.updates = sent
+	w.api.mu.Unlock()
+	stop = w.run()
+	w.wait("second delivery", func() bool {
+		w.api.mu.Lock()
+		defer w.api.mu.Unlock()
+		return len(w.api.updates) == 0
+	})
+	handled()
+	stop()
+	if got := posts(); !slices.Equal(got, want) {
+		t.Errorf("second delivery changed the board\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestBusyMediaIsNotAFailure(t *testing.T) {
+	d := plan(fmt.Errorf("stage: %w", media.ErrBusy), maxAttempts)
+	if !d.Free || d.GiveUp || d.For == 0 {
+		t.Errorf("a busy library cost an attempt: %+v", d)
 	}
 }
