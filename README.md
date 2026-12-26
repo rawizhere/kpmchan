@@ -4,7 +4,7 @@ An anonymous imageboard. One Go binary, PostgreSQL and ffmpeg.
 
 - Threads with pictures, video and audio, live updates, a catalog and archives. Reading, posting and reacting work without JavaScript.
 - Long threads open on the newest replies. The number is a setting, and earlier replies load in place or by page.
-- Reports, bans, file bans, board roles and a moderation log. Visitor addresses are stored only as keyed hashes and erased after 7 days.
+- Reports, bans, file bans that can also catch similar pictures, board roles and a moderation log. Visitor addresses are stored only as keyed hashes, and [most of them expire](#what-is-stored-about-visitors).
 - A two-way Telegram bridge: a chat and a board share posts, media and replies.
 - Optional names with tripcodes. They depend on `SECRET`, so a new secret changes all tripcodes.
 - Settings for posting, captcha, files, compression and Telegram change in the admin panel without a restart.
@@ -22,7 +22,45 @@ The site opens at http://localhost:8080, the admin panel at `/staff`. `boards` c
 
 Compose publishes the port only on localhost. Put a reverse proxy with HTTPS in front, then set `BASE_URL` and `TRUSTED_PROXIES`. The proxy must allow request bodies up to 95 MB, the limit for one post, and must not buffer `/events/`.
 
-Back up both volumes: `db` holds posts and settings, `media` holds files.
+## Back up
+
+```sh
+scripts/backup.sh /path/to/backups
+scripts/restore-check.sh /path/to/backups/20261226T043000Z
+```
+
+`backup.sh` saves the database and the files of the running site into a new folder and prints its path. It keeps the last 14 folders, and `KEEP=30` changes that. Unchanged files are hard links, so a daily copy costs only the new files. A file deleted from the site stays in older copies until they are removed.
+
+`restore-check.sh` restores the copy into a temporary PostgreSQL and checks that every file is present and undamaged. Run it from time to time, because a backup that was never restored may not work.
+
+Copy the folder to another machine with a tool that keeps hard links, such as `rsync -aH`. Keep `.env` in a safe place too: bans, author keys and tripcodes depend on `SECRET`.
+
+To restore, start an empty stack and load the copy into it:
+
+```sh
+docker compose up -d --wait db
+docker compose exec -T db pg_restore -U chan -d chan --clean --if-exists < COPY/db.dump
+tar -C COPY/data -cf - . | docker compose run --rm -T --entrypoint tar app -C /data -xf -
+docker compose up -d
+```
+
+## What is stored about visitors
+
+Addresses, cookies and Telegram accounts are stored only as hashes keyed with `SECRET`.
+
+| Hash | Of | Kept |
+| --- | --- | --- |
+| Post author | address, cookie or Telegram account | 7 days |
+| Reporter | address | 7 days, or until the report is handled |
+| Posting pace | address or Telegram account | 1 day |
+| Solved captcha | cookie | 12 hours |
+| Ban | address or Telegram account | until it expires or is lifted |
+| Reaction | cookie or Telegram account | as long as the reaction |
+| Chat nick | Telegram account | until `/nick -` |
+
+A chat message waits in the queue with its sender as Telegram sent it. It leaves the queue once it is on the board. A message that failed ten times stays for 30 days so an admin can retry it.
+
+Backups keep all of this until the copy itself is removed.
 
 ## Telegram
 

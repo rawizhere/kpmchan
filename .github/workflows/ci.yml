@@ -75,6 +75,20 @@ jobs:
           exit-code: "1"
           ignore-unfixed: true
           severity: CRITICAL,HIGH
+      - name: Back up and restore
+        run: |
+          printf 'SECRET=%s\nPOSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env
+          docker tag chan:scan kpmchan
+          docker compose up -d --no-build --wait
+          hash=$(printf test | sha256sum | cut -d ' ' -f 1)
+          docker compose exec -T app sh -c "mkdir -p /data/media/${hash:0:2} && printf test > /data/media/${hash:0:2}/$hash.png"
+          docker compose exec -T db psql -U chan -v ON_ERROR_STOP=1 -c "INSERT INTO files (sha256, kind, ext, size, width, height, thumb_ext, thumb_width, thumb_height, duration_ms) VALUES ('$hash', 'image', 'png', 4, 1, 1, '', 0, 0, 0)"
+          scripts/backup.sh
+          copy=$(scripts/backup.sh)
+          scripts/restore-check.sh "$copy"
+          rm "$copy/data/media/${hash:0:2}/$hash.png"
+          if scripts/restore-check.sh "$copy"; then exit 1; fi
+          docker compose down -v
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
