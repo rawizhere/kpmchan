@@ -59,6 +59,9 @@ func TestReleases(t *testing.T) {
 		"/releases/?artist=12":                   "Next song,Old song",
 		"/releases/?artist=12&month=3&year=2020": "Old song",
 		"/releases/?artist=11&month=3&year=2020": "",
+		"/releases/?q=title%20track":             "Next song",
+		"/releases/?q=alpha":                     "Past song",
+		"/releases/?q=old":                       "Old song",
 	} {
 		p := b.get(path)
 		var found []string

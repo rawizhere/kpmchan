@@ -618,6 +618,9 @@ if (thread && new URLSearchParams(location.search).has('reply')) {
 if (thread && !location.search && /^#p\d+$/.test(location.hash) && !document.getElementById(location.hash.slice(1))) {
   location.replace(`${location.pathname}?post=${location.hash.slice(2)}${location.hash}`);
 }
+if (document.querySelector('[data-yt-search]')) {
+  import('./rooms.js').then(({ setupYouTubeSearch }) => setupYouTubeSearch());
+}
 if (thread && 'live' in thread.dataset) {
   const room = document.querySelector('[data-room]');
   Promise.all([import('./live.js'), room && import('./rooms.js')]).then(([{ setupLive }, rooms]) => {
@@ -638,4 +641,9 @@ if (catalogFilter) {
       card.hidden = Boolean(q) && !card.textContent.toLowerCase().includes(q);
     }
   });
+}
+for (const form of document.querySelectorAll('form[data-auto-submit]')) {
+  for (const select of form.querySelectorAll('select')) {
+    select.addEventListener('change', () => form.requestSubmit());
+  }
 }

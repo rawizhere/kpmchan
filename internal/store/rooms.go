@@ -297,7 +297,7 @@ func (s *Store) UpVideo(ctx context.Context, roomID, videoID int64, by RoomActor
 	})
 }
 
-func (s *Store) ControlRoom(ctx context.Context, roomID int64, by RoomActor, action string) error {
+func (s *Store) ControlRoom(ctx context.Context, roomID int64, by RoomActor, action string, seconds int) error {
 	return s.runTx(ctx, func(tx pgx.Tx) error {
 		r, err := lockRoom(ctx, tx, roomID)
 		if err != nil {
@@ -315,6 +315,10 @@ func (s *Store) ControlRoom(ctx context.Context, roomID int64, by RoomActor, act
 			return err
 		case "resume":
 			return resumeRoom(ctx, tx, roomID)
+		case "seek":
+			_, err = tx.Exec(ctx, `UPDATE room_videos v SET plays_from = coalesce(r.paused_at, now()) - make_interval(secs => greatest(0, least($2, v.seconds)))
+				FROM rooms r WHERE r.id = v.room_id AND v.id = $1`, r.PlayingID, seconds)
+			return err
 		case "back", "forward":
 			step := 15
 			if action == "back" {

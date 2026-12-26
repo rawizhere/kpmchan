@@ -4,6 +4,98 @@ const origin = 'https://www.youtube-nocookie.com';
 const refreshSpread = 400;
 const drift = 3;
 
+export function setupYouTubeSearch() {
+  const looksLikeLink = (text) => /^(?:https?:\/\/|www\.|youtube(?:-nocookie)?\.com\/|youtu\.be\/)/i.test(text);
+  for (const form of document.querySelectorAll('form[data-yt-search]')) {
+    const input = form.elements.link;
+    const searchBtn = form.querySelector('[data-yt-search-btn]');
+    const list = form.querySelector('[data-yt-results]');
+    const err = form.querySelector('.error');
+    if (!input || !searchBtn || !list) continue;
+    const label = tr('Ссылка или поиск на YouTube', 'YouTube link or search');
+    input.placeholder = label;
+    if (input.hasAttribute('aria-label')) input.setAttribute('aria-label', label);
+    input.removeAttribute('inputmode');
+    searchBtn.hidden = false;
+
+    const showError = (text) => {
+      if (!err) return;
+      err.textContent = text;
+      err.hidden = !text;
+    };
+    const clear = () => {
+      list.replaceChildren();
+      list.hidden = true;
+    };
+    async function runSearch() {
+      const text = input.value.trim();
+      if (!text) return;
+      showError('');
+      clear();
+      searchBtn.disabled = true;
+      try {
+        const res = await fetch(`/rooms/search?q=${encodeURIComponent(text)}`, { headers: { Accept: 'application/json' } });
+        const data = await res.json();
+        if (!res.ok || data.error) {
+          showError(data.error || tr('Не удалось выполнить поиск.', 'Search failed.'));
+          return;
+        }
+        if (!data.items?.length) {
+          showError(tr('Ничего не найдено.', 'Nothing found.'));
+          return;
+        }
+        for (const item of data.items) {
+          const li = document.createElement('li');
+          const choice = document.createElement('button');
+          choice.type = 'button';
+          const img = document.createElement('img');
+          img.src = item.cover;
+          img.alt = '';
+          img.width = 120;
+          img.height = 68;
+          img.loading = 'lazy';
+          const title = document.createElement('span');
+          title.textContent = item.title;
+          choice.append(img, title);
+          choice.addEventListener('click', () => {
+            input.value = `https://www.youtube.com/watch?v=${item.id}`;
+            clear();
+            showError('');
+            if (form.dataset.ytSearch === 'add') form.requestSubmit();
+          });
+          li.append(choice);
+          list.append(li);
+        }
+        list.hidden = false;
+      } catch {
+        showError(tr('Не удалось получить ответ сервера.', 'No response from server.'));
+      } finally {
+        searchBtn.disabled = false;
+      }
+    }
+
+    input.addEventListener('input', () => {
+      if (!input.value.trim()) clear();
+    });
+    // Search on button click or Enter for plain text so required captcha/title fields do not block lookup.
+    searchBtn.addEventListener('click', runSearch);
+    input.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter') return;
+      const text = input.value.trim();
+      if (!text || looksLikeLink(text)) return;
+      event.preventDefault();
+      runSearch();
+    });
+    form.addEventListener('submit', (event) => {
+      const text = input.value.trim();
+      if (!text || looksLikeLink(text)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      runSearch();
+    }, true);
+  }
+}
+
 export function setupRoom(el, fromServer) {
   const screen = el.querySelector('[data-screen]');
   const error = el.querySelector('[data-room-error]');
@@ -20,6 +112,7 @@ export function setupRoom(el, fromServer) {
   let movedAt = -Infinity;
 
   const paused = () => 'paused' in panel.dataset;
+  const isHost = () => 'host' in panel.dataset;
   const position = () => Number(panel.dataset.elapsed) + (paused() ? 0 : (performance.now() - readAt) / 1000);
 
   function say(text) {
@@ -60,7 +153,7 @@ export function setupRoom(el, fromServer) {
     command('seekTo', position(), true);
   }
 
-  function follow() {
+  function follow(jumped = false) {
     const button = panel.querySelector('[data-watch]');
     if (button) button.hidden = watching;
     if (!watching) return;
@@ -75,6 +168,8 @@ export function setupRoom(el, fromServer) {
     } else if (paused() !== resting) {
       if (paused()) command('pauseVideo');
       else if (!stoppedHere) command('playVideo');
+      moveTo();
+    } else if (jumped) {
       moveTo();
     }
     if (next !== item) say('');
@@ -102,7 +197,21 @@ export function setupRoom(el, fromServer) {
     else if (state === 2 && !paused() && left > 2) stoppedHere = true;
     if (state !== undefined) frame.dataset.state = state;
     if (time === undefined || frame.dataset.state !== '1' || paused() || left < drift) return;
-    if (Math.abs(time - position()) > drift && performance.now() - movedAt > 5000) moveTo();
+    if (Math.abs(time - position()) > drift && performance.now() - movedAt > 5000) {
+      if (isHost()) {
+        const target = Math.max(0, Math.min(Math.floor(time), Number(panel.dataset.seconds)));
+        panel.dataset.elapsed = target;
+        readAt = performance.now();
+        movedAt = performance.now();
+        fetch(`/rooms/${el.dataset.room}/control`, {
+          method: 'POST',
+          body: new URLSearchParams({ control: 'seek', seconds: target }),
+          headers: { Accept: 'application/json' },
+        }).catch(() => {});
+      } else {
+        moveTo();
+      }
+    }
   });
 
   let loading = false;
@@ -121,12 +230,13 @@ export function setupRoom(el, fromServer) {
       if (!response.ok) return;
       const [nextPanel, nextQueue] = fromServer(await response.text()).children;
       const { key } = document.activeElement.dataset;
+      const prevPos = position();
       panel.replaceWith(nextPanel);
       queue.replaceWith(nextQueue);
       [panel, queue] = [nextPanel, nextQueue];
       readAt = performance.now();
       if (key) el.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
-      follow();
+      follow(Math.abs(position() - prevPos) > drift);
     } catch {
     } finally {
       loading = false;

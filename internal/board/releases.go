@@ -52,11 +52,13 @@ type ReleaseFilter struct {
 	Year     int
 	Month    time.Month
 	ArtistID int64
+	Query    string
 }
 
 // ParseReleaseFilter reads what Path writes. An address without a filter means the current month.
 func ParseReleaseFilter(q url.Values, today time.Time) (ReleaseFilter, error) {
-	if !q.Has("year") && !q.Has("month") && !q.Has("artist") {
+	query := CutQuery(q.Get("q"))
+	if !q.Has("year") && !q.Has("month") && !q.Has("artist") && query == "" {
 		return ReleaseFilter{Year: today.Year(), Month: today.Month()}, nil
 	}
 	read := func(name string, low, high int64) (int64, error) {
@@ -72,7 +74,7 @@ func ParseReleaseFilter(q url.Values, today time.Time) (ReleaseFilter, error) {
 	year, yearErr := read("year", 1990, 2100)
 	month, monthErr := read("month", 1, 12)
 	artist, artistErr := read("artist", 1, 1<<53)
-	return ReleaseFilter{Year: int(year), Month: time.Month(month), ArtistID: artist}, errors.Join(yearErr, monthErr, artistErr)
+	return ReleaseFilter{Year: int(year), Month: time.Month(month), ArtistID: artist, Query: query}, errors.Join(yearErr, monthErr, artistErr)
 }
 
 func (f ReleaseFilter) OneMonth() bool { return f.Year != 0 && f.Month != 0 }
@@ -83,6 +85,9 @@ func (f ReleaseFilter) Path() string {
 		if n != 0 {
 			q.Set(name, strconv.FormatInt(n, 10))
 		}
+	}
+	if f.Query != "" {
+		q.Set("q", f.Query)
 	}
 	return "/releases/?" + q.Encode()
 }

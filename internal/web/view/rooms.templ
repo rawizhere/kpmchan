@@ -90,16 +90,18 @@ templ viewerCount(n int) {
 }
 
 templ roomCreateForm(f RoomForm) {
-	<form class="post-form" method="post" action="/rooms/" enctype="multipart/form-data" data-form>
+	<form class="post-form" method="post" action="/rooms/" enctype="multipart/form-data" data-form data-yt-search="pick">
 		@roomFormStart(f)
 		<label>
 			{ tr(ctx, "Название") }
 			<input name="subject" required maxlength={ fmt.Sprint(board.MaxSubject) } value={ f.Subject } autocomplete="off"/>
 		</label>
-		<label>
-			{ tr(ctx, "Первое видео") }
-			@linkInput(f)
-		</label>
+		<label for="room-first-link">{ tr(ctx, "Первое видео") }</label>
+		<div class="yt-row">
+			<input id="room-first-link" name="link" required maxlength="300" value={ f.Link } placeholder={ tr(ctx, "Ссылка на YouTube") } inputmode="url" autocomplete="off"/>
+			<button type="button" data-yt-search-btn hidden>{ tr(ctx, "Найти") }</button>
+		</div>
+		<ul class="yt-results" data-yt-results hidden></ul>
 		if f.Names {
 			<label>
 				{ tr(ctx, "Имя, с трипкодом: имя#пароль") }
@@ -134,18 +136,18 @@ templ roomFormStart(f RoomForm) {
 	<label class="hp" aria-hidden="true">Website<input name="website" tabindex="-1" autocomplete="off"/></label>
 }
 
-templ linkInput(f RoomForm) {
-	<input name="link" required maxlength="300" value={ f.Link } placeholder={ tr(ctx, "Ссылка на YouTube") } aria-label={ tr(ctx, "Ссылка на YouTube") } inputmode="url" autocomplete="off"/>
-}
-
 templ roomVideoForm(f RoomForm) {
-	<form class="add-video" method="post" action={ roomPath(f.ThreadID, "/videos") } enctype="multipart/form-data" data-form>
+	<form class="add-video" method="post" action={ roomPath(f.ThreadID, "/videos") } enctype="multipart/form-data" data-form data-yt-search="add">
 		@roomFormStart(f)
 		if !f.IsStaff {
 			@captcha(f.Form)
 		}
-		@linkInput(f)
+		<div class="yt-row">
+			<input name="link" required maxlength="300" value={ f.Link } placeholder={ tr(ctx, "Ссылка на YouTube") } aria-label={ tr(ctx, "Ссылка на YouTube") } inputmode="url" autocomplete="off"/>
+			<button type="button" data-yt-search-btn hidden>{ tr(ctx, "Найти") }</button>
+		</div>
 		<button>{ tr(ctx, "Добавить видео") }</button>
+		<ul class="yt-results" data-yt-results hidden></ul>
 		if f.Names {
 			<details class="extras">
 				<summary>{ tr(ctx, "Указать имя") }</summary>
@@ -244,6 +246,7 @@ templ roomPlayer(r board.RoomView) {
 		data-seconds={ fmt.Sprint(r.Seconds) }
 		data-elapsed={ fmt.Sprintf("%.1f", r.Elapsed) }
 		data-paused?={ r.Paused && !r.Idle }
+		data-host?={ r.IsHost }
 	>
 		if r.PlayingID != 0 {
 			<div class="screen poster">
@@ -288,8 +291,8 @@ templ roomPlayer(r board.RoomView) {
 
 templ roomQueue(r board.RoomView) {
 	<div data-room-queue>
+		<h2>{ tr(ctx, "Дальше") } <span class="tag">{ fmt.Sprint(len(r.Queue)) }</span></h2>
 		if len(r.Queue) > 0 {
-			<h2>{ tr(ctx, "Дальше") }</h2>
 			<ol class="queue">
 				for _, q := range r.Queue {
 					<li>
@@ -300,6 +303,8 @@ templ roomQueue(r board.RoomView) {
 					</li>
 				}
 			</ol>
+		} else {
+			<p class="hint">{ tr(ctx, "В очереди пока пусто.") }</p>
 		}
 	</div>
 }
