@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -10,25 +11,34 @@ import (
 	"github.com/rawizhere/kpmchan/internal/board"
 )
 
-const shownPost = `EXISTS (SELECT 1 FROM release_artists a WHERE a.enabled AND a.id = ANY(p.artist_ids))`
+const (
+	shownPost    = `EXISTS (SELECT 1 FROM release_artists a WHERE a.enabled AND a.id = ANY(p.artist_ids))`
+	releaseOrder = "day, at NULLS LAST, artist"
+)
 
+// Releases lists one month in the order of its days and any longer period from the newest.
 func (s *Store) Releases(ctx context.Context, f board.ReleaseFilter) ([]board.Release, error) {
-	order := "day, at NULLS LAST, artist"
-	if f.Newest {
-		order = "day DESC, at DESC NULLS LAST, artist"
+	order := "day DESC, at DESC NULLS LAST, artist"
+	if f.OneMonth() {
+		order = releaseOrder
 	}
+	return s.listReleases(ctx, `($1 = 0 OR extract(year FROM r.day) = $1)
+		AND ($2 = 0 OR extract(month FROM r.day) = $2)
+		AND ($3 = 0 OR $3 = ANY(p.artist_ids))`, order, board.ReleaseLimit, f.Year, int(f.Month), f.ArtistID)
+}
+
+func (s *Store) NextReleases(ctx context.Context, from time.Time, limit int) ([]board.Release, error) {
+	return s.listReleases(ctx, `r.day >= $1`, releaseOrder, limit, from)
+}
+
+func (s *Store) listReleases(ctx context.Context, where, order string, limit int, args ...any) ([]board.Release, error) {
 	return list[board.Release](ctx, s.pool, `SELECT * FROM (
 			SELECT DISTINCT ON (r.day, lower(r.title), p.artist_ids[1])
 				r.post_id, r.day, r.at, r.artist, r.kind, r.title, r.track, r.youtube, r.spotify, p.source_url, p.cover, p.artist_ids
 			FROM releases r JOIN release_posts p ON p.id = r.post_id
-			WHERE `+shownPost+`
-				AND ($1 = 0 OR extract(year FROM r.day) = $1)
-				AND ($2 = 0 OR extract(month FROM r.day) = $2)
-				AND ($3 = 0 OR $3 = ANY(p.artist_ids))
-				AND r.day >= $4
+			WHERE `+shownPost+` AND `+where+`
 			ORDER BY r.day, lower(r.title), p.artist_ids[1], r.position, r.at NULLS LAST, r.post_id
-		) found ORDER BY `+order+` LIMIT $5`,
-		f.Year, int(f.Month), f.ArtistID, f.From, min(max(f.Limit, 0), board.ReleaseLimit))
+		) found ORDER BY `+order+` LIMIT `+strconv.Itoa(limit), args...)
 }
 
 func (s *Store) ReleaseYears(ctx context.Context) ([]int, error) {

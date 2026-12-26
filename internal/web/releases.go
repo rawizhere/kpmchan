@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"slices"
 	"strconv"
 	"time"
@@ -18,20 +17,23 @@ import (
 
 const homeReleases = 6
 
-func (s *Server) releasesSlash(w http.ResponseWriter, r *http.Request, _ *visitor) error {
-	if !s.Store.Settings().Releases {
-		return board.ErrNotFound
+func (s *Server) releasesOnly(next handler) handler {
+	return func(w http.ResponseWriter, r *http.Request, v *visitor) error {
+		if !s.Store.Settings().Releases {
+			return board.ErrNotFound
+		}
+		return next(w, r, v)
 	}
+}
+
+func (s *Server) releasesSlash(w http.ResponseWriter, r *http.Request, _ *visitor) error {
 	http.Redirect(w, r, "/releases/", http.StatusFound)
 	return nil
 }
 
 func (s *Server) releases(w http.ResponseWriter, r *http.Request, v *visitor) error {
-	if !s.Store.Settings().Releases {
-		return board.ErrNotFound
-	}
 	today := board.KoreanToday()
-	f, err := releaseFilter(r.URL.Query(), today)
+	f, err := board.ParseReleaseFilter(r.URL.Query(), today)
 	if err != nil {
 		return err
 	}
@@ -65,30 +67,6 @@ func (s *Server) releases(w http.ResponseWriter, r *http.Request, v *visitor) er
 	return s.show(w, r, http.StatusOK, view.Releases(p, status, list.html))
 }
 
-func releaseFilter(q url.Values, today time.Time) (board.ReleaseFilter, error) {
-	f := board.ReleaseFilter{Limit: board.ReleaseLimit}
-	if !q.Has("year") && !q.Has("month") && !q.Has("artist") {
-		f.Year, f.Month = today.Year(), today.Month()
-		return f, nil
-	}
-	read := func(name string, low, high int64) (int64, error) {
-		if q.Get(name) == "" {
-			return 0, nil
-		}
-		n, err := strconv.ParseInt(q.Get(name), 10, 64)
-		if err != nil || n < low || n > high {
-			return 0, board.ErrNotFound
-		}
-		return n, nil
-	}
-	year, yearErr := read("year", 1990, 2100)
-	month, monthErr := read("month", 1, 12)
-	artist, artistErr := read("artist", 1, 1<<53)
-	f.Year, f.Month, f.ArtistID = int(year), time.Month(month), artist
-	f.Newest = f.Month == 0 || f.Year == 0
-	return f, errors.Join(yearErr, monthErr, artistErr)
-}
-
 func (s *Server) upcomingReleases(ctx context.Context) (templ.Component, error) {
 	settings := s.Store.Settings()
 	if !settings.Releases || !settings.ReleasesHome {
@@ -96,7 +74,7 @@ func (s *Server) upcomingReleases(ctx context.Context) (templ.Component, error) 
 	}
 	today := board.KoreanToday()
 	f, err := s.fragment(ctx, "releases/home/"+today.Format(time.DateOnly), func(ctx context.Context) (fragment, templ.Component, error) {
-		found, err := s.Store.Releases(ctx, board.ReleaseFilter{From: today, Limit: homeReleases})
+		found, err := s.Store.NextReleases(ctx, today, homeReleases)
 		return fragment{pages: len(found)}, view.ReleaseCards(found, today, false), err
 	})
 	if err != nil || f.pages == 0 {
@@ -106,9 +84,6 @@ func (s *Server) upcomingReleases(ctx context.Context) (templ.Component, error) 
 }
 
 func (s *Server) releaseCover(w http.ResponseWriter, r *http.Request, _ *visitor) error {
-	if !s.Store.Settings().Releases {
-		return board.ErrNotFound
-	}
 	path, err := s.Library.Cover(r.PathValue("name"))
 	return serveFile(w, r, path, err)
 }

@@ -62,10 +62,10 @@ templ ReleaseList(f board.ReleaseFilter, years []int, artists []board.ReleaseArt
 		</form>
 	</details>
 	<nav class="links" aria-label={ tr(ctx, "Месяц") }>
-		if f.Year != 0 && f.Month != 0 {
-			{{ before, after := shiftMonth(f, -1), shiftMonth(f, 1) }}
-			<a href={ releasesPath(before) } rel="prev">← { monthName(ctx, before.Month) }</a>
-			<a href={ releasesPath(after) } rel="next">{ monthName(ctx, after.Month) } →</a>
+		if f.OneMonth() {
+			{{ before, after := f.ShiftMonth(-1), f.ShiftMonth(1) }}
+			<a href={ templ.SafeURL(before.Path()) } rel="prev">← { monthName(ctx, before.Month) }</a>
+			<a href={ templ.SafeURL(after.Path()) } rel="next">{ monthName(ctx, after.Month) } →</a>
 		}
 		if f.Year != today.Year() || f.Month != today.Month() || f.ArtistID != 0 {
 			<a href="/releases/">{ tr(ctx, "Текущий месяц") }</a>
@@ -76,7 +76,7 @@ templ ReleaseList(f board.ReleaseFilter, years []int, artists []board.ReleaseArt
 		<p class="empty">
 			{ tr(ctx, "Релизов не нашлось.") }
 			if f.ArtistID != 0 && (f.Year != 0 || f.Month != 0) {
-				<a href={ releasesPath(anyTime(f)) }>{ tr(ctx, "За всё время") }</a>
+				<a href={ templ.SafeURL(board.ReleaseFilter{ArtistID: f.ArtistID}.Path()) }>{ tr(ctx, "За всё время") }</a>
 			}
 		</p>
 	}
@@ -117,7 +117,7 @@ templ release(r board.Release, today time.Time, year bool) {
 				}
 			</span>
 			if len(r.ArtistIDs) > 0 {
-				<a class="by" href={ releasesPath(board.ReleaseFilter{ArtistID: r.ArtistIDs[0]}) }>{ r.Artist }</a>
+				<a class="by" href={ templ.SafeURL(board.ReleaseFilter{ArtistID: r.ArtistIDs[0]}.Path()) }>{ r.Artist }</a>
 			} else {
 				<span class="by">{ r.Artist }</span>
 			}

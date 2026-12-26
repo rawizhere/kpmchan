@@ -74,7 +74,6 @@ func (f *fakeSource) set(change func()) {
 
 func titles(t *testing.T, s *store.Store, f board.ReleaseFilter) []string {
 	t.Helper()
-	f.Limit = board.ReleaseLimit
 	found, err := s.Releases(t.Context(), f)
 	if err != nil {
 		t.Fatal(err)
@@ -123,10 +122,9 @@ func TestCheck(t *testing.T) {
 		t.Fatalf("first check: %+v", got)
 	}
 	all := board.ReleaseFilter{}
-	expect("first check", all, "2020-01-05 Song 1", "2090-03-05 Song 2", "2090-03-09 Song 3")
-	expect("newest", board.ReleaseFilter{Newest: true, Year: 2090}, "2090-03-09 Song 3", "2090-03-05 Song 2")
+	expect("first check", all, "2090-03-09 Song 3", "2090-03-05 Song 2", "2020-01-05 Song 1")
 	expect("artist", board.ReleaseFilter{ArtistID: 11}, "2020-01-05 Song 1")
-	expect("month", board.ReleaseFilter{Month: time.March}, "2090-03-05 Song 2", "2090-03-09 Song 3")
+	expect("month", board.ReleaseFilter{Year: 2090, Month: time.March}, "2090-03-05 Song 2", "2090-03-09 Song 3")
 	covers, err := db.ReleaseCovers(t.Context())
 	if err != nil || len(covers) != 1 {
 		t.Fatalf("covers %q: %v", covers, err)
@@ -147,14 +145,14 @@ func TestCheck(t *testing.T) {
 		delete(fake.posts, 3)
 	})
 	service.check(t.Context())
-	expect("moved, cancelled and archived", all, "2020-01-05 Song 1", "2090-04-01 Song 2")
+	expect("moved, cancelled and archived", all, "2090-04-01 Song 2", "2020-01-05 Song 1")
 
 	fake.set(func() { fake.total = 50; delete(fake.posts, 2) })
 	service.check(t.Context())
 	if status().Error == "" {
 		t.Error("an incomplete index must fail")
 	}
-	expect("incomplete index", all, "2020-01-05 Song 1", "2090-04-01 Song 2")
+	expect("incomplete index", all, "2090-04-01 Song 2", "2020-01-05 Song 1")
 
 	if err := db.SetReleaseArtists(t.Context(), storetest.Admin, []int64{11, 12}, []int64{11}); err != nil {
 		t.Fatal(err)

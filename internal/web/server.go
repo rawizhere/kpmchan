@@ -139,9 +139,9 @@ func (s *Server) routes() http.Handler {
 	staff("POST /posts/{id}/dismiss", s.dismiss)
 	staff("POST /threads/{id}/flags", s.threadFlags)
 
-	handle("GET /releases", s.releasesSlash)
-	handle("GET /releases/{$}", s.releases)
-	handle("GET /releases/cover/{name}", s.releaseCover)
+	handle("GET /releases", s.releasesOnly(s.releasesSlash))
+	handle("GET /releases/{$}", s.releasesOnly(s.releases))
+	handle("GET /releases/cover/{name}", s.releasesOnly(s.releaseCover))
 
 	handle("GET /events/{thread}", s.events)
 	handle("GET /media/{name}", s.media)
