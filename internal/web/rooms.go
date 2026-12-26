@@ -2,7 +2,6 @@ package web
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -70,36 +69,24 @@ func (s *Server) room(r *http.Request, v *visitor) (board.Board, int64, error) {
 		return b, 0, err
 	}
 	id, err := pathID(r, "id")
-	if err != nil {
-		return b, 0, err
-	}
-	return b, id, s.Store.CheckBan(r.Context(), v.actor, b.Slug)
+	return b, id, err
 }
 
 func (s *Server) postVideo(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, id int64) error {
-	if err := s.Store.CheckBan(r.Context(), v.actor, b.Slug); err != nil {
-		return err
-	}
-	if err := readUpload(w, r); err != nil {
-		return err
-	}
-	defer func() { _ = r.MultipartForm.RemoveAll() }()
-	post, err := s.createVideo(w, r, v, b, id)
-	if err != nil {
-		return s.rejectVideo(w, r, v, b, id, err)
-	}
-	path := fmt.Sprintf("/%s/%d", b.Slug, post.ThreadID)
-	if wantsJSON(r) {
-		writeJSON(w, r, http.StatusCreated, map[string]any{"id": post.ID, "url": path})
-		return nil
-	}
-	return seeOther(w, r, path)
+	return s.receive(w, r, v, b, id, sentForm{
+		create: func() (board.Post, error) { return s.createVideo(w, r, v, b, id) },
+		path:   func(p board.Post) string { return fmt.Sprintf("/%s/%d", b.Slug, p.ThreadID) },
+		again: func(f view.Form) templ.Component {
+			room := view.RoomForm{Form: f, Link: r.PostFormValue("link"), HostOnly: checked(r.PostForm, "host_only"), MaxSeconds: defaultRoomTime}
+			if n := number(r.PostForm, "max_seconds"); n > 0 {
+				room.MaxSeconds = n
+			}
+			return view.RoomError(s.roomsFrame(v, b), room)
+		},
+	})
 }
 
 func (s *Server) createVideo(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, id int64) (board.Post, error) {
-	if r.PostFormValue("website") != "" {
-		return board.Post{}, board.Invalid("Не удалось отправить пост.")
-	}
 	videoID := youtubeID(r.PostFormValue("link"))
 	if videoID == "" {
 		return board.Post{}, board.Invalid("Нужна ссылка на видео YouTube.")
@@ -117,12 +104,9 @@ func (s *Server) createVideo(w http.ResponseWriter, r *http.Request, v *visitor,
 	if err := board.CheckText(id == 0, n.Subject, n.Body, 0); err != nil {
 		return board.Post{}, err
 	}
-	if s.Store.Settings().Names {
-		name, password, err := board.SplitName(r.PostFormValue("name"))
-		if err != nil {
-			return board.Post{}, err
-		}
-		n.Author, n.Tripcode = name, s.hasher.Tripcode(password)
+	var err error
+	if n.Author, n.Tripcode, err = s.author(r); err != nil {
+		return board.Post{}, err
 	}
 	if err := s.spendCaptcha(w, r, v, b, id == 0); err != nil {
 		return board.Post{}, err
@@ -151,44 +135,12 @@ func youtubeID(link string) string {
 	return ""
 }
 
-func (s *Server) rejectVideo(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, id int64, cause error) error {
-	status, text := explain(r.Context(), cause)
-	if status == http.StatusInternalServerError || errors.Is(cause, context.Canceled) {
-		return cause
-	}
-	text = view.TranslateError(v.lang, text)
-	f, err := s.roomForm(r.Context(), v, b, id)
-	if err != nil {
-		return err
-	}
-	if wantsJSON(r) {
-		writeJSON(w, r, status, map[string]string{"error": text, "captcha": f.CaptchaID})
-		return nil
-	}
-	f.Error, f.Name, f.Subject, f.Link = text, r.PostFormValue("name"), r.PostFormValue("subject"), r.PostFormValue("link")
-	f.HostOnly = checked(r.PostForm, "host_only")
-	if n := number(r.PostForm, "max_seconds"); n > 0 {
-		f.MaxSeconds = n
-	}
-	return s.show(w, r, status, view.RoomError(s.roomsFrame(v, b), *f))
-}
-
 func (v *visitor) inRoom() store.RoomActor {
 	return store.RoomActor{Actor: v.actor, Poster: v.poster, Staff: v.staff}
 }
 
-func (s *Server) roomView(ctx context.Context, v *visitor, id int64) (board.RoomView, error) {
-	room, err := s.Store.RoomView(ctx, id, v.inRoom())
-	if err != nil {
-		return room, err
-	}
-	room.Viewers = s.Hub.Viewers(id)
-	room.NeedSkip = board.SkipsNeeded(room.Viewers)
-	return room, nil
-}
-
 func (s *Server) showRoom(w http.ResponseWriter, r *http.Request, v *visitor, p view.Page, t board.Thread, posts templ.Component, form *view.Form, size int) error {
-	room, err := s.roomView(r.Context(), v, t.ID)
+	room, err := s.Rooms.View(r.Context(), t.ID, v.inRoom())
 	if err != nil {
 		return err
 	}
@@ -216,7 +168,7 @@ func (s *Server) roomPanel(w http.ResponseWriter, r *http.Request, v *visitor) e
 	if err != nil {
 		return err
 	}
-	room, err := s.roomView(r.Context(), v, id)
+	room, err := s.Rooms.View(r.Context(), id, v.inRoom())
 	if err != nil {
 		return err
 	}
@@ -240,11 +192,7 @@ func (s *Server) skipVideo(w http.ResponseWriter, r *http.Request, v *visitor) e
 		if err != nil {
 			return err
 		}
-		needed := 0
-		if s.Hub.Watching(id, string(v.actor)) {
-			needed = board.SkipsNeeded(s.Hub.Viewers(id))
-		}
-		return s.Store.SkipVideo(r.Context(), id, video, v.inRoom(), needed)
+		return s.Rooms.Skip(r.Context(), id, video, v.inRoom())
 	})
 }
 
@@ -267,6 +215,9 @@ func (s *Server) claimRoom(w http.ResponseWriter, r *http.Request, v *visitor) e
 func (s *Server) roomAction(w http.ResponseWriter, r *http.Request, v *visitor, act func(id int64) error) error {
 	b, id, err := s.room(r, v)
 	if err != nil {
+		return err
+	}
+	if err := s.Store.CheckBan(r.Context(), v.actor, b.Slug); err != nil {
 		return err
 	}
 	if err := act(id); err != nil {

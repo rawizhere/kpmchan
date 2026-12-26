@@ -2,6 +2,8 @@
 package live
 
 import (
+	"encoding/json"
+	"strconv"
 	"sync"
 
 	"github.com/rawizhere/kpmchan/internal/board"
@@ -13,12 +15,16 @@ const (
 	maxStreams = 3000
 )
 
+// Event is one message as the browser gets it. Only new posts have an ID, the place a reconnecting browser continues from.
 type Event struct {
-	PostID    int64
-	HTML      string
-	Reactions []board.Reaction
-	Room      bool
-	Viewers   *int
+	ID   int64
+	Name string
+	Data string
+}
+
+func Posted(id int64, html string) Event {
+	data, _ := json.Marshal(html)
+	return Event{ID: id, Name: "post", Data: string(data)}
 }
 
 type subscriber struct {
@@ -92,7 +98,7 @@ func (h *Hub) Posted(p board.Post) {
 	defer h.mu.Unlock()
 	for sub := range h.threads[p.ThreadID] {
 		if html := languages[sub.lang]; html != "" {
-			h.offer(p.ThreadID, sub, Event{PostID: p.ID, HTML: html})
+			h.offer(p.ThreadID, sub, Posted(p.ID, html))
 		}
 	}
 }
@@ -102,34 +108,32 @@ func (h *Hub) Reacted(p board.Post) {
 	if counts == nil {
 		counts = []board.Reaction{}
 	}
-	h.send(p.ThreadID, Event{PostID: p.ID, Reactions: counts})
+	data, _ := json.Marshal(map[string]any{"id": p.ID, "counts": counts})
+	h.send(p.ThreadID, Event{Name: "reactions", Data: string(data)})
 }
 
-func (h *Hub) Removed(threadID, postID int64) { h.send(threadID, Event{PostID: postID}) }
+func (h *Hub) Removed(threadID, postID int64) {
+	h.send(threadID, Event{Name: "removed", Data: strconv.FormatInt(postID, 10)})
+}
 
-func (h *Hub) RoomChanged(id int64) { h.send(id, Event{Room: true}) }
+func (h *Hub) RoomChanged(id int64) { h.send(id, Event{Name: "room", Data: "1"}) }
 
-func (h *Hub) RoomViewers(id int64, n int) { h.send(id, Event{Viewers: &n}) }
+func (h *Hub) RoomViewers(id int64, n int) {
+	h.send(id, Event{Name: "viewers", Data: strconv.Itoa(n)})
+}
 
-func (h *Hub) Viewers(threadID int64) int {
+func (h *Hub) Viewers(threadID int64) int { return h.Audience(threadID, "").Viewers }
+
+// Audience counts a visitor with several tabs once.
+func (h *Hub) Audience(threadID int64, visitor string) board.Audience {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	people := map[string]struct{}{}
 	for sub := range h.threads[threadID] {
 		people[sub.visitor] = struct{}{}
 	}
-	return len(people)
-}
-
-func (h *Hub) Watching(threadID int64, visitor string) bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	for sub := range h.threads[threadID] {
-		if sub.visitor == visitor {
-			return true
-		}
-	}
-	return false
+	_, watching := people[visitor]
+	return board.Audience{Viewers: len(people), Watching: watching}
 }
 
 func (h *Hub) send(threadID int64, e Event) {

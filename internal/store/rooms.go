@@ -217,7 +217,7 @@ func (s *Store) EndVideo(ctx context.Context, r board.Room) error {
 	})
 }
 
-func (s *Store) SkipVideo(ctx context.Context, roomID, videoID int64, by RoomActor, needed int) error {
+func (s *Store) SkipVideo(ctx context.Context, roomID, videoID int64, by RoomActor, audience board.Audience) error {
 	return s.runTx(ctx, func(tx pgx.Tx) error {
 		r, err := lockRoom(ctx, tx, roomID)
 		if err != nil {
@@ -250,14 +250,14 @@ func (s *Store) SkipVideo(ctx context.Context, roomID, videoID int64, by RoomAct
 			return roomVideoEnded
 		case allowed:
 			return finishVideo(ctx, tx, roomID, videoID, skippedState)
-		case needed == 0:
+		case !audience.Watching:
 			return roomNotWatched
 		}
 		if _, err = tx.Exec(ctx, `INSERT INTO room_votes (video_id, kind, actor) VALUES ($1, 'skip', $2) ON CONFLICT DO NOTHING`, videoID, by.Actor); err != nil {
 			return err
 		}
 		votes, err := value[int](ctx, tx, `SELECT count(*) FROM room_votes WHERE video_id = $1 AND kind = 'skip'`, videoID)
-		if err != nil || votes < needed {
+		if err != nil || votes < audience.SkipsNeeded() {
 			return err
 		}
 		return finishVideo(ctx, tx, roomID, videoID, skippedState)

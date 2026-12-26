@@ -74,9 +74,15 @@ type RoomView struct {
 	NeedSkip int
 }
 
-func SkipsNeeded(viewers int) int {
-	if viewers <= 1 {
+// Audience is who has the room open, seen by one visitor.
+type Audience struct {
+	Viewers  int
+	Watching bool
+}
+
+func (a Audience) SkipsNeeded() int {
+	if a.Viewers <= 1 {
 		return 1
 	}
-	return max(2, (viewers*2+4)/5)
+	return max(2, (a.Viewers*2+4)/5)
 }

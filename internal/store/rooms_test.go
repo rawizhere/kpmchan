@@ -98,6 +98,7 @@ func TestRoomQueueGoesRound(t *testing.T) {
 func TestRoomVotes(t *testing.T) {
 	s, _, room := openRooms(t)
 	a, b, c := who("alice"), who("bob"), who("carol")
+	alone, crowd := board.Audience{Viewers: 1, Watching: true}, board.Audience{Viewers: 3, Watching: true}
 	mustAdd(t, s, room, a, "a1", "a2")
 	mustAdd(t, s, room, b, "b1")
 	v := view(t, s, room, b)
@@ -111,26 +112,26 @@ func TestRoomVotes(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 {
-		if err := s.SkipVideo(ctx, room, v.PlayingID, b, 2); err != nil {
+		if err := s.SkipVideo(ctx, room, v.PlayingID, b, crowd); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if got := view(t, s, room, b); got.PlayingID != v.PlayingID || got.Ups != 1 || !got.Upped || !got.Voted || got.Skips != 1 {
 		t.Errorf("after one voter: %+v", got)
 	}
-	if err := s.SkipVideo(ctx, room, v.Queue[1].ID, b, 1); !errors.Is(err, board.ErrForbidden) {
+	if err := s.SkipVideo(ctx, room, v.Queue[1].ID, b, alone); !errors.Is(err, board.ErrForbidden) {
 		t.Errorf("somebody else's queued video: %v", err)
 	}
-	if err := s.SkipVideo(ctx, room, v.PlayingID, c, 2); err != nil {
+	if err := s.SkipVideo(ctx, room, v.PlayingID, c, crowd); err != nil {
 		t.Fatal(err)
 	}
 	if got := view(t, s, room, b); got.Video != "b1" || got.Skips != 0 {
 		t.Errorf("after two voters: %+v", got)
 	}
-	if err := s.SkipVideo(ctx, room, v.PlayingID, c, 1); err == nil {
+	if err := s.SkipVideo(ctx, room, v.PlayingID, c, alone); err == nil {
 		t.Error("a late vote skipped the next video")
 	}
-	if err := s.SkipVideo(ctx, room, v.Queue[1].ID, a, 1); err != nil {
+	if err := s.SkipVideo(ctx, room, v.Queue[1].ID, a, alone); err != nil {
 		t.Fatal(err)
 	}
 	if got := view(t, s, room, a); len(got.Queue) != 0 {

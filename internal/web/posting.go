@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/a-h/templ"
+
 	"github.com/rawizhere/kpmchan/internal/board"
 	"github.com/rawizhere/kpmchan/internal/identity"
 	"github.com/rawizhere/kpmchan/internal/posting"
@@ -25,7 +27,7 @@ const (
 	wrongCaptcha   = board.Invalid("Капча введена неверно.")
 )
 
-// submit creates a thread or a reply. Scripts get JSON, plain forms get a redirect.
+// submit creates a thread or a reply.
 func (s *Server) submit(w http.ResponseWriter, r *http.Request, v *visitor) error {
 	b, err := s.findBoard(v, r.PathValue("board"))
 	if err != nil {
@@ -37,6 +39,26 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request, v *visitor) erro
 			return err
 		}
 	}
+	return s.receive(w, r, v, b, threadID, sentForm{
+		create: func() (board.Post, error) { return s.create(w, r, v, b, threadID) },
+		path:   func(p board.Post) string { return fmt.Sprintf("/%s/%d#p%d", b.Slug, p.ThreadID, p.ID) },
+		again: func(f view.Form) templ.Component {
+			f.Icon, f.Sticker = r.PostFormValue("icon"), r.PostFormValue("sticker")
+			f.Body, f.Sage = r.PostFormValue("body"), checked(r.PostForm, "sage")
+			return view.PostError(s.boardFrame(v, b), f)
+		},
+	})
+}
+
+// sentForm is what differs between the forms that end in a post.
+type sentForm struct {
+	create func() (board.Post, error)
+	path   func(board.Post) string
+	again  func(view.Form) templ.Component
+}
+
+// receive takes a form that creates a post. Scripts get JSON, plain forms get a redirect.
+func (s *Server) receive(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, threadID int64, sent sentForm) error {
 	if err := s.Store.CheckBan(r.Context(), v.actor, b.Slug); err != nil {
 		return err
 	}
@@ -45,11 +67,14 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request, v *visitor) erro
 	}
 	defer func() { _ = r.MultipartForm.RemoveAll() }()
 
-	post, err := s.create(w, r, v, b, threadID)
-	if err != nil {
-		return s.rejectPost(w, r, v, b, threadID, err)
+	if r.PostFormValue("website") != "" {
+		return s.reject(w, r, v, b, threadID, sent, board.Invalid("Не удалось отправить пост."))
 	}
-	path := fmt.Sprintf("/%s/%d#p%d", b.Slug, post.ThreadID, post.ID)
+	post, err := sent.create()
+	if err != nil {
+		return s.reject(w, r, v, b, threadID, sent, err)
+	}
+	path := sent.path(post)
 	if wantsJSON(r) {
 		writeJSON(w, r, http.StatusCreated, map[string]any{"id": post.ID, "url": path})
 		return nil
@@ -80,9 +105,6 @@ func readUpload(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (s *Server) create(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, threadID int64) (board.Post, error) {
-	if r.PostFormValue("website") != "" {
-		return board.Post{}, board.Invalid("Не удалось отправить пост.")
-	}
 	files := r.MultipartForm.File["files"]
 	form := r.MultipartForm.Value
 	newThread := threadID == 0
@@ -98,14 +120,11 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, v *visitor, b bo
 	if err := board.CheckText(newThread, board.NormalizeLine(r.PostFormValue("subject")), board.NormalizeBody(r.PostFormValue("body")), mediaCount); err != nil {
 		return board.Post{}, err
 	}
-	var author, tripcode, icon string
-	if settings.Names {
-		name, password, err := board.SplitName(r.PostFormValue("name"))
-		if err != nil {
-			return board.Post{}, err
-		}
-		author, tripcode = name, s.hasher.Tripcode(password)
+	author, tripcode, err := s.author(r)
+	if err != nil {
+		return board.Post{}, err
 	}
+	var icon string
 	if settings.Icons {
 		icon = r.PostFormValue("icon")
 		if err := board.CheckIcon(icon); err != nil {
@@ -126,6 +145,17 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, v *visitor, b bo
 		Author: author, Tripcode: tripcode, Icon: icon, StickerID: stickerID,
 		Actor: v.actor, Poster: v.poster, Staff: v.staff,
 	}, uploads)
+}
+
+func (s *Server) author(r *http.Request) (name, tripcode string, err error) {
+	if !s.Store.Settings().Names {
+		return "", "", nil
+	}
+	name, password, err := board.SplitName(r.PostFormValue("name"))
+	if err != nil {
+		return "", "", err
+	}
+	return name, s.hasher.Tripcode(password), nil
 }
 
 func opener(f *multipart.FileHeader) func() (io.ReadCloser, error) {
@@ -190,8 +220,8 @@ func (s *Server) spendCaptcha(w http.ResponseWriter, r *http.Request, v *visitor
 	return err
 }
 
-// rejectPost returns the form with the typed text and a fresh captcha when it is needed.
-func (s *Server) rejectPost(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, threadID int64, cause error) error {
+// reject returns the form with the typed text and a fresh captcha when it is needed.
+func (s *Server) reject(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, threadID int64, sent sentForm, cause error) error {
 	status, text := explain(r.Context(), cause)
 	if status == http.StatusInternalServerError || errors.Is(cause, context.Canceled) {
 		return cause
@@ -206,11 +236,8 @@ func (s *Server) rejectPost(w http.ResponseWriter, r *http.Request, v *visitor, 
 		writeJSON(w, r, status, map[string]string{"error": text, "captcha": f.CaptchaID})
 		return nil
 	}
-	f.Name = r.PostFormValue("name")
-	f.Icon = r.PostFormValue("icon")
-	f.Sticker = r.PostFormValue("sticker")
-	f.Error, f.Subject, f.Body, f.Sage = text, r.PostFormValue("subject"), r.PostFormValue("body"), checked(r.PostForm, "sage")
-	return s.show(w, r, status, view.PostError(s.boardFrame(v, b), *f))
+	f.Error, f.Name, f.Subject = text, r.PostFormValue("name"), r.PostFormValue("subject")
+	return s.show(w, r, status, sent.again(*f))
 }
 
 func (s *Server) report(w http.ResponseWriter, r *http.Request, v *visitor) error {
