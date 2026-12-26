@@ -174,7 +174,7 @@
   .in-room .feed { position: relative; overflow-y: auto; overscroll-behavior: contain; padding: 0.4rem 0.8rem 0.8rem; }
   .feed > .unread { position: sticky; bottom: 0.3rem; display: block; width: fit-content; margin-inline: auto; padding: 0.35rem 0.9rem; border-radius: 2rem; background: var(--accent); color: var(--on-accent); font-weight: 700; text-decoration: none; }
   @media (width >= 60rem) {
-    main.in-room { grid-template: minmax(0, 1fr) auto / minmax(0, 1fr) clamp(22rem, 28vw, 30rem); height: calc(100dvh - var(--control) - 1px); }
+    main.in-room { grid-template: minmax(0, 1fr) auto / minmax(0, 1fr) clamp(26rem, 33vw, 38rem); height: calc(100dvh - var(--control) - 1px); }
     .room { grid-row: 1 / 3; overflow-y: auto; padding: 0.5rem 1rem 1.5rem; }
     .room .screen { width: min(100%, (100dvh - 15rem) * 16 / 9); margin-inline: auto; border-radius: 0.6rem; }
     .in-room .feed, .in-room #reply { border-inline-start: 1px solid var(--line); }
@@ -380,6 +380,7 @@
 
 @layer form {
   form { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: 0.6rem; }
+  .release-search-form { grid-template-columns: minmax(0, 1fr) auto; align-items: center; max-width: 48rem; margin-bottom: 0.6rem; }
   .release-filter { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr) auto; align-items: end; max-width: 48rem; }
   form.inline, .tabs form { display: flex; flex-wrap: wrap; gap: 0.5rem; }
   form label { display: grid; gap: 0.2rem; width: 100%; font-weight: 600; }
@@ -439,7 +440,15 @@
   .bar button { padding-inline: 0.8rem; }
   .bar button[aria-pressed] { background: var(--accent); color: var(--on-accent); }
   .add-video { grid-template-columns: minmax(0, 1fr) auto; }
-  .add-video > :is(.error, .captcha, .extras) { grid-column: 1 / -1; }
+  .add-video > :is(.error, .captcha, .extras, .yt-results) { grid-column: 1 / -1; }
+  .yt-row { display: flex; gap: 0.4rem; width: 100%; }
+  .yt-row input { flex: 1 1 auto; }
+  .yt-row button { flex: none; }
+  .yt-results { display: grid; gap: 0.35rem; width: 100%; padding: 0; list-style: none; }
+  .yt-results button { display: grid; grid-template-columns: 5.5rem minmax(0, 1fr); align-items: center; gap: 0.6rem; width: 100%; padding: 0.25rem; background: var(--bg); border: 1px solid var(--line); color: var(--text); font-weight: 400; text-align: left; }
+  .yt-results button:hover { border-color: var(--accent); filter: none; }
+  .yt-results img { width: 5.5rem; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 0.25rem; display: block; background: #101113; }
+  .yt-results span { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
   .post-form small { color: var(--muted); font-weight: 400; }
   .lobby input.catalog-filter { width: min(100%, 16rem); }
   .extras { width: 100%; }

@@ -24,7 +24,8 @@ func (s *Store) Releases(ctx context.Context, f board.ReleaseFilter) ([]board.Re
 	}
 	return s.listReleases(ctx, `($1 = 0 OR extract(year FROM r.day) = $1)
 		AND ($2 = 0 OR extract(month FROM r.day) = $2)
-		AND ($3 = 0 OR $3 = ANY(p.artist_ids))`, order, board.ReleaseLimit, f.Year, int(f.Month), f.ArtistID)
+		AND ($3 = 0 OR $3 = ANY(p.artist_ids))
+		AND ($4 = '' OR strpos(lower(r.artist), lower($4)) > 0 OR strpos(lower(r.title), lower($4)) > 0 OR strpos(lower(r.track), lower($4)) > 0)`, order, board.ReleaseLimit, f.Year, int(f.Month), f.ArtistID, f.Query)
 }
 
 func (s *Store) NextReleases(ctx context.Context, from time.Time, limit int) ([]board.Release, error) {

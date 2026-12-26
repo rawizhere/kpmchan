@@ -37,8 +37,7 @@ func (s *Server) releases(w http.ResponseWriter, r *http.Request, v *visitor) er
 	if err != nil {
 		return err
 	}
-	key := fmt.Sprintf("releases/%d/%d/%d/%s", f.Year, f.Month, f.ArtistID, today.Format(time.DateOnly))
-	list, err := s.fragment(r.Context(), key, func(ctx context.Context) (fragment, templ.Component, error) {
+	build := func(ctx context.Context) (fragment, templ.Component, error) {
 		artists, err := s.Store.ReleaseArtists(ctx)
 		if err != nil {
 			return fragment{}, nil, err
@@ -53,7 +52,17 @@ func (s *Server) releases(w http.ResponseWriter, r *http.Request, v *visitor) er
 		}
 		found, err := s.Store.Releases(ctx, f)
 		return fragment{}, view.ReleaseList(f, years, artists, found, today), err
-	})
+	}
+	var html templ.Component
+	if f.Query != "" {
+		// Keep arbitrary user queries out of the shared page cache.
+		_, html, err = build(r.Context())
+	} else {
+		key := fmt.Sprintf("releases/%d/%d/%d/%s", f.Year, f.Month, f.ArtistID, today.Format(time.DateOnly))
+		var list fragment
+		list, err = s.fragment(r.Context(), key, build)
+		html = list.html
+	}
 	if err != nil {
 		return err
 	}
@@ -64,7 +73,7 @@ func (s *Server) releases(w http.ResponseWriter, r *http.Request, v *visitor) er
 	p := s.page(v, view.TranslateError(v.lang, "Релизы"))
 	p.Description = view.TranslateError(v.lang, "Релизы k-pop по датам: альбомы, синглы и пре-релизы.")
 	p.Current = "releases"
-	return s.show(w, r, http.StatusOK, view.Releases(p, status, list.html))
+	return s.show(w, r, http.StatusOK, view.Releases(p, status, html))
 }
 
 func (s *Server) upcomingReleases(ctx context.Context) (templ.Component, error) {

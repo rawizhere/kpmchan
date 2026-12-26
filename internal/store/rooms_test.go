@@ -152,19 +152,28 @@ func TestRoomHost(t *testing.T) {
 	if err := add(s, room, guest, "g", 60); err == nil {
 		t.Error("a guest added a video")
 	}
-	if err := s.ControlRoom(ctx, room, guest, "pause"); !errors.Is(err, board.ErrForbidden) {
+	if err := s.ControlRoom(ctx, room, guest, "pause", 0); !errors.Is(err, board.ErrForbidden) {
 		t.Errorf("a guest paused: %v", err)
 	}
-	if err := s.ControlRoom(ctx, shared, store.RoomActor{}, "pause"); !errors.Is(err, board.ErrForbidden) {
+	if err := s.ControlRoom(ctx, shared, store.RoomActor{}, "pause", 0); !errors.Is(err, board.ErrForbidden) {
 		t.Errorf("the shared room has a host: %v", err)
 	}
 	for _, action := range []string{"pause", "forward", "forward", "back"} {
-		if err := s.ControlRoom(ctx, room, host, action); err != nil {
+		if err := s.ControlRoom(ctx, room, host, action, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if v := view(t, s, room, host); !v.IsHost || !v.Paused || v.Elapsed < 15 || v.Elapsed > 17 {
 		t.Errorf("paused: %+v", v.Room)
+	}
+	if err := s.ControlRoom(ctx, room, host, "seek", 40); err != nil {
+		t.Fatal(err)
+	}
+	if v := view(t, s, room, host); v.Elapsed < 39 || v.Elapsed > 41 {
+		t.Errorf("seek: %+v", v.Room)
+	}
+	if err := s.ControlRoom(ctx, room, host, "seek", 15); err != nil {
+		t.Fatal(err)
 	}
 	sqlExec(t, dsn, `UPDATE rooms SET paused_at = paused_at - interval '1 minute' WHERE id = $1`, room)
 	sqlExec(t, dsn, `UPDATE room_videos SET plays_from = plays_from - interval '1 minute' WHERE room_id = $1`, room)
@@ -174,7 +183,7 @@ func TestRoomHost(t *testing.T) {
 	if v := view(t, s, room, host); !v.Paused {
 		t.Error("a viewer resumed the pause of the host")
 	}
-	if err := s.ControlRoom(ctx, room, host, "resume"); err != nil {
+	if err := s.ControlRoom(ctx, room, host, "resume", 0); err != nil {
 		t.Fatal(err)
 	}
 	if v := view(t, s, room, host); v.Paused || v.Elapsed < 15 || v.Elapsed > 17 {

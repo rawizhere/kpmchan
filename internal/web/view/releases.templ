@@ -28,9 +28,17 @@ templ Releases(p Page, status board.ReleaseStatus, list templ.Component) {
 
 templ ReleaseList(f board.ReleaseFilter, years []int, artists []board.ReleaseArtist, found []board.Release, today time.Time) {
 	{{ past := pastReleases(found, f, today) }}
-	<details class="filter">
+	{{ filtered := f.Year != today.Year() || f.Month != today.Month() || f.ArtistID != 0 }}
+	<form class="release-search-form" action="/releases/">
+		<input type="search" name="q" value={ f.Query } maxlength={ fmt.Sprint(board.MaxQuery) } placeholder={ tr(ctx, "Артист, альбом или трек") } aria-label={ tr(ctx, "Поиск") }/>
+		<button>{ tr(ctx, "Найти") }</button>
+	</form>
+	<details class="filter" open?={ filtered }>
 		<summary>{ tr(ctx, "Фильтр") }</summary>
-		<form class="release-filter" action="/releases/">
+		<form class="release-filter" action="/releases/" data-auto-submit>
+			if f.Query != "" {
+				<input type="hidden" name="q" value={ f.Query }/>
+			}
 			<label>
 				{ tr(ctx, "Артист") }
 				<select name="artist">
@@ -67,7 +75,7 @@ templ ReleaseList(f board.ReleaseFilter, years []int, artists []board.ReleaseArt
 			<a href={ templ.SafeURL(before.Path()) } rel="prev">← { monthName(ctx, before.Month) }</a>
 			<a href={ templ.SafeURL(after.Path()) } rel="next">{ monthName(ctx, after.Month) } →</a>
 		}
-		if f.Year != today.Year() || f.Month != today.Month() || f.ArtistID != 0 {
+		if filtered || f.Query != "" {
 			<a href="/releases/">{ tr(ctx, "Текущий месяц") }</a>
 		}
 	</nav>
@@ -75,8 +83,8 @@ templ ReleaseList(f board.ReleaseFilter, years []int, artists []board.ReleaseArt
 	if len(found) == 0 {
 		<p class="empty">
 			{ tr(ctx, "Релизов не нашлось.") }
-			if f.ArtistID != 0 && (f.Year != 0 || f.Month != 0) {
-				<a href={ templ.SafeURL(board.ReleaseFilter{ArtistID: f.ArtistID}.Path()) }>{ tr(ctx, "За всё время") }</a>
+			if (f.ArtistID != 0 || f.Query != "") && (f.Year != 0 || f.Month != 0) {
+				<a href={ templ.SafeURL(board.ReleaseFilter{ArtistID: f.ArtistID, Query: f.Query}.Path()) }>{ tr(ctx, "За всё время") }</a>
 			}
 		</p>
 	}

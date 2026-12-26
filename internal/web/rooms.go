@@ -10,6 +10,7 @@ import (
 	"github.com/a-h/templ"
 
 	"github.com/rawizhere/kpmchan/internal/board"
+	"github.com/rawizhere/kpmchan/internal/rooms"
 	"github.com/rawizhere/kpmchan/internal/store"
 	"github.com/rawizhere/kpmchan/internal/web/view"
 )
@@ -198,7 +199,7 @@ func (s *Server) skipVideo(w http.ResponseWriter, r *http.Request, v *visitor) e
 
 func (s *Server) controlRoom(w http.ResponseWriter, r *http.Request, v *visitor) error {
 	return s.roomAction(w, r, v, func(id int64) error {
-		return s.Store.ControlRoom(r.Context(), id, v.inRoom(), r.PostFormValue("control"))
+		return s.Store.ControlRoom(r.Context(), id, v.inRoom(), r.PostFormValue("control"), number(r.PostForm, "seconds"))
 	})
 }
 
@@ -228,6 +229,34 @@ func (s *Server) roomAction(w http.ResponseWriter, r *http.Request, v *visitor, 
 		return nil
 	}
 	return seeOther(w, r, fmt.Sprintf("/%s/%d", b.Slug, id))
+}
+
+func (s *Server) searchYouTube(w http.ResponseWriter, r *http.Request, v *visitor) error {
+	if _, err := s.findBoard(v, board.RoomsSlug); err != nil {
+		return err
+	}
+	if !s.Rooms.Ready() {
+		return rooms.ErrYouTubeDown
+	}
+	if !s.lookups.allow(v.actor) {
+		return tooManyRequests
+	}
+	found, err := s.Rooms.Search(r.Context(), r.URL.Query().Get("q"))
+	if err != nil {
+		return err
+	}
+	type item struct {
+		ID    string `json:"id"`
+		Title string `json:"title"`
+		Cover string `json:"cover"`
+	}
+	items := make([]item, len(found))
+	for i, video := range found {
+		items[i] = item{ID: video.Video, Title: video.Title, Cover: "/posts/player/youtube/" + video.Video + "/cover"}
+	}
+	w.Header().Set("Cache-Control", "private, max-age=300")
+	writeJSON(w, r, http.StatusOK, map[string][]item{"items": items})
+	return nil
 }
 
 func (s *Server) cover(w http.ResponseWriter, r *http.Request, v *visitor) error {

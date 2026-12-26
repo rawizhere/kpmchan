@@ -17,6 +17,10 @@ func (videos) Video(_ context.Context, id string) (board.Video, error) {
 	return board.Video{Video: id, Title: "Video " + id, Seconds: 200}, nil
 }
 
+func (videos) Search(_ context.Context, query string) ([]board.Video, error) {
+	return []board.Video{{Video: "aaaaaaaaaaa", Title: "Found " + query}}, nil
+}
+
 func roomSite(t *testing.T) site {
 	settings := storetest.Relaxed()
 	settings.Rooms = true
@@ -25,7 +29,7 @@ func roomSite(t *testing.T) site {
 
 func TestRoomsAreHiddenUntilTurnedOn(t *testing.T) {
 	b := newSite(t, storetest.Relaxed()).browser()
-	for _, path := range []string{"/rooms/", "/rooms/1", "/rooms/1/panel", "/rooms/catalog", "/posts/player/youtube/aaaaaaaaaaa/cover"} {
+	for _, path := range []string{"/rooms/", "/rooms/search?q=kpop", "/rooms/1", "/rooms/1/panel", "/rooms/catalog", "/posts/player/youtube/aaaaaaaaaaa/cover"} {
 		if p := b.get(path); p.status != http.StatusNotFound {
 			t.Errorf("%s: %d", path, p.status)
 		}

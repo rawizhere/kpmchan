@@ -14,6 +14,7 @@ import (
 
 const (
 	MaxSubject     = 100
+	MaxQuery       = 100
 	MaxName        = 32
 	MaxBody        = 5000
 	MaxLines       = 300
@@ -237,6 +238,11 @@ func NormalizeLine(s string) string {
 func CutSubject(s string) string {
 	runes := []rune(s)
 	return string(runes[:min(len(runes), MaxSubject)])
+}
+
+func CutQuery(s string) string {
+	runes := []rune(NormalizeLine(s))
+	return string(runes[:min(len(runes), MaxQuery)])
 }
 
 // SplitName takes "name#password" apart. Direction marks go away, because they can disguise the text around a name.

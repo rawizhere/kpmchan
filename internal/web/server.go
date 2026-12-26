@@ -118,6 +118,7 @@ func (s *Server) routes() http.Handler {
 	upload("POST /{board}/{thread}", s.submit)
 
 	handle("GET /rooms/{$}", s.rooms)
+	handle("GET /rooms/search", s.searchYouTube)
 	upload("POST /rooms/{$}", s.createRoom)
 	handle("GET /rooms/{id}/panel", s.roomPanel)
 	upload("POST /rooms/{id}/videos", s.addVideo)

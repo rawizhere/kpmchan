@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"log/slog"
 	"net/http"
@@ -17,19 +18,23 @@ import (
 )
 
 const (
-	videosAPI     = "https://www.googleapis.com/youtube/v3/videos"
-	lookupTimeout = 6 * time.Second
-	maxAnswer     = 256 << 10
+	videosAPI        = "https://www.googleapis.com/youtube/v3/videos"
+	searchAPI        = "https://www.googleapis.com/youtube/v3/search"
+	maxSearchResults = 6
+	lookupTimeout    = 6 * time.Second
+	maxAnswer        = 256 << 10
 
 	videoMissing    = board.Invalid("Видео не найдено или закрыто автором.")
 	videoNoEmbed    = board.Invalid("Автор запретил показ этого видео на других сайтах.")
 	videoAgeLimited = board.Invalid("Видео с ограничением по возрасту не открывается в плеере.")
 	videoLive       = board.Invalid("Прямые эфиры и премьеры пока не поддерживаются.")
-	youtubeDown     = board.Invalid("YouTube сейчас не отвечает. Попробуйте позже.")
+	searchTooShort  = board.Invalid("Введите хотя бы 2 символа для поиска.")
+	ErrYouTubeDown  = board.Invalid("YouTube сейчас не отвечает. Попробуйте позже.")
 )
 
 type Lookup interface {
 	Video(ctx context.Context, id string) (board.Video, error)
+	Search(ctx context.Context, query string) ([]board.Video, error)
 }
 
 type YouTube struct {
@@ -42,20 +47,38 @@ func NewYouTube(key string) *YouTube {
 }
 
 func (y *YouTube) Video(ctx context.Context, id string) (board.Video, error) {
-	data, err := y.read(ctx, id)
+	data, err := y.get(ctx, videosAPI, url.Values{"part": {"snippet,contentDetails,status"}, "id": {id}})
 	if err != nil {
 		if ctx.Err() != nil {
 			return board.Video{}, err
 		}
 		slog.ErrorContext(ctx, "youtube lookup", "video", id, "err", err)
-		return board.Video{}, youtubeDown
+		return board.Video{}, ErrYouTubeDown
 	}
 	return parseVideo(data, id)
 }
 
-func (y *YouTube) read(ctx context.Context, id string) ([]byte, error) {
-	query := url.Values{"part": {"snippet,contentDetails,status"}, "id": {id}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, videosAPI+"?"+query.Encode(), nil)
+func (y *YouTube) Search(ctx context.Context, query string) ([]board.Video, error) {
+	params := url.Values{
+		"part":            {"snippet"},
+		"type":            {"video"},
+		"videoEmbeddable": {"true"},
+		"maxResults":      {strconv.Itoa(maxSearchResults)},
+		"q":               {query},
+	}
+	data, err := y.get(ctx, searchAPI, params)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, err
+		}
+		slog.ErrorContext(ctx, "youtube search", "err", err)
+		return nil, ErrYouTubeDown
+	}
+	return parseSearch(data)
+}
+
+func (y *YouTube) get(ctx context.Context, endpoint string, query url.Values) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"?"+query.Encode(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -70,6 +93,33 @@ func (y *YouTube) read(ctx context.Context, id string) ([]byte, error) {
 		return nil, fmt.Errorf("status %d", resp.StatusCode)
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, maxAnswer))
+}
+
+func parseSearch(data []byte) ([]board.Video, error) {
+	var answer struct {
+		Items []struct {
+			ID struct {
+				VideoID string `json:"videoId"`
+			} `json:"id"`
+			Snippet struct {
+				Title string `json:"title"`
+			} `json:"snippet"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(data, &answer); err != nil {
+		return nil, ErrYouTubeDown
+	}
+	out := make([]board.Video, 0, len(answer.Items))
+	for _, item := range answer.Items {
+		if !board.ValidPlayerID("youtube", item.ID.VideoID) {
+			continue
+		}
+		out = append(out, board.Video{
+			Video: item.ID.VideoID,
+			Title: board.NormalizeLine(html.UnescapeString(item.Snippet.Title)),
+		})
+	}
+	return out, nil
 }
 
 func parseVideo(data []byte, id string) (board.Video, error) {
@@ -93,7 +143,7 @@ func parseVideo(data []byte, id string) (board.Video, error) {
 		} `json:"items"`
 	}
 	if err := json.Unmarshal(data, &answer); err != nil {
-		return board.Video{}, youtubeDown
+		return board.Video{}, ErrYouTubeDown
 	}
 	if len(answer.Items) == 0 || answer.Items[0].ID != id || answer.Items[0].Status.Privacy == "private" {
 		return board.Video{}, videoMissing

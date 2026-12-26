@@ -54,15 +54,21 @@ func koreanHour(ctx context.Context, at time.Time) string {
 }
 
 func filterTitle(ctx context.Context, f board.ReleaseFilter) string {
+	var title string
 	switch {
 	case f.OneMonth():
-		return monthName(ctx, f.Month) + " " + strconv.Itoa(f.Year)
+		title = monthName(ctx, f.Month) + " " + strconv.Itoa(f.Year)
 	case f.Month != 0:
-		return monthName(ctx, f.Month)
+		title = monthName(ctx, f.Month)
 	case f.Year != 0:
-		return strconv.Itoa(f.Year)
+		title = strconv.Itoa(f.Year)
+	default:
+		title = tr(ctx, "За всё время")
 	}
-	return tr(ctx, "За всё время")
+	if f.Query != "" {
+		return title + " · " + f.Query
+	}
+	return title
 }
 
 func choice(n int64) string {

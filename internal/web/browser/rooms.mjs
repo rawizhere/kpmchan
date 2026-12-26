@@ -52,8 +52,9 @@ try {
   await commands(host);
   await host.waitForTimeout(200);
   await frameOf(host).evaluate(() => report({ playerState: 1, currentTime: 90 }));
-  await host.waitForTimeout(200);
-  assert.ok((await commands(host)).some(([f]) => f === 'seekTo'), 'no seek after a drift');
+  await host.waitForTimeout(300);
+  assert.ok(!(await commands(host)).some(([f]) => f === 'seekTo'), 'host seek snapped back');
+  assert.ok(Number(await host.locator('[data-room-panel]').getAttribute('data-elapsed')) >= 89, 'host seek did not update server time');
 
   const guest = await visitor({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
   await guest.goto(room);
@@ -61,6 +62,9 @@ try {
   assert.ok(early <= 0, `the phone page is ${early}px too wide`);
   await shot(guest, 'phone');
   await guest.locator('[data-watch]').click();
+  await guest.waitForFunction(() => document.querySelector('.screen iframe')?.dataset.state === '1');
+  const guestCmds = await commands(guest);
+  assert.ok(guestCmds.some(([f, pos]) => f === 'seekTo' && pos >= 89), `guest did not seek to host position: ${JSON.stringify(guestCmds)}`);
   await guest.locator('.add-video [name=link]').fill('youtu.be/bbbbbbbbbbb');
   await guest.locator('.add-video > button').click();
   await host.locator('.queue li').waitFor();
