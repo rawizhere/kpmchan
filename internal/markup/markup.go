@@ -170,7 +170,12 @@ func match(s string, i, open int) (Node, int) {
 		}
 		inner := rest[len(pair.mark):]
 		end := closingMark(inner, pair.mark)
-		if end <= 0 || unicode.IsSpace(rune(inner[0])) || unicode.IsSpace(rune(inner[end-1])) {
+		if end <= 0 {
+			continue
+		}
+		first, _ := utf8.DecodeRuneInString(inner)
+		last, _ := utf8.DecodeLastRuneInString(inner[:end])
+		if unicode.IsSpace(first) || unicode.IsSpace(last) {
 			continue
 		}
 		return Node{Kind: pair.kind, Children: inline(inner[:end], open|bit)}, end + 2*len(pair.mark)
