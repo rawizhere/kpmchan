@@ -22,6 +22,7 @@ import (
 	"github.com/rawizhere/kpmchan/internal/live"
 	"github.com/rawizhere/kpmchan/internal/media"
 	"github.com/rawizhere/kpmchan/internal/posting"
+	"github.com/rawizhere/kpmchan/internal/releases"
 	"github.com/rawizhere/kpmchan/internal/rooms"
 	"github.com/rawizhere/kpmchan/internal/store"
 	"github.com/rawizhere/kpmchan/internal/telegram"
@@ -111,6 +112,8 @@ func serve(ctx context.Context, cfg config.Config, db *store.Store) error {
 		background.Go(func() { bot.Run(ctx) })
 	}
 	background.Go(func() { upkeep(ctx, db, library) })
+	calendar := releases.New(db, library)
+	background.Go(func() { calendar.Run(ctx) })
 
 	var lookup rooms.Lookup
 	if cfg.YouTubeKey != "" {
@@ -120,7 +123,7 @@ func serve(ctx context.Context, cfg config.Config, db *store.Store) error {
 	background.Go(func() { watch.Run(ctx) })
 
 	handler, err := web.New(web.Deps{
-		Config: cfg, Store: db, Library: library, Posting: posts, Hub: hub, Captcha: captcha.New(), Rooms: watch, BotName: botName, SyncStickers: syncStickers,
+		Config: cfg, Store: db, Library: library, Posting: posts, Hub: hub, Captcha: captcha.New(), Rooms: watch, Releases: calendar, BotName: botName, SyncStickers: syncStickers,
 	})
 	if err != nil {
 		return err

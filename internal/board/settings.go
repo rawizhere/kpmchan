@@ -49,6 +49,15 @@ type Settings struct {
 	Rooms             bool         `json:"rooms"`
 	RoomHours         int          `json:"room_hours"`
 	Telegram          TelegramMode `json:"telegram"`
+	ReleaseSettings
+}
+
+type ReleaseSettings struct {
+	Releases          bool `json:"releases"`
+	ReleasesHome      bool `json:"releases_home"`
+	ReleaseCovers     bool `json:"release_covers"`
+	ReleaseNewArtists bool `json:"release_new_artists"`
+	ReleaseHours      int  `json:"release_hours"`
 }
 
 func DefaultSettings() Settings {
@@ -57,6 +66,7 @@ func DefaultSettings() Settings {
 		Uploads: true, AudioVideo: true, MaxFileMB: 40, TelegramMaxFileMB: 300,
 		MaxImageSide: 2560, ImageQuality: 85, MaxVideoSide: 1280,
 		Live: true, ThreadTail: 100, RoomHours: 24, Telegram: TelegramOn,
+		ReleaseSettings: ReleaseSettings{ReleasesHome: true, ReleaseCovers: true, ReleaseNewArtists: true, ReleaseHours: 6},
 	}
 }
 
@@ -75,6 +85,7 @@ func (s Settings) Validate() error {
 		{"Сторона картинки", s.MaxImageSide, 640, 8000},
 		{"Качество JPEG", s.ImageQuality, 50, 95},
 		{"Сторона видео", s.MaxVideoSide, 480, 3840},
+		{"Часов между проверками релизов", s.ReleaseHours, 1, 168},
 	} {
 		if rule.value < rule.low || rule.value > rule.high {
 			return Invalid(fmt.Sprintf("%s: от %d до %d.", rule.name, rule.low, rule.high))

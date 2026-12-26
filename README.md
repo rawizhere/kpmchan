@@ -7,6 +7,7 @@ An anonymous imageboard. One Go binary, PostgreSQL and ffmpeg.
 - Reports, bans, file bans that can also catch similar pictures, board roles and a moderation log. Visitor addresses are stored only as keyed hashes, and [most of them expire](#what-is-stored-about-visitors).
 - A two-way Telegram bridge: a chat and a board share posts, media and replies.
 - [Rooms](#rooms) to watch YouTube together: a shared queue, a player in step for everybody and a chat. Off by default.
+- An optional K-pop release calendar at `/releases/` with filters by artist, month and year. It copies dates, hours and covers from kpopofficial.com, and an admin picks the artists.
 - Optional names with tripcodes. They depend on `SECRET`, so a new secret changes all tripcodes.
 - Settings for posting, captcha, files, compression and Telegram change in the admin panel without a restart.
 

@@ -23,7 +23,11 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request, v *visitor) error 
 	if err != nil {
 		return err
 	}
-	return s.show(w, r, http.StatusOK, view.Home(s.page(v, ""), latest.html))
+	upcoming, err := s.upcomingReleases(r.Context())
+	if err != nil {
+		return err
+	}
+	return s.show(w, r, http.StatusOK, view.Home(s.page(v, ""), latest.html, upcoming))
 }
 
 func (s *Server) cards(ctx context.Context, key, slug string, limit int) (fragment, error) {

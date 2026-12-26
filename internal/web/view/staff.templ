@@ -65,6 +65,12 @@ templ staffPage(p Page, heading string) {
 						}
 					>Команда</a>
 					<a
+						href="/staff/releases"
+						if heading == "Релизы" {
+							aria-current="page"
+						}
+					>Релизы</a>
+					<a
 						href="/staff/settings"
 						if heading == "Настройки сайта" {
 							aria-current="page"

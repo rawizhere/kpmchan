@@ -42,7 +42,16 @@ const weekdays = en ? ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] : ['Вс
 function localTimes(root) {
   for (const time of root.querySelectorAll('time[datetime]')) {
     const d = new Date(time.dateTime);
-    time.textContent = `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${pad(d.getFullYear() % 100)} ${weekdays[d.getDay()]} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    const hour = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    const { koreanDay } = time.dataset;
+    if (koreanDay) {
+      const day = `${pad(d.getDate())}/${pad(d.getMonth() + 1)}`;
+      const sameDay = koreanDay.endsWith(`${pad(d.getMonth() + 1)}-${pad(d.getDate())}`);
+      time.textContent = `· ${tr('у вас', 'your time')} ${sameDay ? '' : day + ' '}${hour}`;
+      time.hidden = d.getTimezoneOffset() === -540;
+      continue;
+    }
+    time.textContent = `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${pad(d.getFullYear() % 100)} ${weekdays[d.getDay()]} ${hour}`;
   }
 }
 
@@ -625,7 +634,7 @@ if (catalogFilter) {
   catalogFilter.hidden = false;
   catalogFilter.addEventListener('input', () => {
     const q = catalogFilter.value.trim().toLowerCase();
-    for (const card of document.querySelectorAll('.cards > li')) {
+    for (const card of document.querySelectorAll('.cards > li, .artists > li')) {
       card.hidden = Boolean(q) && !card.textContent.toLowerCase().includes(q);
     }
   });

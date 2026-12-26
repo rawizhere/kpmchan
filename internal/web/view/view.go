@@ -31,6 +31,7 @@ type Page struct {
 	Players       bool
 	SearchEnabled bool
 	ChatFeed      bool
+	Releases      bool
 	Live          bool
 	Rooms         bool
 	Watched       []board.Room

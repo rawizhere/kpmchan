@@ -18,6 +18,7 @@ import (
 	"github.com/rawizhere/kpmchan/internal/live"
 	"github.com/rawizhere/kpmchan/internal/media"
 	"github.com/rawizhere/kpmchan/internal/posting"
+	"github.com/rawizhere/kpmchan/internal/releases"
 	"github.com/rawizhere/kpmchan/internal/rooms"
 	"github.com/rawizhere/kpmchan/internal/store"
 	"github.com/rawizhere/kpmchan/internal/web/view"
@@ -38,6 +39,7 @@ type Deps struct {
 	Library      *media.Library
 	Posting      *posting.Service
 	Hub          *live.Hub
+	Releases     *releases.Service
 	Captcha      Captcha
 	Rooms        *rooms.Service
 	BotName      func() string
@@ -137,6 +139,10 @@ func (s *Server) routes() http.Handler {
 	staff("POST /posts/{id}/dismiss", s.dismiss)
 	staff("POST /threads/{id}/flags", s.threadFlags)
 
+	handle("GET /releases", s.releasesOnly(s.releasesSlash))
+	handle("GET /releases/{$}", s.releasesOnly(s.releases))
+	handle("GET /releases/cover/{name}", s.releasesOnly(s.releaseCover))
+
 	handle("GET /events/{thread}", s.events)
 	handle("GET /media/{name}", s.media)
 	handle("GET /thumb/{name}", s.thumb)
@@ -168,6 +174,10 @@ func (s *Server) routes() http.Handler {
 	admin("GET /staff/settings", s.settings)
 	admin("POST /staff/settings", s.saveSettings)
 	admin("POST /staff/settings/stickers/sync", s.syncStickers)
+	admin("GET /staff/releases", s.staffReleases)
+	admin("POST /staff/releases", s.saveReleaseSettings)
+	admin("POST /staff/releases/artists", s.saveReleaseArtists)
+	admin("POST /staff/releases/check", s.checkReleases)
 	admin("GET /staff/accounts", s.accounts)
 	admin("POST /staff/accounts", s.createAccount)
 	admin("POST /staff/accounts/{id}/role", s.setRole)
