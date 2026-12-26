@@ -9,7 +9,10 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 
 	"github.com/rawizhere/kpmchan/internal/board"
 )
@@ -196,16 +199,82 @@ func (s *Server) playerPreview(w http.ResponseWriter, r *http.Request, v *visito
 	if !s.Store.Settings().Players || !board.ValidPlayerID(kind, id) {
 		return board.ErrNotFound
 	}
-	if !s.previews.allow(v.actor) {
-		return tooManyRequests
+	info, cached := s.players.find(kind, id)
+	if !cached {
+		if !s.previews.allow(v.actor) {
+			return tooManyRequests
+		}
+		info = s.players.load(r.Context(), kind, id)
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
-	defer cancel()
-	meta, ok := s.fetcher.fetch(ctx, kind, id)
-	if !ok {
+	if info == nil {
 		return board.ErrNotFound
 	}
 	w.Header().Set("Cache-Control", "private, max-age=3600")
-	writeJSON(w, r, http.StatusOK, meta)
+	writeJSON(w, r, http.StatusOK, info)
 	return nil
+}
+
+const (
+	previewTimeout  = 4 * time.Second
+	previewLifetime = time.Hour
+	previewRetry    = 5 * time.Minute
+	maxPreviewBytes = 32 << 20
+	previewOverhead = 1 << 10
+)
+
+// previewCache asks a provider once for all readers. It remembers failures too, as a nil info.
+type previewCache struct {
+	fetcher previewFetcher
+	loading singleflight.Group
+	mu      sync.Mutex
+	size    int
+	byKey   map[string]cachedPreview
+}
+
+type cachedPreview struct {
+	info    *playerInfo
+	expires time.Time
+}
+
+func (c *previewCache) find(kind, id string) (info *playerInfo, ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p, ok := c.byKey[kind+"/"+id]
+	return p.info, ok && time.Now().Before(p.expires)
+}
+
+func (c *previewCache) load(ctx context.Context, kind, id string) *playerInfo {
+	key := kind + "/" + id
+	v, _, _ := c.loading.Do(key, func() (any, error) {
+		if info, ok := c.find(kind, id); ok {
+			return info, nil
+		}
+		// Other readers wait for this result too, so it must survive the first one leaving.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), previewTimeout)
+		defer cancel()
+		found, ok := c.fetcher.fetch(ctx, kind, id)
+		if !ok {
+			c.put(key, nil, previewRetry)
+			return (*playerInfo)(nil), nil
+		}
+		c.put(key, &found, previewLifetime)
+		return &found, nil
+	})
+	info, _ := v.(*playerInfo)
+	return info
+}
+
+func (c *previewCache) put(key string, info *playerInfo, lifetime time.Duration) {
+	size := previewOverhead
+	if info != nil {
+		size += len(info.Cover) + len(info.Title)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// shortcut: a full cache is emptied, and expired entries stay until then
+	if c.byKey == nil || c.size+size > maxPreviewBytes {
+		c.byKey, c.size = map[string]cachedPreview{}, 0
+	}
+	c.byKey[key] = cachedPreview{info, time.Now().Add(lifetime)}
+	c.size += size
 }

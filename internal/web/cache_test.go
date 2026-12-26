@@ -15,7 +15,7 @@ import (
 )
 
 func TestFragments(t *testing.T) {
-	var c fragments
+	c := fragments{builds: newGate(parallelBuilds, buildQueue)}
 	var builds atomic.Int32
 	var failure error
 	build := func(context.Context) (fragment, templ.Component, error) {
@@ -57,7 +57,7 @@ func TestFragments(t *testing.T) {
 }
 
 func TestLateReaderKeepsNewVersion(t *testing.T) {
-	var c fragments
+	c := fragments{builds: newGate(parallelBuilds, buildQueue)}
 	for _, version := range []uint64{2, 1, 2} {
 		f, err := c.get(t.Context(), "key", version, func(context.Context) (fragment, templ.Component, error) {
 			return fragment{pages: int(version)}, templ.Raw("post"), nil
@@ -78,7 +78,7 @@ func BenchmarkThreadFragment(b *testing.B) {
 		reserve bool
 	}{{"unreserved", false}, {"reserved", true}} {
 		b.Run(tc.name, func(b *testing.B) {
-			var c fragments
+			c := fragments{builds: newGate(parallelBuilds, buildQueue)}
 			build := func(context.Context) (fragment, templ.Component, error) {
 				var f fragment
 				if tc.reserve {

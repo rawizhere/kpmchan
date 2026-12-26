@@ -71,8 +71,9 @@ func (s *Server) identify(r *http.Request) (*visitor, error) {
 }
 
 // wrap identifies the visitor, limits writes and turns errors into pages.
-func (s *Server) wrap(h handler) http.Handler {
+func (s *Server) wrap(h handler, bodyLimit int64) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, bodyLimit)
 		v, err := s.identify(r)
 		if v != nil {
 			r = r.WithContext(view.WithLang(r.Context(), v.lang))
@@ -90,21 +91,30 @@ func (s *Server) wrap(h handler) http.Handler {
 }
 
 func (s *Server) setLang(w http.ResponseWriter, r *http.Request, _ *visitor) error {
-	lang := r.FormValue("lang")
+	if err := r.ParseForm(); err != nil {
+		return err
+	}
+	lang := r.PostForm.Get("lang")
 	if lang != "en" {
 		lang = "ru"
 	}
 	s.setCookie(w, langCookie, lang, 365*24*time.Hour)
-	back := r.FormValue("back")
+	back := r.PostForm.Get("back")
 	if back == "" {
 		if ref, err := url.Parse(r.Referer()); err == nil && (ref.Host == "" || ref.Host == r.Host) {
 			back = ref.RequestURI()
 		}
 	}
-	if !strings.HasPrefix(back, "/") || strings.HasPrefix(back, "//") {
-		back = "/"
+	return seeOther(w, r, localPath(back))
+}
+
+// localPath rejects backslashes and control characters too, because browsers read "/\host" as "//host".
+func localPath(path string) string {
+	u, err := url.Parse(path)
+	if err != nil || u.Host != "" || !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") || strings.Contains(path, `\`) {
+		return "/"
 	}
-	return seeOther(w, r, back)
+	return path
 }
 
 func (s *Server) staffOnly(h handler) handler {
@@ -115,9 +125,6 @@ func (s *Server) staffOnly(h handler) handler {
 				return nil
 			}
 			return board.ErrForbidden
-		}
-		if r.Method == http.MethodPost {
-			r.Body = http.MaxBytesReader(w, r.Body, formLimit)
 		}
 		return h(w, r, v)
 	}
@@ -150,6 +157,8 @@ func explain(ctx context.Context, err error) (int, string) {
 		return http.StatusRequestEntityTooLarge, "Файлы слишком большие."
 	}
 	switch {
+	case errors.Is(err, errBusy):
+		return http.StatusServiceUnavailable, "Сервер перегружен. Попробуйте через минуту."
 	case errors.Is(err, board.ErrNotFound):
 		return http.StatusNotFound, "Такой страницы нет. Возможно, тред удалён."
 	case errors.Is(err, board.ErrForbidden):
@@ -169,6 +178,9 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, v *visitor, err er
 	}
 	if status == http.StatusInternalServerError {
 		slog.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "err", err)
+	}
+	if status == http.StatusServiceUnavailable {
+		w.Header().Set("Retry-After", "60")
 	}
 	if wantsJSON(r) {
 		writeJSON(w, r, status, map[string]string{"error": text})

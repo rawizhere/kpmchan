@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"io"
 	"net/http"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -86,5 +89,38 @@ func TestPreviewFetch(t *testing.T) {
 	info, ok = f.fetch(t.Context(), "imgur", "2jwGZEE")
 	if !ok || info.Author != "Imgur" || info.Video != "https://i.imgur.com/2jwGZEE.mp4" || !bytes.Equal(info.Cover, jpeg) {
 		t.Fatalf("imgur preview: ok=%v info=%+v", ok, info)
+	}
+}
+
+func TestPreviewCache(t *testing.T) {
+	var requests atomic.Int32
+	c := previewCache{fetcher: previewFetcher{client: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		requests.Add(1)
+		if r.URL.Host == "www.youtube.com" {
+			return fakeResponse(http.StatusOK, []byte(`{"title":"clip"}`)), nil
+		}
+		return fakeResponse(http.StatusNotFound, nil), nil
+	})}}}
+	var readers sync.WaitGroup
+	for range 50 {
+		readers.Go(func() {
+			if info := c.load(t.Context(), "youtube", "ArmDp-zijuc"); info == nil || info.Title != "clip" {
+				t.Errorf("preview %+v", info)
+			}
+			if info := c.load(t.Context(), "x", "123"); info != nil {
+				t.Errorf("a missing post got %+v", info)
+			}
+		})
+	}
+	readers.Wait()
+	if n := requests.Load(); n != 2 {
+		t.Errorf("%d requests, want one per link", n)
+	}
+	if info, ok := c.find("x", "123"); !ok || info != nil {
+		t.Errorf("the failure is not remembered: %+v %v", info, ok)
+	}
+	c.put("x/123", nil, -time.Second)
+	if _, ok := c.find("x", "123"); ok {
+		t.Error("an expired answer is still used")
 	}
 }

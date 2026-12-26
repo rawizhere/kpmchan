@@ -13,11 +13,14 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/rawizhere/kpmchan/internal/board"
 	"github.com/rawizhere/kpmchan/internal/config"
@@ -42,21 +45,28 @@ type site struct {
 	t     *testing.T
 	url   string
 	store *store.Store
+	hub   *live.Hub
+	data  string
+	dsn   string
 }
 
-func newSite(t *testing.T, settings board.Settings) site {
-	db := storetest.New(t, settings)
+func newSite(t *testing.T, settings board.Settings, tune ...func(*pgxpool.Config)) site {
+	db, dsn := storetest.Open(t, settings, tune...)
 	storetest.Board(t, db, "kpop", nil)
-	library, err := media.Open(t.TempDir())
+	data := t.TempDir()
+	library, err := media.Open(data)
 	if err != nil {
 		t.Fatal(err)
 	}
 	hub := live.NewHub(view.RenderPost(time.UTC))
 	server := httptest.NewUnstartedServer(nil)
 	base := &url.URL{Scheme: "http", Host: server.Listener.Addr().String()}
-	server.Config.Handler, err = web.New(context.Background(), web.Deps{
-		Config: config.Config{SiteName: "test", BaseURL: base, Secret: strings.Repeat("s", 32), Location: time.UTC, TelegramToken: "TOKEN"},
-		Store:  db, Library: library, Hub: hub, Captcha: solved{},
+	server.Config.Handler, err = web.New(web.Deps{
+		Config: config.Config{
+			SiteName: "test", BaseURL: base, Secret: strings.Repeat("s", 32), Location: time.UTC, TelegramToken: "TOKEN",
+			ClientIPHeader: "X-Address", TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")},
+		},
+		Store: db, Library: library, Hub: hub, Captcha: solved{},
 		Posting: posting.New(db, library, hub),
 		BotName: func() string { return "board_bot" },
 	})
@@ -66,7 +76,7 @@ func newSite(t *testing.T, settings board.Settings) site {
 	server.Start()
 	t.Cleanup(server.Close)
 	t.Cleanup(hub.Close)
-	return site{t, server.URL, db}
+	return site{t, server.URL, db, hub, data, dsn}
 }
 
 type browser struct {

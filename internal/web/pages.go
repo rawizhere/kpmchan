@@ -191,14 +191,18 @@ func (s *Server) form(ctx context.Context, v *visitor, b board.Board, threadID i
 	if f.IsStaff {
 		return f, nil
 	}
-	f.CaptchaID = s.Captcha.Issue()
-	if v.poster == nil {
-		f.NeedCaptcha = settings.Captcha
-		return f, nil
+	f.NeedCaptcha = settings.Captcha
+	if v.poster != nil {
+		has, err := s.Store.HasPass(ctx, v.poster, threadID == 0)
+		if err != nil {
+			return nil, err
+		}
+		f.NeedCaptcha = !has
 	}
-	has, err := s.Store.HasPass(ctx, v.poster, threadID == 0)
-	f.NeedCaptcha = !has
-	return f, err
+	if f.NeedCaptcha {
+		f.CaptchaID = s.Captcha.Issue()
+	}
+	return f, nil
 }
 
 // visiblePost loads a post and checks access to its board.

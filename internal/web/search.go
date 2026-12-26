@@ -68,7 +68,11 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request, v *visitor) erro
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		defer cancel()
-		var err error
+		leave, err := s.builds.enter(ctx)
+		if err != nil {
+			return err
+		}
+		defer leave()
 		hits, err = s.Store.Search(ctx, p.Current, threadID, before, q)
 		if errors.Is(err, context.DeadlineExceeded) {
 			return board.Invalid("Поиск занял слишком много времени. Уточните запрос.")

@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"time"
 
 	"github.com/klauspost/compress/gzhttp"
@@ -53,11 +54,13 @@ type Server struct {
 	searches    *limiter
 	logins      *limiter
 	cache       fragments
-	fetcher     previewFetcher
+	builds      *gate
+	players     previewCache
 }
 
 // New builds the HTTP handler.
-func New(_ context.Context, d Deps) (http.Handler, error) {
+func New(d Deps) (http.Handler, error) {
+	builds := newGate(parallelBuilds, buildQueue)
 	s := &Server{
 		Deps:        d,
 		hasher:      identity.NewHasher(d.Config.Secret),
@@ -68,7 +71,9 @@ func New(_ context.Context, d Deps) (http.Handler, error) {
 		globalPosts: newLimiter(100*time.Millisecond, 120),
 		captchas:    newLimiter(500*time.Millisecond, 30),
 		logins:      newLimiter(30*time.Second, 5),
-		fetcher:     defaultPreviewFetcher(d.Config.PreviewUserAgent),
+		cache:       fragments{builds: builds},
+		builds:      builds,
+		players:     previewCache{fetcher: defaultPreviewFetcher(d.Config.PreviewUserAgent)},
 		site: view.Site{
 			Name:     d.Config.SiteName,
 			BaseURL:  d.Config.Origin(),
@@ -91,17 +96,18 @@ func New(_ context.Context, d Deps) (http.Handler, error) {
 
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
-	handle := func(pattern string, h handler) { mux.Handle(pattern, s.wrap(h)) }
-	staff := func(pattern string, h handler) { mux.Handle(pattern, s.wrap(s.staffOnly(h))) }
-	admin := func(pattern string, h handler) { mux.Handle(pattern, s.wrap(s.adminOnly(h))) }
+	handle := func(pattern string, h handler) { mux.Handle(pattern, s.wrap(h, formLimit)) }
+	upload := func(pattern string, h handler) { mux.Handle(pattern, s.wrap(h, uploadLimit)) }
+	staff := func(pattern string, h handler) { mux.Handle(pattern, s.wrap(s.staffOnly(h), formLimit)) }
+	admin := func(pattern string, h handler) { mux.Handle(pattern, s.wrap(s.adminOnly(h), formLimit)) }
 
 	handle("GET /{$}", s.home)
 	handle("POST /lang", s.setLang)
 	handle("GET /{board}", s.addSlash)
 	handle("GET /{board}/{$}", s.boardPage)
-	handle("POST /{board}/{$}", s.submit)
+	upload("POST /{board}/{$}", s.submit)
 	handle("GET /{board}/{thread}", s.thread)
-	handle("POST /{board}/{thread}", s.submit)
+	upload("POST /{board}/{thread}", s.submit)
 
 	handle("GET /posts/player/{kind}/{mediaID}", s.playerPreview)
 	handle("GET /posts/mine", s.ownPosts)
@@ -140,7 +146,7 @@ func (s *Server) routes() http.Handler {
 	staff("POST /staff/boards/{slug}", s.updateBoard)
 	admin("POST /staff/boards/{slug}/telegram/code", s.telegramCode)
 	admin("POST /staff/boards/{slug}/telegram", s.telegramOptions)
-	admin("POST /staff/boards/{slug}/telegram/thread", s.updateChatThread)
+	upload("POST /staff/boards/{slug}/telegram/thread", s.adminOnly(s.updateChatThread))
 	admin("POST /staff/boards/{slug}/telegram/unlink", s.telegramUnlink)
 	admin("POST /staff/telegram/retry", s.telegramRetry)
 	admin("GET /staff/settings", s.settings)
@@ -190,7 +196,7 @@ func (s *Server) observe(next http.Handler) http.Handler {
 				if err, ok := p.(error); ok && errors.Is(err, http.ErrAbortHandler) {
 					panic(p)
 				}
-				slog.ErrorContext(r.Context(), "panic", "method", r.Method, "path", r.URL.Path, "panic", p)
+				slog.ErrorContext(r.Context(), "panic", "method", r.Method, "path", r.URL.Path, "panic", p, "stack", string(debug.Stack()))
 				http.Error(w, "Ошибка сервера", http.StatusInternalServerError)
 			}
 			slog.DebugContext(r.Context(), "request", "method", r.Method, "path", r.URL.Path, "took", time.Since(start))
