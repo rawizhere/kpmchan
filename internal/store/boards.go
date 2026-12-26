@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 
 	"github.com/jackc/pgx/v5"
 
@@ -76,7 +77,7 @@ func (s *Store) UpdateBoard(ctx context.Context, by *board.Staff, b board.Board)
 			return err
 		}
 		if b.StaffOnly {
-			if _, err := tx.Exec(ctx, `DELETE FROM telegram_bridges WHERE board = $1`, b.Slug); err != nil {
+			if err := unlink(ctx, tx, b.Slug); err != nil && !errors.Is(err, board.ErrNotFound) {
 				return err
 			}
 		}

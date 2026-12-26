@@ -29,10 +29,11 @@ func (s *Store) Sticker(ctx context.Context, id string) (board.Sticker, error) {
 // ReplaceStickers updates the stored metadata for one sticker pack atomically.
 func (s *Store) ReplaceStickers(ctx context.Context, pack string, stickers []board.Sticker) error {
 	return s.tx(ctx, func(tx pgx.Tx) error {
+		var batch pgx.Batch
 		ids := make([]string, len(stickers))
 		for i, st := range stickers {
 			ids[i] = st.ID
-			_, err := tx.Exec(ctx, `INSERT INTO stickers (id, pack, position, emoji, telegram_file_id, width, height)
+			batch.Queue(`INSERT INTO stickers (id, pack, position, emoji, telegram_file_id, width, height)
 				VALUES ($1, $2, $3, $4, $5, $6, $7)
 				ON CONFLICT (id) DO UPDATE SET
 					pack = excluded.pack,
@@ -42,12 +43,9 @@ func (s *Store) ReplaceStickers(ctx context.Context, pack string, stickers []boa
 					width = excluded.width,
 					height = excluded.height`,
 				st.ID, pack, i, st.Emoji, st.TelegramFileID, st.Width, st.Height)
-			if err != nil {
-				return err
-			}
 		}
-		_, err := tx.Exec(ctx, `UPDATE stickers SET pack = '' WHERE pack = $1 AND NOT (id = ANY($2))`, pack, ids)
-		return err
+		batch.Queue(`UPDATE stickers SET pack = '' WHERE pack = $1 AND NOT (id = ANY($2))`, pack, ids)
+		return tx.SendBatch(ctx, &batch).Close()
 	})
 }
 

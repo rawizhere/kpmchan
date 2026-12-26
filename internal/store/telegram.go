@@ -97,6 +97,9 @@ func (s *Store) BridgeByChat(ctx context.Context, chatID, topicID int64) (Bridge
 func (s *Store) NewLinkCode(ctx context.Context, by *board.Staff, slug string, threadID *int64) (string, error) {
 	code := identity.NewToken()[:16]
 	err := s.tx(ctx, func(tx pgx.Tx) error {
+		if err := mustAffect(tx.Exec(ctx, `SELECT FROM boards WHERE slug=$1 AND NOT staff_only FOR SHARE`, slug)); err != nil {
+			return err
+		}
 		if err := pinChatThread(ctx, tx, slug, threadID); err != nil {
 			return err
 		}
@@ -137,8 +140,16 @@ func (s *Store) LinkChat(ctx context.Context, code string, chatID, topicID int64
 
 // ChatThread returns the thread that the chat shares and starts one when it is missing or deleted.
 func (s *Store) ChatThread(ctx context.Context, slug string) (int64, error) {
+	// Most messages reuse a thread, so avoid a write lock and cache invalidation.
+	current, err := value[*int64](ctx, s.pool, `SELECT thread_id FROM telegram_bridges WHERE board=$1`, slug)
+	if err != nil {
+		return 0, err
+	}
+	if current != nil {
+		return *current, nil
+	}
 	var id int64
-	err := s.tx(ctx, func(tx pgx.Tx) (err error) {
+	err = s.tx(ctx, func(tx pgx.Tx) (err error) {
 		id, err = chatThread(ctx, tx, slug)
 		return err
 	})
@@ -219,14 +230,22 @@ func (s *Store) SetBridgeOptions(ctx context.Context, by *board.Staff, slug stri
 // Unlink disconnects the chat and drops what was still queued for it.
 func (s *Store) Unlink(ctx context.Context, by *board.Staff, slug string) error {
 	return s.tx(ctx, func(tx pgx.Tx) error {
-		if err := mustAffect(tx.Exec(ctx, `DELETE FROM telegram_bridges WHERE board = $1`, slug)); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `DELETE FROM telegram_outbox WHERE board = $1 AND post_id IS NOT NULL`, slug); err != nil {
+		if err := unlink(ctx, tx, slug); err != nil {
 			return err
 		}
 		return logAction(ctx, tx, by, "Отключение Telegram", &slug, nil, "")
 	})
+}
+
+func unlink(ctx context.Context, tx pgx.Tx, slug string) error {
+	tag, err := tx.Exec(ctx, `DELETE FROM telegram_bridges WHERE board = $1`, slug)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM telegram_outbox WHERE board = $1 AND post_id IS NOT NULL`, slug); err != nil {
+		return err
+	}
+	return mustAffect(tag, nil)
 }
 
 // MoveChat follows a group that became a supergroup and got a new id.
@@ -255,40 +274,40 @@ type Update struct {
 // SaveUpdates stores a batch. Updates that are already waiting stay as they are.
 func (s *Store) SaveUpdates(ctx context.Context, updates []Update) error {
 	return s.runTx(ctx, func(tx pgx.Tx) error {
+		var batch pgx.Batch
 		for _, u := range updates {
-			_, err := tx.Exec(ctx, `INSERT INTO telegram_inbox (update_id, chat_id, album, payload) VALUES ($1, $2, $3, $4)
+			batch.Queue(`INSERT INTO telegram_inbox (update_id, chat_id, album, payload) VALUES ($1, $2, $3, $4)
 				ON CONFLICT DO NOTHING`, u.UpdateID, u.ChatID, u.Album, u.Payload)
-			if err != nil {
-				return err
-			}
 		}
-		return nil
+		return tx.SendBatch(ctx, &batch).Close()
 	})
 }
 
 // DueUpdates returns the oldest update of each chat, with its whole album once new parts stop arriving.
 func (s *Store) DueUpdates(ctx context.Context) ([][]Update, error) {
-	const columns = `update_id, chat_id, album, payload, attempts`
-	heads, err := list[Update](ctx, s.pool, `SELECT `+columns+` FROM (
-			SELECT DISTINCT ON (chat_id) * FROM telegram_inbox WHERE failed_at IS NULL ORDER BY chat_id, update_id
-		) head WHERE next_at <= now() AND (album = '' OR NOT EXISTS (
-			SELECT FROM telegram_inbox i WHERE i.chat_id = head.chat_id AND i.album = head.album
-				AND i.received_at > now() - $1::interval))
-		ORDER BY update_id`, albumSettle)
+	updates, err := list[Update](ctx, s.pool, `WITH heads AS (
+		SELECT DISTINCT ON (chat_id) chat_id, update_id, album, next_at
+		FROM telegram_inbox WHERE failed_at IS NULL ORDER BY chat_id, update_id
+	)
+	SELECT i.update_id, i.chat_id, i.album, i.payload, i.attempts
+	FROM heads h JOIN telegram_inbox i ON i.chat_id=h.chat_id AND i.album=h.album
+	WHERE h.next_at <= now() AND i.failed_at IS NULL
+		AND (h.album <> '' OR i.update_id=h.update_id)
+		AND (h.album = '' OR NOT EXISTS (
+			SELECT FROM telegram_inbox recent WHERE recent.chat_id=h.chat_id AND recent.album=h.album
+				AND recent.received_at > now() - $1::interval))
+	ORDER BY h.update_id, i.update_id`, albumSettle)
 	if err != nil {
 		return nil, err
 	}
-	groups := make([][]Update, len(heads))
-	for i, h := range heads {
-		groups[i] = []Update{h}
-		if h.Album == "" {
-			continue
+	var groups [][]Update
+	for len(updates) > 0 {
+		n := 1
+		for n < len(updates) && updates[n].ChatID == updates[0].ChatID {
+			n++
 		}
-		groups[i], err = list[Update](ctx, s.pool, `SELECT `+columns+` FROM telegram_inbox
-			WHERE chat_id = $1 AND album = $2 AND failed_at IS NULL ORDER BY update_id`, h.ChatID, h.Album)
-		if err != nil {
-			return nil, err
-		}
+		groups = append(groups, updates[:n:n])
+		updates = updates[n:]
 	}
 	return groups, nil
 }

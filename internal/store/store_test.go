@@ -702,3 +702,111 @@ func BenchmarkSearch(b *testing.B) {
 		})
 	}
 }
+
+func TestMakingBoardPrivate(t *testing.T) {
+	s := storetest.New(t, storetest.Relaxed())
+	b := storetest.Board(t, s, "kpop", nil)
+	storetest.Board(t, s, "other", nil)
+	op := post(t, s, store.NewPost{Body: "public"})
+	code, err := s.NewLinkCode(ctx, storetest.Admin, b.Slug, &op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.LinkChat(ctx, code, -1, 0, "chat"); err != nil {
+		t.Fatal(err)
+	}
+	version := s.Changes()
+	if id, err := s.ChatThread(ctx, b.Slug); err != nil || id != op || s.Changes() != version {
+		t.Errorf("reading chat thread invalidated cache or failed: %d %v", id, err)
+	}
+	post(t, s, store.NewPost{ThreadID: op, Body: "queued"})
+	ref := post(t, s, store.NewPost{Board: "other", Body: fmt.Sprintf(">>%d", op)})
+	if len(thread(t, s, ref).Posts[0].Links) != 1 {
+		t.Fatal("missing public link")
+	}
+	if due, err := s.DueDeliveries(ctx); err != nil || len(due) != 1 {
+		t.Fatalf("before: %v %v", due, err)
+	}
+	b.StaffOnly = true
+	if err := s.UpdateBoard(ctx, storetest.Admin, b); err != nil {
+		t.Fatal(err)
+	}
+	if due, err := s.DueDeliveries(ctx); err != nil || len(due) != 0 {
+		t.Errorf("private post queued: %v %v", due, err)
+	}
+	if links := thread(t, s, ref).Posts[0].Links; len(links) != 0 {
+		t.Errorf("private links: %v", links)
+	}
+	if _, err := s.NewLinkCode(ctx, storetest.Admin, b.Slug, nil); err == nil {
+		t.Error("allowed link to private board")
+	}
+}
+
+func TestConcurrentOverflow(t *testing.T) {
+	s := storetest.New(t, storetest.Relaxed())
+	storetest.Board(t, s, "kpop", func(b *board.Board) { b.ThreadLimit = 10 })
+	for range 10 {
+		post(t, s, store.NewPost{Body: "old"})
+	}
+	done := make(chan error, 10)
+	for i := range cap(done) {
+		go func() {
+			_, err := s.CreatePost(ctx, store.NewPost{Board: "kpop", Actor: []byte{byte(i)}, Subject: "new", Body: "new", Staff: storetest.Admin})
+			done <- err
+		}()
+	}
+	for range cap(done) {
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}
+	if threads, err := s.Catalog(ctx, "kpop", 100); err != nil || len(threads) != 10 {
+		t.Fatalf("live threads: %d, %v", len(threads), err)
+	}
+}
+
+func TestDueAlbums(t *testing.T) {
+	s, dsn := storetest.Open(t, storetest.Relaxed())
+	sqlExec(t, dsn, `INSERT INTO telegram_inbox(update_id,chat_id,album,payload,received_at)
+ SELECT id,chat,album,'{}',now()-interval '1 minute' FROM (VALUES
+ (1,1,'a'),(2,2,'a'),(3,1,''),(4,1,'a'),(5,2,'a'),(6,3,''),(7,3,''),(8,4,'b'),(9,4,'b')) u(id,chat,album)`)
+	sqlExec(t, dsn, `UPDATE telegram_inbox SET received_at=now()+interval '1 minute' WHERE update_id=9`)
+	groups, err := s.DueUpdates(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got [][]int64
+	for _, g := range groups {
+		var ids []int64
+		for _, u := range g {
+			ids = append(ids, u.UpdateID)
+		}
+		got = append(got, ids)
+	}
+	if fmt.Sprint(got) != "[[1 4] [2 5] [6]]" {
+		t.Fatal(got)
+	}
+}
+
+func TestConcurrentReports(t *testing.T) {
+	s := storetest.New(t, storetest.Relaxed())
+	storetest.Board(t, s, "kpop", nil)
+	var ids []int64
+	for range 20 {
+		ids = append(ids, post(t, s, store.NewPost{Body: "post"}))
+	}
+	done := make(chan error, len(ids))
+	for _, id := range ids {
+		go func() { done <- s.Report(ctx, id, bob, "спам") }()
+	}
+	for range ids {
+		if err := <-done; err != nil {
+			if _, ok := errors.AsType[board.Invalid](err); !ok {
+				t.Error(err)
+			}
+		}
+	}
+	if reports, err := s.Reports(ctx, nil); err != nil || len(reports) != 10 {
+		t.Fatalf("reports: %d, %v", len(reports), err)
+	}
+}

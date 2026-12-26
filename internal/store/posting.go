@@ -55,7 +55,12 @@ type TelegramOrigin struct {
 func (s *Store) CreatePost(ctx context.Context, n NewPost) (int64, error) {
 	var id int64
 	err := s.tx(ctx, func(tx pgx.Tx) error {
-		b, err := getBoard(ctx, tx, n.Board)
+		// Openings must see the previous archive cutoff. Replies can share the board lock.
+		lock := " FOR SHARE"
+		if n.ThreadID == 0 {
+			lock = " FOR NO KEY UPDATE"
+		}
+		b, err := one[board.Board](ctx, tx, `SELECT `+boardColumns+` FROM boards WHERE slug = $1`+lock, n.Board)
 		if err != nil {
 			return err
 		}
@@ -272,8 +277,12 @@ func attachFiles(ctx context.Context, tx pgx.Tx, id int64, files []Attachment) e
 }
 
 func writeLinks(ctx context.Context, tx pgx.Tx, id int64, slug string, nodes []markup.Node) error {
+	refs := markup.Refs(nodes)
+	if len(refs) == 0 {
+		return nil
+	}
 	_, err := tx.Exec(ctx, `INSERT INTO post_links (source, target)
 		SELECT $1, p.id FROM posts p JOIN threads t ON t.id = p.thread_id JOIN boards b ON b.slug = t.board
-		WHERE p.id = ANY($2) AND p.id <> $1 AND (NOT b.staff_only OR b.slug = $3)`, id, markup.Refs(nodes), slug)
+		WHERE p.id = ANY($2) AND p.id <> $1 AND (NOT b.staff_only OR b.slug = $3)`, id, refs, slug)
 	return err
 }

@@ -84,6 +84,9 @@ func (s *Store) openingAnd(clause string) string {
 
 // fillThreads loads the opening post and the last replies of each thread.
 func (s *Store) fillThreads(ctx context.Context, threads []board.Thread, replies int) error {
+	if len(threads) == 0 {
+		return nil
+	}
 	ids := make([]int64, len(threads))
 	index := make(map[int64]int, len(threads))
 	for i, t := range threads {
@@ -171,6 +174,9 @@ func (s *Store) Post(ctx context.Context, id int64) (board.Post, error) {
 
 // fillPosts loads related rows in batches.
 func (s *Store) fillPosts(ctx context.Context, posts []board.Post) error {
+	if len(posts) == 0 {
+		return nil
+	}
 	ids := make([]int64, len(posts))
 	index := make(map[int64]*board.Post, len(posts))
 	for i := range posts {
@@ -210,7 +216,8 @@ func (s *Store) fillPosts(ctx context.Context, posts []board.Post) error {
 	}
 	links, err := list[link](ctx, s.pool, `SELECT l.source AS owner, p.id AS post_id, p.thread_id, t.board
 		FROM post_links l JOIN posts p ON p.id = l.target JOIN threads t ON t.id = p.thread_id
-		WHERE l.source = ANY($1)`, ids)
+		JOIN boards b ON b.slug = t.board JOIN posts own ON own.id = l.source JOIN threads ot ON ot.id = own.thread_id
+		WHERE l.source = ANY($1) AND (NOT b.staff_only OR t.board = ot.board)`, ids)
 	if err != nil {
 		return err
 	}
