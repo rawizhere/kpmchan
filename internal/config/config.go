@@ -26,6 +26,7 @@ type Config struct {
 	TelegramToken    string
 	TelegramAPI      string
 	PreviewUserAgent string
+	YouTubeKey       string
 }
 
 // Origin is the public address without a trailing slash.
@@ -49,6 +50,7 @@ func Load() (Config, error) {
 		TelegramToken:    os.Getenv("TELEGRAM_BOT_TOKEN"),
 		TelegramAPI:      strings.TrimSuffix(env("TELEGRAM_API_URL", "https://api.telegram.org"), "/"),
 		PreviewUserAgent: os.Getenv("PREVIEW_USER_AGENT"),
+		YouTubeKey:       os.Getenv("YOUTUBE_API_KEY"),
 	}
 	if c.DatabaseURL == "" {
 		check("DATABASE_URL", errors.New("must be set"))

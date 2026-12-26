@@ -51,6 +51,22 @@ templ Layout(p Page) {
 						</span>
 					}
 				</nav>
+				if p.Rooms {
+					<a
+						class="rooms-link"
+						href="/rooms/"
+						title={ tr(ctx, "Комнаты") }
+						aria-label={ roomsLabel(ctx, p) }
+						if p.Current == board.RoomsSlug {
+							aria-current="page"
+						}
+					>
+						@glyph("M3 5h18v12H3zM8 21h8M10 8.5v5l4-2.5z")
+						if len(p.Watched) > 0 {
+							<span class="dot"></span>
+						}
+					</a>
+				}
 				if p.SearchEnabled {
 					<a class="search-link" href={ templ.SafeURL(searchLink(p)) } aria-label={ tr(ctx, "Поиск") } title={ tr(ctx, "Поиск") }>@glyph("M20 20l-5-5M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0")</a>
 				}
@@ -80,6 +96,13 @@ templ Layout(p Page) {
 
 func allBoardsFor(ctx context.Context) board.Board {
 	return board.Board{Slug: board.All, Title: tr(ctx, "Все доски")}
+}
+
+func roomsLabel(ctx context.Context, p Page) string {
+	if len(p.Watched) > 0 {
+		return tr(ctx, "Комнаты, сейчас смотрят")
+	}
+	return tr(ctx, "Комнаты")
 }
 
 templ boardLink(b board.Board, current string) {
@@ -122,6 +145,13 @@ templ Home(p Page, latest templ.Component) {
 			</div>
 			if len(p.Boards) == 0 {
 				<p class="empty">{ tr(ctx, "Досок пока нет. Админ создаёт их в ") }<a href="/staff/boards">{ tr(ctx, "панели") }</a>.</p>
+			}
+			if len(p.Watched) > 0 {
+				<section class="panel">
+					<h2>{ tr(ctx, "Сейчас смотрят") }</h2>
+					@roomCards(p.Watched[:min(len(p.Watched), 3)])
+					<p class="links"><a href="/rooms/">{ tr(ctx, "Все комнаты") }</a></p>
+				</section>
 			}
 			<section class="panel">
 				<h2>{ tr(ctx, "Сейчас пишут") }</h2>

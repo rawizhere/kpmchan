@@ -18,7 +18,7 @@ const (
 	postColumns = `p.id, p.thread_id, t.board, %s AS body, p.rolls, p.sage, p.by_op, p.capcode, %s AS author, p.tripcode, p.icon, p.sticker_id, p.source, p.created_at`
 
 	liveThreads = ` FROM threads t JOIN boards b ON b.slug = t.board
-		WHERE t.archived_at IS NULL AND (t.board = $1 OR ($1 = 'all' AND NOT b.staff_only))`
+		WHERE t.archived_at IS NULL AND (t.board = $1 OR ($1 = 'all' AND NOT b.staff_only AND b.slug <> '` + board.RoomsSlug + `'))`
 
 	// On the merged page a thread pinned on its own board gets no special place.
 	threadOrder = ` ORDER BY ($1 <> 'all' AND t.sticky) DESC, t.bumped_at DESC, t.id DESC`
@@ -257,7 +257,7 @@ func (s *Store) Search(ctx context.Context, slug string, threadID, before int64,
 		return filter
 	}
 	const scope = ` FROM posts p JOIN threads t ON t.id=p.thread_id JOIN boards b ON b.slug=t.board
- WHERE (($1='all' AND NOT b.staff_only) OR t.board=$1)
+ WHERE (($1='all' AND NOT b.staff_only AND b.slug<>'` + board.RoomsSlug + `') OR t.board=$1)
    AND ($2::bigint=0 OR t.id=$2) AND ($3::bigint=0 OR p.id<$3) AND `
 	const tail = ` ORDER BY p.id DESC LIMIT $5`
 	return list[board.SearchHit](ctx, s.pool, `WITH hits AS (

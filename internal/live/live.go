@@ -13,11 +13,12 @@ const (
 	maxStreams = 3000
 )
 
-// Event carries a post, updated counts, or just the ID of a deleted post.
 type Event struct {
 	PostID    int64
 	HTML      string
 	Reactions []board.Reaction
+	Room      bool
+	Viewers   *int
 }
 
 type subscriber struct {
@@ -105,6 +106,31 @@ func (h *Hub) Reacted(p board.Post) {
 }
 
 func (h *Hub) Removed(threadID, postID int64) { h.send(threadID, Event{PostID: postID}) }
+
+func (h *Hub) RoomChanged(id int64) { h.send(id, Event{Room: true}) }
+
+func (h *Hub) RoomViewers(id int64, n int) { h.send(id, Event{Viewers: &n}) }
+
+func (h *Hub) Viewers(threadID int64) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	people := map[string]struct{}{}
+	for sub := range h.threads[threadID] {
+		people[sub.visitor] = struct{}{}
+	}
+	return len(people)
+}
+
+func (h *Hub) Watching(threadID int64, visitor string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for sub := range h.threads[threadID] {
+		if sub.visitor == visitor {
+			return true
+		}
+	}
+	return false
+}
 
 func (h *Hub) send(threadID int64, e Event) {
 	h.mu.Lock()

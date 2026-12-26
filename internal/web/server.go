@@ -18,6 +18,7 @@ import (
 	"github.com/rawizhere/kpmchan/internal/live"
 	"github.com/rawizhere/kpmchan/internal/media"
 	"github.com/rawizhere/kpmchan/internal/posting"
+	"github.com/rawizhere/kpmchan/internal/rooms"
 	"github.com/rawizhere/kpmchan/internal/store"
 	"github.com/rawizhere/kpmchan/internal/web/view"
 )
@@ -38,6 +39,7 @@ type Deps struct {
 	Posting      *posting.Service
 	Hub          *live.Hub
 	Captcha      Captcha
+	Rooms        *rooms.Service
 	BotName      func() string
 	SyncStickers func(context.Context, string) (int, error)
 }
@@ -53,6 +55,8 @@ type Server struct {
 	previews    *limiter
 	searches    *limiter
 	logins      *limiter
+	lookups     *limiter
+	claims      *limiter
 	cache       fragments
 	builds      *gate
 	players     previewCache
@@ -71,6 +75,8 @@ func New(d Deps) (http.Handler, error) {
 		globalPosts: newLimiter(100*time.Millisecond, 120),
 		captchas:    newLimiter(500*time.Millisecond, 30),
 		logins:      newLimiter(30*time.Second, 5),
+		lookups:     newLimiter(10*time.Second, 10),
+		claims:      newLimiter(30*time.Second, 5),
 		cache:       fragments{builds: builds},
 		builds:      builds,
 		players:     previewCache{fetcher: defaultPreviewFetcher(d.Config.PreviewUserAgent)},
@@ -109,7 +115,17 @@ func (s *Server) routes() http.Handler {
 	handle("GET /{board}/{thread}", s.thread)
 	upload("POST /{board}/{thread}", s.submit)
 
+	handle("GET /rooms/{$}", s.rooms)
+	upload("POST /rooms/{$}", s.createRoom)
+	handle("GET /rooms/{id}/panel", s.roomPanel)
+	upload("POST /rooms/{id}/videos", s.addVideo)
+	handle("POST /rooms/{id}/videos/{video}/up", s.upVideo)
+	handle("POST /rooms/{id}/videos/{video}/skip", s.skipVideo)
+	handle("POST /rooms/{id}/control", s.controlRoom)
+	handle("POST /rooms/{id}/claim", s.claimRoom)
+
 	handle("GET /posts/player/{kind}/{mediaID}", s.playerPreview)
+	handle("GET /posts/player/youtube/{mediaID}/cover", s.cover)
 	handle("GET /posts/mine", s.ownPosts)
 	handle("GET /posts/search", s.search)
 	handle("GET /posts/{id}", s.postActions)
@@ -161,6 +177,9 @@ func (s *Server) routes() http.Handler {
 
 // findBoard hides boards the visitor may not see.
 func (s *Server) findBoard(v *visitor, slug string) (board.Board, error) {
+	if slug == board.RoomsSlug && s.Store.Settings().Rooms {
+		return board.RoomsBoard, nil
+	}
 	for _, b := range s.Store.Boards() {
 		if b.Slug == slug && v.staff.CanView(b) {
 			return b, nil

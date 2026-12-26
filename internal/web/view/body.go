@@ -26,7 +26,11 @@ func body(p board.Post) templ.Component {
 	return templ.ComponentFunc(func(ctx context.Context, w io.Writer) error {
 		var b strings.Builder
 		b.Grow(len(p.Body) * 2)
-		writeNodes(ctx, &b, p, markup.Parse(p.Body))
+		text := p.Body
+		if p.Board == board.RoomsSlug && text == board.SharedRoomText {
+			text = tr(ctx, text)
+		}
+		writeNodes(ctx, &b, p, markup.Parse(text))
 		_, err := io.WriteString(w, b.String())
 		return err
 	})

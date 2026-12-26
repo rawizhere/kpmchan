@@ -5,6 +5,7 @@ package web_test
 import (
 	"fmt"
 	"net/http"
+	"os"
 	"os/exec"
 	"testing"
 
@@ -36,6 +37,15 @@ func TestBrowser(t *testing.T) {
 		fmt.Sprintf("%s/kpop/%d", s.url, op.ID),
 		fmt.Sprintf("%s/kpop/%d", s.url, longOP.ID),
 	)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%s\n%v", output, err)
+	}
+}
+
+func TestRoomsInBrowser(t *testing.T) {
+	s := roomSite(t)
+	go s.rooms.Run(t.Context())
+	cmd := exec.CommandContext(t.Context(), "node", "browser/rooms.mjs", s.url, os.Getenv("SCREENSHOTS"))
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%s\n%v", output, err)
 	}

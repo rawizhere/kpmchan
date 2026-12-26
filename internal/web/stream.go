@@ -24,10 +24,6 @@ const (
 
 // events streams new posts of a thread. A reconnecting browser first gets what it missed.
 func (s *Server) events(w http.ResponseWriter, r *http.Request, v *visitor) error {
-	if !s.Store.Settings().Live {
-		w.WriteHeader(http.StatusNoContent)
-		return nil
-	}
 	id, err := pathID(r, "thread")
 	if err != nil {
 		return err
@@ -38,6 +34,10 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request, v *visitor) erro
 	}
 	if _, err := s.findBoard(v, t.Board); err != nil {
 		return err
+	}
+	if !s.liveOn(t.Board) {
+		w.WriteHeader(http.StatusNoContent)
+		return nil
 	}
 	after, err := strconv.ParseInt(firstSet(r.Header.Get("Last-Event-ID"), r.URL.Query().Get("after"), "0"), 10, 64)
 	if err != nil {
@@ -78,7 +78,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request, v *visitor) erro
 		case <-r.Context().Done():
 			return nil
 		case <-beat.C:
-			if !s.Store.Settings().Live {
+			if !s.liveOn(t.Board) {
 				return nil
 			}
 			out.write(": ping\n\n")
@@ -96,6 +96,14 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request, v *visitor) erro
 		}
 	}
 	return nil
+}
+
+func (s *Server) liveOn(slug string) bool {
+	settings := s.Store.Settings()
+	if slug == board.RoomsSlug {
+		return settings.Rooms
+	}
+	return settings.Live
 }
 
 // stillSees reads the session again only on staff boards, because other boards do not depend on it.
@@ -127,6 +135,14 @@ func (s *stream) send(e live.Event) {
 	if e.Reactions != nil {
 		data, _ := json.Marshal(map[string]any{"id": e.PostID, "counts": e.Reactions})
 		s.write(fmt.Sprintf("event: reactions\ndata: %s\n\n", data))
+		return
+	}
+	if e.Room {
+		s.write("event: room\ndata: 1\n\n")
+		return
+	}
+	if e.Viewers != nil {
+		s.write(fmt.Sprintf("event: viewers\ndata: %d\n\n", *e.Viewers))
 		return
 	}
 	if e.HTML == "" {

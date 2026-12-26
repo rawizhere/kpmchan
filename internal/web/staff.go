@@ -170,6 +170,9 @@ func (s *Server) createBoard(w http.ResponseWriter, r *http.Request, v *visitor)
 }
 
 func (s *Server) ownedBoard(r *http.Request, v *visitor) (board.Board, error) {
+	if r.PathValue("slug") == board.RoomsSlug {
+		return board.Board{}, board.ErrNotFound
+	}
 	b, err := s.findBoard(v, r.PathValue("slug"))
 	if err == nil && v.staff.RoleOn(b.Slug) < board.Owner {
 		err = board.ErrForbidden
@@ -344,9 +347,15 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request, v *visitor
 		ChatReactions:    checked(f, "chat_reactions"),
 		TelegramPreviews: checked(f, "telegram_previews"),
 		Players:          checked(f, "players"), Search: checked(f, "search"), ChatFeed: checked(f, "chat_feed"), ThreadTail: number(f, "thread_tail"),
+		Rooms: checked(f, "rooms"), RoomHours: number(f, "room_hours"),
 		Telegram: board.TelegramMode(f.Get("telegram")),
 	}
-	err := s.Store.SaveSettings(r.Context(), v.staff, next)
+	var err error
+	if next.Rooms && !s.Rooms.Ready() {
+		err = board.Invalid("Комнатам нужен ключ YouTube Data API. Укажите его в YOUTUBE_API_KEY и перезапустите сайт.")
+	} else {
+		err = s.Store.SaveSettings(r.Context(), v.staff, next)
+	}
 	if invalid, ok := errors.AsType[board.Invalid](err); ok {
 		return s.show(w, r, http.StatusUnprocessableEntity, view.Settings(s.page(v, "Настройки"), next, invalid.Error()))
 	}

@@ -27,6 +27,7 @@ import (
 	"github.com/rawizhere/kpmchan/internal/live"
 	"github.com/rawizhere/kpmchan/internal/media"
 	"github.com/rawizhere/kpmchan/internal/posting"
+	"github.com/rawizhere/kpmchan/internal/rooms"
 	"github.com/rawizhere/kpmchan/internal/store"
 	"github.com/rawizhere/kpmchan/internal/store/storetest"
 	"github.com/rawizhere/kpmchan/internal/web"
@@ -48,6 +49,7 @@ type site struct {
 	hub   *live.Hub
 	data  string
 	dsn   string
+	rooms *rooms.Service
 }
 
 func newSite(t *testing.T, settings board.Settings, tune ...func(*pgxpool.Config)) site {
@@ -59,6 +61,7 @@ func newSite(t *testing.T, settings board.Settings, tune ...func(*pgxpool.Config
 		t.Fatal(err)
 	}
 	hub := live.NewHub(view.RenderPost(time.UTC))
+	watch := rooms.New(db, hub, videos{})
 	server := httptest.NewUnstartedServer(nil)
 	base := &url.URL{Scheme: "http", Host: server.Listener.Addr().String()}
 	server.Config.Handler, err = web.New(web.Deps{
@@ -66,7 +69,7 @@ func newSite(t *testing.T, settings board.Settings, tune ...func(*pgxpool.Config
 			SiteName: "test", BaseURL: base, Secret: strings.Repeat("s", 32), Location: time.UTC, TelegramToken: "TOKEN",
 			ClientIPHeader: "X-Address", TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")},
 		},
-		Store: db, Library: library, Hub: hub, Captcha: solved{},
+		Store: db, Library: library, Hub: hub, Captcha: solved{}, Rooms: watch,
 		Posting: posting.New(db, library, hub),
 		BotName: func() string { return "board_bot" },
 	})
@@ -76,7 +79,7 @@ func newSite(t *testing.T, settings board.Settings, tune ...func(*pgxpool.Config
 	server.Start()
 	t.Cleanup(server.Close)
 	t.Cleanup(hub.Close)
-	return site{t, server.URL, db, hub, data, dsn}
+	return site{t, server.URL, db, hub, data, dsn, watch}
 }
 
 type browser struct {
@@ -469,7 +472,7 @@ func TestSettingsPage(t *testing.T) {
 	}
 	fields := []string{
 		"pass_credits", "20", "thread_interval", "0", "reply_interval", "0", "max_file_mb", "5", "telegram_max_file_mb", "300", "posting", "1",
-		"max_image_side", "2000", "image_quality", "80", "max_video_side", "1280", "thread_tail", "100", "telegram", "off",
+		"max_image_side", "2000", "image_quality", "80", "max_video_side", "1280", "thread_tail", "100", "room_hours", "48", "telegram", "off",
 	}
 	if p := admin.form("/staff/settings", fields...); p.url != "/staff/settings" || p.status != http.StatusOK {
 		t.Fatalf("save: %d %s", p.status, p.body)

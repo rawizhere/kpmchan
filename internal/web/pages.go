@@ -97,6 +97,9 @@ func (s *Server) catalog(w http.ResponseWriter, r *http.Request, v *visitor) err
 // thread also serves the catalog: ServeMux cannot tell /{board}/catalog from /posts/{id}.
 func (s *Server) thread(w http.ResponseWriter, r *http.Request, v *visitor) error {
 	if r.PathValue("thread") == "catalog" {
+		if r.PathValue("board") == board.RoomsSlug {
+			return seeOther(w, r, "/"+board.RoomsSlug+"/")
+		}
 		return s.catalog(w, r, v)
 	}
 	id, err := pathID(r, "thread")
@@ -149,6 +152,9 @@ func (s *Server) thread(w http.ResponseWriter, r *http.Request, v *visitor) erro
 		if reply, err := strconv.ParseInt(query.Get("reply"), 10, 64); err == nil && reply > 0 {
 			form.Body = fmt.Sprintf(">>%d\n", reply)
 		}
+	}
+	if b.Slug == board.RoomsSlug && number == 0 && t.ArchivedAt == nil {
+		return s.showRoom(w, r, v, p, t, posts.html, form, size)
 	}
 	return s.show(w, r, http.StatusOK, view.Thread(p, b, t, view.Pager{Number: number, Total: t.Pages(size)}, posts.html, form, s.Store.Settings().Live))
 }
@@ -228,6 +234,9 @@ func (s *Server) ownPosts(w http.ResponseWriter, r *http.Request, v *visitor) er
 			if v.staff.CanView(b) {
 				boards = append(boards, b.Slug)
 			}
+		}
+		if s.Store.Settings().Rooms {
+			boards = append(boards, board.RoomsSlug)
 		}
 		var err error
 		ids, err = s.Store.OwnPosts(r.Context(), v.poster, boards)

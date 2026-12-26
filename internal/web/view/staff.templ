@@ -361,6 +361,8 @@ templ Settings(p Page, s board.Settings, message string) {
 			@check("reactions", "Реакции на посты с сайта и из Telegram", s.Reactions)
 			@check("chat_reactions", "Ставить в Telegram самую популярную реакцию с доски", s.ChatReactions)
 			@check("live", "Новые посты появляются в треде сами", s.Live)
+			@check("rooms", "Комнаты: совместный просмотр YouTube, нужен YOUTUBE_API_KEY", s.Rooms)
+			@amount("room_hours", "Через сколько часов удалять комнату, в которой ничего не играет и никто не пишет. «Общая» остаётся", s.RoomHours, 1, 720)
 			@amount("thread_tail", "Ответов на одной странице треда. Более старые открываются по ссылке", s.ThreadTail, 10, 1000)
 			<h2>Файлы</h2>
 			@check("uploads", "Принимать файлы", s.Uploads)
@@ -459,6 +461,9 @@ templ Accounts(p Page, staff []board.Staff, message string) {
 							<select name="board" aria-label="Доска">
 								for _, b := range p.Boards {
 									<option value={ b.Slug }>/{ b.Slug }/</option>
+								}
+								if p.Rooms {
+									<option value={ board.RoomsSlug }>{ board.RoomsBoard.Title }</option>
 								}
 							</select>
 							<select name="role" aria-label="Роль">

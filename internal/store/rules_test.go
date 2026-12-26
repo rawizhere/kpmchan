@@ -36,6 +36,15 @@ var pastTx = map[string]string{
 	"SaveSettings":      "raises changes itself",
 	"changeBoards":      "raises changes itself",
 	"Expire":            "raises changes itself",
+	"dropRooms":         "raises changes itself",
+	"EndVideo":          "the room panel is not cached",
+	"SkipVideo":         "the room panel is not cached",
+	"UpVideo":           "the room panel is not cached",
+	"ControlRoom":       "the room panel is not cached",
+	"RestRoom":          "the room panel is not cached",
+	"WakeRoom":          "the room panel is not cached",
+	"TouchRooms":        "only upkeep reads it",
+	"ClaimRoom":         "the room panel is not cached",
 }
 
 func TestWritesReachThePageCache(t *testing.T) {
