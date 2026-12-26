@@ -192,8 +192,20 @@ templ PostForm(f Form) {
 		} else {
 			<fieldset class="captcha" data-captcha hidden?={ !f.NeedCaptcha } disabled?={ !f.NeedCaptcha }>
 				<legend>{ tr(ctx, "Капча") }</legend>
-				<img src={ "/captcha/" + f.CaptchaID + ".png" } width="220" height="80" alt={ tr(ctx, "Цифры с картинки") } loading="lazy"/>
-				<a href={ templ.SafeURL("/captcha/" + f.CaptchaID + ".wav") }>{ tr(ctx, "Прослушать") }</a>
+				<img
+					if f.CaptchaID != "" {
+						src={ "/captcha/" + f.CaptchaID + ".png" }
+					}
+					width="220"
+					height="80"
+					alt={ tr(ctx, "Цифры с картинки") }
+					loading="lazy"
+				/>
+				<a
+					if f.CaptchaID != "" {
+						href={ templ.SafeURL("/captcha/" + f.CaptchaID + ".wav") }
+					}
+				>{ tr(ctx, "Прослушать") }</a>
 				<input type="hidden" name="captcha_id" value={ f.CaptchaID }/>
 				<label>
 					{ tr(ctx, "Цифры") }

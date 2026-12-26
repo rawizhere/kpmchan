@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/rawizhere/kpmchan/internal/board"
 	"github.com/rawizhere/kpmchan/internal/identity"
@@ -26,14 +27,14 @@ func Relaxed() board.Settings {
 }
 
 // New needs TEST_DATABASE_URL. Without it the test is skipped, except in CI.
-func New(tb testing.TB, settings board.Settings) *store.Store {
+func New(tb testing.TB, settings board.Settings, tune ...func(*pgxpool.Config)) *store.Store {
 	tb.Helper()
-	s, _ := Open(tb, settings)
+	s, _ := Open(tb, settings, tune...)
 	return s
 }
 
 // Open also returns the url of the database.
-func Open(tb testing.TB, settings board.Settings) (*store.Store, string) {
+func Open(tb testing.TB, settings board.Settings, tune ...func(*pgxpool.Config)) (*store.Store, string) {
 	tb.Helper()
 	base := os.Getenv("TEST_DATABASE_URL")
 	if base == "" {
@@ -51,7 +52,7 @@ func Open(tb testing.TB, settings board.Settings) (*store.Store, string) {
 		tb.Fatal(err)
 	}
 	u.Path = "/" + name
-	s, err := store.Open(ctx, u.String())
+	s, err := store.Open(ctx, u.String(), tune...)
 	if err != nil {
 		tb.Fatal(err)
 	}

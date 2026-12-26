@@ -40,6 +40,7 @@ func postsSizeHint(posts []board.Post) int {
 
 // fragments keeps rendered HTML until Store.Changes grows. Readers of a busy thread share one query.
 type fragments struct {
+	builds  *gate
 	mu      sync.Mutex
 	version uint64
 	size    int
@@ -52,7 +53,7 @@ func (c *fragments) get(ctx context.Context, key string, now uint64, build func(
 	c.mu.Lock()
 	if now < c.version {
 		c.mu.Unlock()
-		var stale fragments
+		stale := fragments{builds: c.builds}
 		return stale.get(ctx, key, now, build)
 	}
 	if c.version != now || c.byKey == nil {
@@ -73,6 +74,11 @@ func (c *fragments) get(ctx context.Context, key string, now uint64, build func(
 		// Other readers wait for this result too, so it must survive the first one leaving.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), buildTimeout)
 		defer cancel()
+		leave, err := c.builds.enter(ctx)
+		if err != nil {
+			return fragment{}, err
+		}
+		defer leave()
 		f, content, err := build(ctx)
 		if err != nil {
 			return f, err

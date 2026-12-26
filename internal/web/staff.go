@@ -24,7 +24,6 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, v *visitor) error
 	if !s.logins.allow(v.actor) {
 		return tooManyRequests
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, formLimit)
 	name := r.PostFormValue("name")
 	token, err := s.Store.Login(r.Context(), name, r.PostFormValue("password"))
 	if errors.Is(err, board.ErrForbidden) {
@@ -288,7 +287,7 @@ func (s *Server) updateChatThread(w http.ResponseWriter, r *http.Request, v *vis
 	if err != nil || bridge.ThreadID == nil {
 		return board.ErrNotFound
 	}
-	if err := s.readUpload(w, r); err != nil {
+	if err := readUpload(w, r); err != nil {
 		return err
 	}
 	defer func() { _ = r.MultipartForm.RemoveAll() }()
@@ -360,6 +359,10 @@ func (s *Server) syncStickers(w http.ResponseWriter, r *http.Request, v *visitor
 	settings := s.Store.Settings()
 	if s.SyncStickers == nil || settings.StickerPack == "" {
 		return s.show(w, r, http.StatusUnprocessableEntity, view.Settings(s.page(v, "Настройки"), settings, "Бот не подключён или не указано имя стикерпака."))
+	}
+	// The first sync of a pack downloads every sticker.
+	if err := keepOpen(w, processTimeout); err != nil {
+		return err
 	}
 	if _, err := s.SyncStickers(r.Context(), settings.StickerPack); err != nil {
 		return s.show(w, r, http.StatusUnprocessableEntity, view.Settings(s.page(v, "Настройки"), settings, "Не удалось загрузить стикерпак: "+err.Error()))

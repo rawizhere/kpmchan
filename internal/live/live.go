@@ -10,6 +10,7 @@ import (
 const (
 	buffer     = 32
 	perVisitor = 20
+	maxStreams = 3000
 )
 
 // Event carries a post, updated counts, or just the ID of a deleted post.
@@ -30,6 +31,7 @@ type Hub struct {
 	render   func(board.Post, string) string
 	mu       sync.Mutex
 	closed   bool
+	open     int
 	threads  map[int64]map[*subscriber]struct{}
 	visitors map[string]int
 }
@@ -38,11 +40,11 @@ func NewHub(render func(board.Post, string) string) *Hub {
 	return &Hub{render: render, threads: map[int64]map[*subscriber]struct{}{}, visitors: map[string]int{}}
 }
 
-// Subscribe returns nil when the visitor has too many open streams. A closed channel means "reconnect".
+// Subscribe returns nil when the visitor or the whole site has too many open streams. A closed channel means "reconnect".
 func (h *Hub) Subscribe(threadID int64, visitor, lang string) (<-chan Event, func()) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.closed || h.visitors[visitor] >= perVisitor {
+	if h.closed || h.open >= maxStreams || h.visitors[visitor] >= perVisitor {
 		return nil, func() {}
 	}
 	sub := &subscriber{events: make(chan Event, buffer), visitor: visitor, lang: lang}
@@ -51,6 +53,7 @@ func (h *Hub) Subscribe(threadID int64, visitor, lang string) (<-chan Event, fun
 	}
 	h.threads[threadID][sub] = struct{}{}
 	h.visitors[visitor]++
+	h.open++
 	return sub.events, func() {
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -69,6 +72,7 @@ func (h *Hub) drop(threadID int64, sub *subscriber) {
 	if h.visitors[sub.visitor]--; h.visitors[sub.visitor] == 0 {
 		delete(h.visitors, sub.visitor)
 	}
+	h.open--
 	close(sub.events)
 }
 

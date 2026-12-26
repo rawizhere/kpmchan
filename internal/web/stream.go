@@ -84,12 +84,26 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request, v *visitor) erro
 			if !open {
 				return nil
 			}
+			// The board may have become private or the session may have ended since the stream opened.
+			if !s.stillSees(r, v, t.Board) {
+				return nil
+			}
 			if e.HTML == "" || !seen[e.PostID] {
 				out.send(e)
 			}
 		}
 	}
 	return nil
+}
+
+// stillSees reads the session again only on staff boards, because other boards do not depend on it.
+func (s *Server) stillSees(r *http.Request, v *visitor, slug string) bool {
+	b, err := s.findBoard(v, slug)
+	if err != nil || !b.StaffOnly {
+		return err == nil
+	}
+	v, err = s.identify(r)
+	return err == nil && v.staff.CanView(b)
 }
 
 func firstSet(values ...string) string {

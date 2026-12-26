@@ -111,7 +111,7 @@ func serve(ctx context.Context, cfg config.Config, db *store.Store) error {
 	}
 	background.Go(func() { upkeep(ctx, db, library) })
 
-	handler, err := web.New(ctx, web.Deps{
+	handler, err := web.New(web.Deps{
 		Config: cfg, Store: db, Library: library, Posting: posts, Hub: hub, Captcha: captcha.New(), BotName: botName, SyncStickers: syncStickers,
 	})
 	if err != nil {

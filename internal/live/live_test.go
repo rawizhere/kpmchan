@@ -1,6 +1,7 @@
 package live
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/rawizhere/kpmchan/internal/board"
@@ -54,6 +55,22 @@ func TestLimitAndClose(t *testing.T) {
 	}
 	if events, _ := h.Subscribe(1, "b", "ru"); events != nil {
 		t.Error("closed hub accepts visitors")
+	}
+}
+
+func TestTotalLimit(t *testing.T) {
+	h := newHub()
+	var stop func()
+	for i := range maxStreams {
+		_, stop = h.Subscribe(1, strconv.Itoa(i), "ru")
+	}
+	if events, _ := h.Subscribe(1, "late", "ru"); events != nil {
+		t.Error("limit is not applied")
+	}
+	stop()
+	stop()
+	if events, _ := h.Subscribe(1, "late", "ru"); events == nil {
+		t.Error("a closed stream still counts")
 	}
 }
 

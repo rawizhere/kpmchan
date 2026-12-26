@@ -19,8 +19,10 @@ import (
 const (
 	uploadLimit   = 95 << 20
 	uploadTimeout = 5 * time.Minute
-	formMemory    = 1 << 20
-	wrongCaptcha  = board.Invalid("Капча введена неверно.")
+	// Ten files at five minutes of ffmpeg each, plus the wait for a free slot.
+	processTimeout = time.Hour
+	formMemory     = 1 << 20
+	wrongCaptcha   = board.Invalid("Капча введена неверно.")
 )
 
 // submit creates a thread or a reply. Scripts get JSON, plain forms get a redirect.
@@ -38,7 +40,7 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request, v *visitor) erro
 	if err := s.Store.CheckBan(r.Context(), v.actor, b.Slug); err != nil {
 		return err
 	}
-	if err := s.readUpload(w, r); err != nil {
+	if err := readUpload(w, r); err != nil {
 		return err
 	}
 	defer func() { _ = r.MultipartForm.RemoveAll() }()
@@ -55,17 +57,21 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request, v *visitor) erro
 	return seeOther(w, r, path)
 }
 
-// readUpload gives slow connections more time than ordinary requests get.
-func (s *Server) readUpload(w http.ResponseWriter, r *http.Request) error {
+// keepOpen replaces the deadlines of ordinary requests. A passed read deadline also cancels the request context.
+func keepOpen(w http.ResponseWriter, d time.Duration) error {
 	rc := http.NewResponseController(w)
-	deadline := time.Now().Add(uploadTimeout)
-	if err := errors.Join(rc.SetReadDeadline(deadline), rc.SetWriteDeadline(deadline)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+	deadline := time.Now().Add(d)
+	return errors.Join(rc.SetReadDeadline(deadline), rc.SetWriteDeadline(deadline))
+}
+
+// readUpload gives slow connections and media processing more time than ordinary requests get.
+func readUpload(w http.ResponseWriter, r *http.Request) error {
+	if err := keepOpen(w, uploadTimeout); err != nil {
 		return err
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, uploadLimit)
 	err := r.ParseMultipartForm(formMemory)
 	if err == nil {
-		return nil
+		return keepOpen(w, processTimeout)
 	}
 	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 		return err
@@ -135,7 +141,6 @@ func (s *Server) ensurePoster(w http.ResponseWriter, v *visitor) {
 }
 
 func (s *Server) react(w http.ResponseWriter, r *http.Request, v *visitor) error {
-	r.Body = http.MaxBytesReader(w, r.Body, formLimit)
 	ctx := r.Context()
 	p, err := s.visiblePost(r, v)
 	if err != nil {
@@ -197,11 +202,8 @@ func (s *Server) rejectPost(w http.ResponseWriter, r *http.Request, v *visitor, 
 		return err
 	}
 	if wantsJSON(r) {
-		answer := map[string]string{"error": text}
-		if f.NeedCaptcha {
-			answer["captcha"] = f.CaptchaID
-		}
-		writeJSON(w, r, status, answer)
+		// An empty captcha tells the page to hide the solved one. Errors from other places leave it alone.
+		writeJSON(w, r, status, map[string]string{"error": text, "captcha": f.CaptchaID})
 		return nil
 	}
 	f.Name = r.PostFormValue("name")
@@ -212,7 +214,6 @@ func (s *Server) rejectPost(w http.ResponseWriter, r *http.Request, v *visitor, 
 }
 
 func (s *Server) report(w http.ResponseWriter, r *http.Request, v *visitor) error {
-	r.Body = http.MaxBytesReader(w, r.Body, formLimit)
 	p, err := s.visiblePost(r, v)
 	if err != nil {
 		return err
@@ -224,7 +225,7 @@ func (s *Server) report(w http.ResponseWriter, r *http.Request, v *visitor) erro
 		return err
 	}
 	if wantsJSON(r) {
-		writeJSON(w, r, http.StatusOK, map[string]string{"message": "Жалоба отправлена"})
+		writeJSON(w, r, http.StatusOK, map[string]string{"message": view.TranslateError(v.lang, "Жалоба отправлена")})
 		return nil
 	}
 	return s.show(w, r, http.StatusOK, view.Message(s.page(v, "Жалоба"), "Жалоба отправлена", "Модераторы её посмотрят."))
