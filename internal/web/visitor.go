@@ -22,6 +22,7 @@ const (
 	posterCookie   = "poster"
 	sessionCookie  = "session"
 	langCookie     = "lang"
+	themeCookie    = "theme"
 	posterLifetime = 30 * 24 * time.Hour
 	formLimit      = 64 << 10
 )
@@ -34,6 +35,7 @@ type visitor struct {
 	poster []byte
 	staff  *board.Staff
 	lang   string
+	theme  string
 }
 
 type handler func(w http.ResponseWriter, r *http.Request, v *visitor) error
@@ -52,12 +54,19 @@ func detectLang(r *http.Request) string {
 	return "ru"
 }
 
+func detectTheme(r *http.Request) string {
+	if c, err := r.Cookie(themeCookie); err == nil && (c.Value == "light" || c.Value == "dark") {
+		return c.Value
+	}
+	return ""
+}
+
 func (s *Server) identify(r *http.Request) (*visitor, error) {
 	ip, err := s.resolver.ClientIP(r)
 	if err != nil {
 		return nil, err
 	}
-	v := &visitor{actor: s.hasher.Addr(ip), lang: detectLang(r)}
+	v := &visitor{actor: s.hasher.Addr(ip), lang: detectLang(r), theme: detectTheme(r)}
 	if c, err := r.Cookie(posterCookie); err == nil {
 		v.poster = identity.TokenHash(c.Value)
 	}
@@ -199,7 +208,7 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, v *visitor, err er
 
 func (s *Server) page(v *visitor, title string) view.Page {
 	settings := s.Store.Settings()
-	return view.Page{Players: settings.Players, SearchEnabled: settings.Search, ChatFeed: settings.ChatFeed, Site: s.site, Title: title, Boards: s.Store.Boards(), Staff: v.staff}
+	return view.Page{Players: settings.Players, SearchEnabled: settings.Search, ChatFeed: settings.ChatFeed, Site: s.site, Title: title, Theme: v.theme, Boards: s.Store.Boards(), Staff: v.staff}
 }
 
 func (s *Server) show(w http.ResponseWriter, r *http.Request, status int, c templ.Component) error {

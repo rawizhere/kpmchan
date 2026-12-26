@@ -47,8 +47,8 @@ templ pageLink(path, text string, current bool) {
 
 // Previews is the shared part of a board page.
 templ Previews(threads []board.Thread, zone *time.Location) {
-	for _, t := range threads {
-		@threadPreview(t, zone)
+	for i, t := range threads {
+		@threadPreview(t, zone, i == 0)
 	}
 	if len(threads) == 0 {
 		<p class="empty">{ tr(ctx, "Тредов пока нет.") }</p>
@@ -69,14 +69,14 @@ templ threadTags(t board.Thread) {
 	}
 }
 
-templ threadPreview(t board.Thread, zone *time.Location) {
+templ threadPreview(t board.Thread, zone *time.Location, lcp bool) {
 	<article class={ "thread", templ.KV("closed", t.Locked || t.ArchivedAt != nil) }>
 		<h2>
 			<a href={ templ.SafeURL(threadPath(t.Board, t.ID)) }>{ t.Subject }</a>
 			@threadTags(t)
 		</h2>
 		for i, post := range t.Posts {
-			@Post(post, zone)
+			@postItem(post, zone, lcp && i == 0)
 			if i == 0 {
 				<p class="links">
 					<a href={ templ.SafeURL(threadPath(t.Board, t.ID)) }>{ tr(ctx, "Открыть тред") }</a>
@@ -118,37 +118,44 @@ func accentOf(boards []board.Board, slug string) string {
 templ Cards(threads []board.Thread, boards []board.Board, showBoard bool) {
 	if len(threads) == 0 {
 		<p class="empty">{ tr(ctx, "Тредов пока нет.") }</p>
+	} else {
+		{{ heroSet := false }}
+		<ul class="cards">
+			for i, t := range threads {
+				<li class={ accentOf(boards, t.Board) }>
+					<a href={ templ.SafeURL(threadPath(t.Board, t.ID)) }>
+						if len(t.Posts) > 0 && len(t.Posts[0].Files) > 0 {
+							{{ f := t.Posts[0].Files[0] }}
+							{{ priority := !heroSet && !f.Spoiler && f.ThumbName() != "" }}
+							if priority {
+								{{ heroSet = true }}
+							}
+							@thumb(f, i < 4, priority)
+						} else {
+							<span class="blank" aria-hidden="true">/{ t.Board }/</span>
+						}
+						<strong>{ t.Subject }</strong>
+					</a>
+					<p class="meta">
+						if showBoard {
+							<b class="slug">/{ t.Board }/</b>
+						}
+						<abbr title={ tr(ctx, "Ответов") }>{ tr(ctx, "О") }</abbr>:&nbsp;{ fmt.Sprint(t.Replies()) } <abbr title={ tr(ctx, "Файлов") }>{ tr(ctx, "Ф") }</abbr>:&nbsp;{ fmt.Sprint(t.FileCount) }
+						@threadTags(t)
+					</p>
+					if len(t.Posts) > 0 {
+						<p>{ Excerpt(t.Posts[0].Body, 140) }</p>
+					}
+				</li>
+			}
+		</ul>
 	}
-	<ul class="cards">
-		for _, t := range threads {
-			<li class={ accentOf(boards, t.Board) }>
-				<a href={ templ.SafeURL(threadPath(t.Board, t.ID)) }>
-					if len(t.Posts) > 0 && len(t.Posts[0].Files) > 0 {
-						@thumb(t.Posts[0].Files[0])
-					} else {
-						<span class="blank" aria-hidden="true">/{ t.Board }/</span>
-					}
-					<strong>{ t.Subject }</strong>
-				</a>
-				<p class="meta">
-					if showBoard {
-						<b class="slug">/{ t.Board }/</b>
-					}
-					<abbr title={ tr(ctx, "Ответов") }>{ tr(ctx, "О") }</abbr>:&nbsp;{ fmt.Sprint(t.Replies()) } <abbr title={ tr(ctx, "Файлов") }>{ tr(ctx, "Ф") }</abbr>:&nbsp;{ fmt.Sprint(t.FileCount) }
-					@threadTags(t)
-				</p>
-				if len(t.Posts) > 0 {
-					<p>{ Excerpt(t.Posts[0].Body, 140) }</p>
-				}
-			</li>
-		}
-	</ul>
 }
 
 // Posts is the shared part of a thread page.
 templ Posts(t board.Thread, number, size int, zone *time.Location) {
 	for i, post := range t.Posts {
-		@Post(post, zone)
+		@postItem(post, zone, i == 0)
 		if page, count := earlier(t, number, size); i == 0 && count > 0 {
 			<p class="links"><a href={ templ.SafeURL(ThreadPath(t, page)) } data-earlier>{ tr(ctx, "Пропущено") }: { fmt.Sprint(count) }</a></p>
 		}
@@ -171,6 +178,7 @@ templ threadPages(t board.Thread, pager Pager) {
 }
 
 templ Thread(p Page, b board.Board, t board.Thread, pager Pager, posts templ.Component, form *Form, live bool) {
+	{{ p.Live = live && pager.Number == 0 && t.ArchivedAt == nil }}
 	@Layout(p) {
 		<div class="banner small">
 			<p><a href={ templ.SafeURL("/" + b.Slug + "/") }>/{ b.Slug }/ <span>{ b.Title }</span></a></p>

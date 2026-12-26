@@ -1,7 +1,24 @@
-import { en, tr, pad, readStorage, writeStorage } from './ui.js';
-import { addPlayers } from './players.js';
-import { setupPickers, fileLimit } from './pickers.js';
+import { en, tr, pad, fileLimit, readStorage, writeStorage, openDialog } from './ui.js';
 import { showReactions } from './reactions.js';
+
+const pickersReady = new WeakSet();
+let pickersMod;
+function ensurePickers(form) {
+  if (!form || pickersReady.has(form)) return;
+  pickersReady.add(form);
+  (pickersMod ||= import('./pickers.js')).then(({ setupPickers }) => setupPickers(form));
+}
+
+let playersMod;
+function loadPlayers(container) {
+  if (!document.body.hasAttribute('data-players') || !container.querySelector('.body a[data-media]')) return;
+  (playersMod ||= import('./players.js')).then(({ addPlayers }) => addPlayers(container));
+}
+
+let viewerMod;
+function openViewer(link) {
+  (viewerMod ||= import('./viewer.js')).then(({ expand }) => expand(link), () => { location.href = link.href; });
+}
 
 const policy = globalThis.trustedTypes?.createPolicy('board', { createHTML: (html) => html });
 
@@ -29,101 +46,27 @@ function localTimes(root) {
 
 const theme = document.querySelector('.theme input');
 const root = document.documentElement;
-root.dataset.theme = readStorage('theme');
-theme.checked = root.dataset.theme === 'light';
+function setThemeCookie(value) {
+  if (value !== 'light' && value !== 'dark') return;
+  const secure = location.protocol === 'https:' ? '; Secure' : '';
+  document.cookie = `theme=${value}; Path=/; Max-Age=31536000; SameSite=Lax${secure}`;
+}
+if (root.dataset.theme === 'light' || root.dataset.theme === 'dark') {
+  theme.checked = root.dataset.theme === 'light';
+} else {
+  const saved = readStorage('theme');
+  if (saved === 'light' || saved === 'dark') {
+    root.dataset.theme = saved;
+    theme.checked = saved === 'light';
+    setThemeCookie(saved);
+  }
+}
 theme.onchange = () => {
-  root.dataset.theme = theme.checked ? 'light' : 'dark';
-  writeStorage('theme', root.dataset.theme);
+  const next = theme.checked ? 'light' : 'dark';
+  root.dataset.theme = next;
+  setThemeCookie(next);
+  writeStorage('theme', next);
 };
-
-function openDialog(label, heading, modal = true) {
-  const dialog = document.createElement('dialog');
-  dialog.setAttribute('aria-label', label);
-  const header = document.createElement('header');
-  const close = document.createElement('button');
-  close.className = 'dismiss';
-  close.textContent = tr('Закрыть', 'Close');
-  close.onclick = () => dialog.close();
-  header.append(heading, close);
-  dialog.append(header);
-  document.body.append(dialog);
-  dialog.addEventListener('close', () => dialog.remove());
-  if (modal) dialog.showModal();
-  else dialog.show();
-  return dialog;
-}
-
-function mediaFor(link) {
-  const video = link.dataset.expand === 'video';
-  const media = document.createElement(video ? 'video' : 'img');
-  if (video) Object.assign(media, { controls: true, autoplay: true, loop: true, playsInline: true });
-  else media.alt = link.closest('figure').querySelector('figcaption a').textContent;
-  media.src = link.href;
-  return media;
-}
-
-function expand(link) {
-  const links = [...document.querySelectorAll('main a[data-expand]')];
-  let index = links.indexOf(link);
-  let media;
-  const source = document.createElement('a');
-  source.target = '_blank';
-  source.textContent = tr('Оригинал ↗', 'Original ↗');
-  const viewer = openDialog(tr('Просмотр файла', 'File viewer'), source);
-  viewer.className = 'viewer';
-  viewer.tabIndex = -1;
-  const closeBtn = viewer.querySelector('.dismiss');
-  closeBtn.textContent = '×';
-  closeBtn.title = tr('Закрыть', 'Close');
-  closeBtn.setAttribute('aria-label', tr('Закрыть', 'Close'));
-  const pos = document.createElement('span');
-  pos.className = 'viewer-count';
-  pos.hidden = links.length < 2;
-  source.after(pos);
-  function show(next) {
-    if (!links[next]) return;
-    index = next;
-    media?.pause?.();
-    media?.remove();
-    media = mediaFor(links[index]);
-    source.href = links[index].href;
-    pos.textContent = `${index + 1} / ${links.length}`;
-    viewer.append(media);
-    back.disabled = !index;
-    forward.disabled = index === links.length - 1;
-    // A disabled button keeps the focus and swallows the arrow keys.
-    if (document.activeElement?.disabled) viewer.focus();
-  }
-  function step(glyph, label, by) {
-    const button = document.createElement('button');
-    button.textContent = glyph;
-    button.title = label;
-    button.setAttribute('aria-label', label);
-    button.onclick = () => show(index + by);
-    closeBtn.before(button);
-    return button;
-  }
-  const back = step('‹', tr('Назад', 'Previous'), -1);
-  const forward = step('›', tr('Дальше', 'Next'), 1);
-  back.hidden = forward.hidden = links.length < 2;
-  viewer.addEventListener('click', (event) => {
-    if (!event.target.closest('button, a, video, audio')) viewer.close();
-  });
-  viewer.addEventListener('close', () => media.pause?.());
-  let touchX = 0;
-  viewer.addEventListener('touchstart', (e) => { touchX = e.touches[0]?.clientX ?? 0; }, { passive: true });
-  viewer.addEventListener('touchend', (e) => {
-    const dx = (e.changedTouches[0]?.clientX ?? 0) - touchX;
-    if (Math.abs(dx) > 50) show(index + (dx < 0 ? 1 : -1));
-  }, { passive: true });
-  viewer.addEventListener('keydown', (event) => {
-    // Arrows on a focused video seek.
-    if (event.target.matches('video')) return;
-    if (event.key === 'ArrowLeft') show(index - 1);
-    if (event.key === 'ArrowRight') show(index + 1);
-  });
-  show(index);
-}
 
 const reply = document.querySelector('#reply');
 function movable(dialog) {
@@ -199,6 +142,7 @@ function compose(anchor) {
   const dialog = openDialog(heading, heading, compact);
   dialog.className = 'composer';
   dialog.append(form);
+  ensurePickers(form);
   if (!compact) {
     movable(dialog);
     placeNear(dialog, anchor);
@@ -208,6 +152,7 @@ function compose(anchor) {
   });
   dialog.onclose = () => {
     if (reply.isConnected && !reply.textContent.trim()) reply.append(form);
+    if (!compact && anchor?.isConnected) anchor.focus({ preventScroll: true });
   };
   form.elements.body.focus();
 }
@@ -245,6 +190,8 @@ async function loadPersonal() {
 }
 
 async function postMenu(link) {
+  if (link.dataset.loading) return;
+  link.dataset.loading = '1';
   let forms;
   try {
     const res = await fetch(link.href + '?menu', { redirect: 'error' });
@@ -252,6 +199,8 @@ async function postMenu(link) {
     forms = fromServer(await res.text());
   } catch {
     forms = null;
+  } finally {
+    delete link.dataset.loading;
   }
   const menu = document.createElement('div');
   menu.className = 'post-menu';
@@ -294,16 +243,18 @@ async function postMenu(link) {
   const observer = new ResizeObserver(position);
   menu.ontoggle = () => {
     if (menu.matches(':popover-open')) return;
+    const returnFocus = menu.contains(document.activeElement) || document.activeElement === document.body;
     observer.disconnect();
     removeEventListener('resize', position);
-    removeEventListener('scroll', position);
+    removeEventListener('scroll', position, { passive: true });
     menu.remove();
+    if (returnFocus && link.isConnected) link.focus({ preventScroll: true });
   };
   menu.showPopover();
   position();
   observer.observe(menu);
   addEventListener('resize', position);
-  addEventListener('scroll', position);
+  addEventListener('scroll', position, { passive: true });
   menu.querySelector('summary')?.focus({ preventScroll: true });
 }
 
@@ -363,7 +314,7 @@ document.addEventListener('click', (event) => {
     postMenu(link);
   } else if (link.dataset.expand) {
     event.preventDefault();
-    expand(link);
+    openViewer(link);
   } else if (link.dataset.quote && thread && quote(link.dataset.quote, link)) {
     event.preventDefault();
   } else if ('earlier' in link.dataset) {
@@ -416,18 +367,10 @@ async function showEarlier(link) {
 function enhancePost(el, { players = true } = {}) {
   markPersonal(el);
   localTimes(el);
-  if (players) addPlayers(el);
+  if (players) loadPlayers(el);
 }
 
-const previews = [];
 const fetched = new Map();
-let wanted;
-let highlighted;
-
-function clearHighlight() {
-  highlighted?.classList.remove('hl');
-  highlighted = null;
-}
 
 function postFor(id) {
   const local = document.getElementById(`p${id}`);
@@ -445,105 +388,17 @@ function postFor(id) {
   return request;
 }
 
-function previewIndex(target) {
-  return previews.findIndex((item) => item.el.contains(target));
+let previewsLoaded = false;
+function bootPreviews(event) {
+  if (previewsLoaded || event.pointerType === 'touch') return;
+  if (!event.target.closest?.('a[data-ref]')) return;
+  previewsLoaded = true;
+  document.removeEventListener('pointerover', bootPreviews);
+  document.removeEventListener('focusin', bootPreviews);
+  import('./previews.js').then(({ setupPreviews }) => setupPreviews({ postFor, enhancePost }));
 }
-
-function cancelClose(upTo) {
-  for (let i = 0; i <= upTo && i < previews.length; i++) {
-    clearTimeout(previews[i].timer);
-    previews[i].timer = null;
-  }
-}
-
-function closeFrom(index) {
-  if (index <= 0) {
-    wanted = null;
-    clearHighlight();
-  }
-  for (const item of previews.splice(index)) {
-    clearTimeout(item.timer);
-    if (item.el.hidePopover && item.el.matches(':popover-open')) item.el.hidePopover();
-    item.el.remove();
-  }
-}
-
-function scheduleClose(index) {
-  const item = previews[index];
-  if (!item || item.timer) return;
-  item.timer = setTimeout(() => closeFrom(index), 180);
-}
-
-async function showPreview(link) {
-  const parent = previewIndex(link);
-  cancelClose(parent);
-  if (previews[parent + 1]?.link === link) return;
-  if (parent === -1) clearHighlight();
-  closeFrom(parent + 1);
-  wanted = link;
-  const local = document.getElementById(`p${link.dataset.ref}`);
-  if (parent === -1 && local) {
-    local.classList.add('hl');
-    highlighted = local;
-    const rect = local.getBoundingClientRect();
-    if (rect.top >= 0 && rect.bottom <= innerHeight) return;
-  }
-  const el = document.createElement('div');
-  if (!el.showPopover) return;
-  const post = local || await postFor(link.dataset.ref);
-  if (wanted !== link || !post) return;
-  el.className = 'preview';
-  el.setAttribute('aria-hidden', 'true');
-  el.popover = 'manual';
-  const copy = post.cloneNode(true);
-  enhancePost(copy, { players: false });
-  copy.removeAttribute('id');
-  copy.classList.remove('hl');
-  for (const frame of copy.querySelectorAll('iframe, .player video')) frame.remove();
-  el.replaceChildren(copy);
-  document.body.append(el);
-  el.showPopover();
-  const at = link.getBoundingClientRect();
-  const box = el.getBoundingClientRect();
-  const below = at.bottom + box.height + 8 < innerHeight;
-  el.style.left = `${Math.max(4, Math.min(at.left, innerWidth - box.width - 4))}px`;
-  el.style.top = `${below ? at.bottom + 4 : Math.max(4, at.top - box.height - 4)}px`;
-  previews.push({ el, link, timer: null });
-}
-
-for (const [on, off] of [['pointerover', 'pointerout'], ['focusin', 'focusout']]) {
-  document.addEventListener(on, (event) => {
-    if (event.pointerType === 'touch') return;
-    const link = event.target.closest?.('a[data-ref]');
-    if (link) {
-      showPreview(link);
-      return;
-    }
-    const idx = previewIndex(event.target);
-    if (idx >= 0) cancelClose(idx);
-  });
-  document.addEventListener(off, (event) => {
-    if (event.pointerType === 'touch') return;
-    const link = event.target.closest?.('a[data-ref]');
-    if (link) {
-      const idx = previews.findIndex((item) => item.link === link);
-      if (idx >= 0) scheduleClose(idx);
-      else if (!link.contains(event.relatedTarget) && wanted === link) {
-        wanted = null;
-        clearHighlight();
-      }
-      return;
-    }
-    const idx = previewIndex(event.target);
-    if (idx >= 0 && !previews[idx].el.contains(event.relatedTarget)) scheduleClose(idx);
-  });
-}
-document.addEventListener('scroll', (event) => {
-  if (event.target === document) closeFrom(0);
-}, { passive: true });
-document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && previews.length) closeFrom(previews.length - 1);
-});
+document.addEventListener('pointerover', bootPreviews);
+document.addEventListener('focusin', bootPreviews);
 
 function addReplyLinks(post, id) {
   for (const ref of new Set([...post.querySelectorAll('.body a[data-ref]')].map((a) => a.dataset.ref))) {
@@ -594,6 +449,8 @@ function insertPost(id, html) {
   }
 }
 
+let stopLive = () => {};
+
 function removePost(id) {
   fetched.delete(String(id));
   const post = document.getElementById('p' + id);
@@ -602,111 +459,12 @@ function removePost(id) {
   changeCount(-1);
   for (const link of document.querySelectorAll(`.replies [data-ref="${id}"]`)) link.remove();
   if (id === thread.dataset.thread) {
-    stream.close();
+    stopLive();
     thread.classList.add('closed');
     document.querySelector('.respond')?.remove();
     document.querySelector('.composer')?.close();
     reply.hidden = false;
     document.getElementById('reply').textContent = tr('Тред удалён.', 'Thread deleted.');
-  }
-}
-
-let stream;
-let liveWanted = false;
-let liveTimer;
-let liveCountdown = 10;
-
-function listen() {
-  if (!liveWanted || stream) return;
-  const last = thread.querySelector('.post:last-of-type')?.id.slice(1) ?? '0';
-  stream = new EventSource(`/events/${thread.dataset.thread}?after=${last}`);
-  stream.addEventListener('post', (event) => insertPost(event.lastEventId, JSON.parse(event.data)));
-  stream.addEventListener('reactions', (event) => {
-    const { id, counts } = JSON.parse(event.data);
-    showReactions(document.getElementById('p' + id), counts);
-  });
-  stream.addEventListener('removed', (event) => removePost(event.data));
-  stream.onerror = () => {
-    if (stream?.readyState === EventSource.CLOSED) {
-      stream = null;
-      if (liveWanted) setTimeout(listen, 10_000 + Math.random() * 10_000);
-    }
-  };
-}
-
-function stopLive() {
-  liveWanted = false;
-  clearInterval(liveTimer);
-  liveTimer = null;
-  stream?.close();
-  stream = null;
-}
-
-function setupLive() {
-  const jump = document.querySelector('.jump');
-  const saved = readStorage('live');
-  liveWanted = saved === '1';
-  let timerEl;
-  const startTimer = () => {
-    clearInterval(liveTimer);
-    liveCountdown = 10;
-    if (timerEl) timerEl.textContent = String(liveCountdown);
-    liveTimer = setInterval(() => {
-      if (!liveWanted) return;
-      liveCountdown -= 1;
-      if (liveCountdown <= 0) {
-        liveCountdown = 10;
-        if (!stream) listen();
-      }
-      if (timerEl) timerEl.textContent = String(liveCountdown);
-    }, 1000);
-  };
-  if (jump) {
-    const update = document.createElement('a');
-    update.href = '#';
-    update.className = 'live-update';
-    update.textContent = tr('Обновить', 'Update');
-    update.setAttribute('aria-label', update.textContent);
-    update.onclick = (event) => {
-      event.preventDefault();
-      if (!stream) {
-        const wasWanted = liveWanted;
-        liveWanted = true;
-        listen();
-        if (!wasWanted) setTimeout(() => { if (!box.checked) stopLive(); }, 3000);
-      }
-      if (liveWanted) startTimer();
-    };
-
-    const label = document.createElement('label');
-    label.className = 'check live-toggle';
-    const box = document.createElement('input');
-    box.type = 'checkbox';
-    box.checked = liveWanted;
-    const text = document.createElement('span');
-    text.textContent = tr('Авто', 'Auto');
-    timerEl = document.createElement('span');
-    timerEl.className = 'live-timer';
-    timerEl.hidden = !liveWanted;
-    box.onchange = () => {
-      writeStorage('live', box.checked ? '1' : '0');
-      timerEl.hidden = !box.checked;
-      if (box.checked) {
-        liveWanted = true;
-        listen();
-        startTimer();
-      } else {
-        stopLive();
-      }
-    };
-    label.append(box, text, timerEl);
-    const anchor = jump.querySelector('.respond');
-    if (anchor) anchor.before(update, label);
-    else jump.append(update, label);
-  }
-  if (liveWanted) {
-    listen();
-    startTimer();
   }
 }
 
@@ -765,7 +523,13 @@ async function send(form) {
 for (const form of document.querySelectorAll('[data-form]')) {
   const button = form.querySelector(':scope > button');
   recallIdentity(form);
-  setupPickers(form);
+  const disclosure = form.closest('details.new-thread');
+  if (disclosure) {
+    if (disclosure.open) ensurePickers(form);
+    else disclosure.addEventListener('toggle', () => { if (disclosure.open) ensurePickers(form); }, { once: true });
+  } else if (!form.closest('#reply')) {
+    ensurePickers(form);
+  }
   const error = form.querySelector('.error');
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -791,7 +555,7 @@ for (const form of document.querySelectorAll('[data-form]')) {
       if (answer.error) {
         error.textContent = answer.error;
         error.hidden = false;
-        showCaptcha(form, answer.captcha);
+        if (answer.captcha !== undefined) showCaptcha(form, answer.captcha);
         return;
       }
       rememberIdentity(form);
@@ -823,7 +587,7 @@ for (const form of document.querySelectorAll('[data-form]')) {
 
 loadPersonal();
 localTimes(document);
-addPlayers(document);
+loadPlayers(document);
 if (reply?.querySelector('form')) reply.hidden = true;
 if (chatFeed) setupFeed();
 if (thread && new URLSearchParams(location.search).has('reply')) {
@@ -838,7 +602,15 @@ if (thread && new URLSearchParams(location.search).has('reply')) {
 if (thread && !location.search && /^#p\d+$/.test(location.hash) && !document.getElementById(location.hash.slice(1))) {
   location.replace(`${location.pathname}?post=${location.hash.slice(2)}${location.hash}`);
 }
-if (thread && 'live' in thread.dataset) setupLive();
+if (thread && 'live' in thread.dataset) {
+  import('./live.js').then(({ setupLive }) => {
+    stopLive = setupLive(thread, {
+      onPost: insertPost,
+      onReactions: (id, counts) => showReactions(document.getElementById('p' + id), counts),
+      onRemoved: removePost,
+    });
+  });
+}
 const catalogFilter = document.querySelector('[data-catalog-filter]');
 if (catalogFilter) {
   catalogFilter.hidden = false;

@@ -1,12 +1,17 @@
 package view
 
 import (
+	"context"
 	"fmt"
 	"github.com/rawizhere/kpmchan/internal/board"
 	"time"
 )
 
 templ Post(p board.Post, zone *time.Location) {
+	@postItem(p, zone, false)
+}
+
+templ postItem(p board.Post, zone *time.Location, lcp bool) {
 	<section class={ "post", templ.KV("op", p.IsOP()) } id={ "p" + num(p.ID) }>
 		<div class="post-content">
 			<header>
@@ -36,12 +41,17 @@ templ Post(p board.Post, zone *time.Location) {
 				@stamp(p.CreatedAt, zone)
 				<a class="number" href={ templ.SafeURL(postPath(p)) }>№{ num(p.ID) }</a>
 				<a class="answer" href={ answerPath(p) } rel="nofollow" data-quote={ num(p.ID) } aria-label={ tr(ctx, "Ответить") + " " + num(p.ID) }>@glyph("M10 5 3 12l7 7v-4c5 0 8 0 11 4 0-7-3-10-11-10z")<span>{ tr(ctx, "Ответить") }</span></a>
-				<a class="actions" href={ templ.SafeURL("/posts/" + num(p.ID)) } rel="nofollow" aria-label={ "Post " + num(p.ID) }>@glyph("M5 12h1m5 0h1m5 0h1")</a>
+				<a class="actions" href={ templ.SafeURL("/posts/" + num(p.ID)) } rel="nofollow" aria-label={ tr(ctx, "Действия с постом") + " " + num(p.ID) }>@glyph("M5 12h1m5 0h1m5 0h1")</a>
 			</header>
 			if len(p.Files) > 0 {
 				<div class="files">
+					{{ heroSet := false }}
 					for _, f := range p.Files {
-						@file(f)
+						{{ priority := lcp && !heroSet && f.Kind != board.KindAudio && !f.Spoiler && f.ThumbName() != "" }}
+						if priority {
+							{{ heroSet = true }}
+						}
+						@file(f, priority)
 					}
 				</div>
 			}
@@ -83,7 +93,7 @@ templ Post(p board.Post, zone *time.Location) {
 	</section>
 }
 
-templ file(f board.File) {
+templ file(f board.File, priority bool) {
 	<figure>
 		<figcaption>
 			<a href={ templ.SafeURL("/media/" + f.SourceName()) } download={ f.Name } title={ f.Name }>{ f.Name }</a>
@@ -92,22 +102,36 @@ templ file(f board.File) {
 		if f.Kind == board.KindAudio {
 			<audio controls preload="none" src={ "/media/" + f.SourceName() }></audio>
 		} else {
-			<a href={ templ.SafeURL("/media/" + f.SourceName()) } aria-label={ "Открыть " + f.Name } target="_blank" data-expand={ string(f.Kind) }>
-				@thumb(f)
+			<a href={ templ.SafeURL("/media/" + f.SourceName()) } aria-label={ tr(ctx, "Открыть") + " " + f.Name } target="_blank" data-expand={ string(f.Kind) }>
+				@thumb(f, priority, priority)
 			</a>
 		}
 	</figure>
 }
 
-templ thumb(f board.File) {
+templ thumb(f board.File, eager, priority bool) {
 	if f.Spoiler || f.ThumbName() == "" {
-		<span class="cover">{ coverText(f) }</span>
+		<span class="cover">{ coverText(ctx, f) }</span>
 	} else {
 		{{ width, height := thumbSize(f) }}
-		<img src={ "/thumb/" + f.ThumbName() } width={ fmt.Sprint(width) } height={ fmt.Sprint(height) } alt="" loading="lazy" decoding="async"/>
+		<img
+			src={ "/thumb/" + f.ThumbName() }
+			if width > 0 && height > 0 {
+				width={ fmt.Sprint(width) }
+				height={ fmt.Sprint(height) }
+			}
+			alt=""
+			if !eager {
+				loading="lazy"
+			}
+			if priority {
+				fetchpriority="high"
+			}
+			decoding="async"
+		/>
 	}
 	if f.Kind == board.KindVideo {
-		<span class="play" role="img" aria-label="Видео">@glyph("M7 4l13 8-13 8z")</span>
+		<span class="play" role="img" aria-label={ tr(ctx, "Видео") }>@glyph("M7 4l13 8-13 8z")</span>
 	}
 }
 
@@ -124,11 +148,11 @@ func thumbSize(f board.File) (int, int) {
 	return w, h
 }
 
-func coverText(f board.File) string {
+func coverText(ctx context.Context, f board.File) string {
 	if f.Kind == board.KindAudio {
-		return "Аудио"
+		return tr(ctx, "Аудио")
 	}
-	return "Спойлер"
+	return tr(ctx, "Спойлер")
 }
 
 templ PostForm(f Form) {
@@ -168,8 +192,8 @@ templ PostForm(f Form) {
 		<details class="hint">
 			<summary>{ tr(ctx, "Разметка") }</summary>
 			<p>
-				<code>&gt;цитата</code> <code>&gt;&gt;123</code> <code>**жирный**</code> <code>*курсив*</code>
-				<code>~~зачёркнутый~~</code> <code>||спойлер||</code> <code>`код`</code>
+				<code>{ tr(ctx, ">цитата") }</code> <code>&gt;&gt;123</code> <code>{ tr(ctx, "**жирный**") }</code> <code>{ tr(ctx, "*курсив*") }</code>
+				<code>{ tr(ctx, "~~зачёркнутый~~") }</code> <code>{ tr(ctx, "||спойлер||") }</code> <code>{ tr(ctx, "`код`") }</code>
 				<code>/roll 1-100</code> <code>/flip 50%</code>
 			</p>
 		</details>
