@@ -11,7 +11,6 @@ const (
 	SharedRoomName     = "Shared room"
 	SharedRoomText     = "In the shared room everyone takes turns adding videos, up to 15 minutes each."
 	SharedRoomSeconds  = 15 * 60
-	RoomQueueLimit     = 3
 	RoomPlaylistLimit  = 1000
 	RoomQueuePage      = 50
 	RoomQueueMaxRows   = 2000

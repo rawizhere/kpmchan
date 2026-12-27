@@ -54,6 +54,7 @@ type Settings struct {
 	Live              bool         `json:"live"`
 	ThreadTail        int          `json:"thread_tail"`
 	Rooms             bool         `json:"rooms"`
+	RoomQueueLimit    int          `json:"room_queue_limit"`
 	RoomPlaylists     bool         `json:"room_playlists"`
 	YouTubeNoCookie   bool         `json:"youtube_nocookie"`
 	RoomHours         int          `json:"room_hours"`
@@ -74,7 +75,7 @@ func DefaultSettings() Settings {
 		TelegramPreviews: true, Players: true, Search: true, ChatFeed: true, Reactions: true, ChatReactions: true, Posting: true, Names: true, MaskMentions: true, Icons: true, Stickers: true, StickerPack: "pawsoff", Captcha: true, AdaptiveCaptcha: true, PassCredits: 100, PassHours: 24, ThreadInterval: 60, ReplyLimit: true,
 		Uploads: true, AudioVideo: true, MaxFileMB: 40, TelegramMaxFileMB: 300,
 		MaxImageSide: 2560, ImageQuality: 85, MaxVideoSide: 1280,
-		Live: true, ThreadTail: 100, RoomHours: 7 * 24, Telegram: TelegramOn,
+		Live: true, ThreadTail: 100, RoomQueueLimit: 3, RoomHours: 7 * 24, Telegram: TelegramOn,
 		ReleaseSettings: ReleaseSettings{ReleasesHome: true, ReleaseCovers: true, ReleaseNewArtists: true, ReleaseHours: 6},
 	}
 }
@@ -92,6 +93,7 @@ var settingRanges = map[string]Range{
 	"pass_hours":           {"Captcha lifetime in hours", 1, 168},
 	"thread_interval":      {"Pause between threads", 0, 3600},
 	"thread_tail":          {"Replies on a thread page", 10, 1000},
+	"room_queue_limit":     {"Queued videos per person in a room", 0, RoomPlaylistLimit},
 	"room_hours":           {"Hours before a room is archived", 1, 720},
 	"max_file_mb":          {"File size", 1, 90},
 	"telegram_max_file_mb": {"Telegram file size", 1, 2000},

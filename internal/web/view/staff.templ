@@ -407,6 +407,7 @@ templ Settings(p Page, s board.Settings, message string) {
 			@check("polls", "Polls in posts (#poll Question | Option 1 | Option 2)", s.Polls)
 			@check("live", "Show new posts in a thread without a page reload", s.Live)
 			@check("rooms", "Rooms for watching YouTube together. Needs YOUTUBE_API_KEY", s.Rooms)
+			@setting("room_queue_limit", "Queued videos per person in a room, except its host (0 for no limit)", s.RoomQueueLimit)
 			@check("room_playlists", "The room host can load YouTube playlists", s.RoomPlaylists)
 			@check("youtube_nocookie", "Open the YouTube player through youtube-nocookie.com (no cookies)", s.YouTubeNoCookie)
 			@setting("room_hours", "Hours before a room where nothing plays and nobody writes is archived. The shared room stays", s.RoomHours)

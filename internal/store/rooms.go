@@ -11,12 +11,12 @@ import (
 )
 
 const (
-	roomFull         = board.Invalid("You already have three videos in the queue. Wait until one of them starts.")
+	roomFull         = board.Invalid("You have reached the queue limit. Wait until one of your videos starts.")
 	roomRepeat       = board.Invalid("This video is already in the queue or played recently. The host limits repeats in this room.")
 	roomTooLong      = board.Invalid("This video is longer than the room allows.")
 	roomHostOnly     = board.Invalid("Only the host adds videos in this room.")
 	roomPlaylistHost = board.Invalid("Only the room host can load playlists.")
-	roomPlaylistFull = board.Invalid("The queue already has the maximum number of playlist videos.")
+	roomQueueFull    = board.Invalid("You already have the maximum number of videos in the queue.")
 	roomPlaylistNone = board.Invalid("No videos from the playlist could be added to the queue.")
 	roomVideoEnded   = board.Invalid("This video is no longer playing.")
 	roomOwnVideo     = board.Invalid("You cannot vote for your own video.")
@@ -161,7 +161,7 @@ func (s *Store) AddVideo(ctx context.Context, n NewPost) error {
 		if _, err := s.admitForm(ctx, tx, n); err != nil {
 			return err
 		}
-		return enqueueVideo(ctx, tx, n.ThreadID, nil, n)
+		return s.enqueueVideo(ctx, tx, n.ThreadID, nil, n)
 	})
 }
 
@@ -172,7 +172,7 @@ func (s *Store) AddPlaylist(ctx context.Context, n NewPost, videos []board.Video
 			return err
 		}
 		var err error
-		added, err = enqueueVideos(ctx, tx, n.ThreadID, nil, n, videos, true)
+		added, err = s.enqueueVideos(ctx, tx, n.ThreadID, nil, n, videos, true)
 		return err
 	})
 	return added, err
@@ -214,12 +214,12 @@ func (s *Store) ShuffleOwnVideos(ctx context.Context, roomID int64, by RoomActor
 	})
 }
 
-func enqueueVideo(ctx context.Context, tx pgx.Tx, roomID int64, postID *int64, n NewPost) error {
-	_, err := enqueueVideos(ctx, tx, roomID, postID, n, []board.Video{*n.Video}, false)
+func (s *Store) enqueueVideo(ctx context.Context, tx pgx.Tx, roomID int64, postID *int64, n NewPost) error {
+	_, err := s.enqueueVideos(ctx, tx, roomID, postID, n, []board.Video{*n.Video}, false)
 	return err
 }
 
-func enqueueVideos(ctx context.Context, tx pgx.Tx, roomID int64, postID *int64, n NewPost, videos []board.Video, playlist bool) (int, error) {
+func (s *Store) enqueueVideos(ctx context.Context, tx pgx.Tx, roomID int64, postID *int64, n NewPost, videos []board.Video, playlist bool) (int, error) {
 	r, err := lockRoom(ctx, tx, roomID)
 	if err != nil {
 		return 0, err
@@ -233,9 +233,12 @@ func enqueueVideos(ctx context.Context, tx pgx.Tx, roomID int64, postID *int64, 
 	} else if r.HostOnly && !isHost && !by.moderates() {
 		return 0, roomHostOnly
 	}
-	limit := board.RoomQueueLimit
-	if isHost {
-		limit = board.RoomPlaylistLimit
+	limit := board.RoomPlaylistLimit
+	limited := false
+	if !isHost {
+		if maxQueued := s.Settings().RoomQueueLimit; maxQueued > 0 && maxQueued < limit {
+			limit, limited = maxQueued, true
+		}
 	}
 	mine, err := value[int](ctx, tx, `SELECT count(*) FROM room_videos v
 		WHERE v.room_id = $1 AND v.state = 'queued' AND (NOT v.requires_post OR v.post_id IS NOT NULL)
@@ -246,10 +249,10 @@ func enqueueVideos(ctx context.Context, tx pgx.Tx, roomID int64, postID *int64, 
 	}
 	space := limit - mine
 	if space <= 0 {
-		if isHost {
-			return 0, roomPlaylistFull
+		if limited {
+			return 0, roomFull
 		}
-		return 0, roomFull
+		return 0, roomQueueFull
 	}
 	blocked := map[string]bool{}
 	if r.RepeatSeconds > 0 {
