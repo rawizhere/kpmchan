@@ -46,7 +46,7 @@ func Open(tb testing.TB, settings board.Settings, tune ...func(*pgxpool.Config))
 	ctx := context.Background()
 	name := "t_" + strings.ToLower(identity.NewToken()[:20])
 	exec(tb, base, `CREATE DATABASE `+name)
-	tb.Cleanup(func() { exec(tb, base, `DROP DATABASE `+name+` WITH (FORCE)`) })
+	tb.Cleanup(func() { exec(tb, base, `DROP DATABASE `+name+``) })
 	u, err := url.Parse(base)
 	if err != nil {
 		tb.Fatal(err)
