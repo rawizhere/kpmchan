@@ -317,9 +317,11 @@ func writeLinks(ctx context.Context, tx *pageTx, id int64, slug string, nodes []
 	if len(refs) == 0 {
 		return nil
 	}
+	// The lock waits for a deletion in progress and then skips the deleted post.
 	threads, err := column[int64](ctx, tx, `WITH targets AS (
   SELECT p.id,p.thread_id FROM posts p JOIN threads t ON t.id=p.thread_id JOIN boards b ON b.slug=t.board
   WHERE p.id=ANY($2) AND p.id<>$1 AND (NOT b.staff_only OR b.slug=$3)
+  ORDER BY p.id FOR KEY SHARE OF p
  ), inserted AS (
   INSERT INTO post_links (source,target) SELECT $1,id FROM targets
  ) SELECT DISTINCT thread_id FROM targets`, id, refs, slug)

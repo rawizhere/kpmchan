@@ -942,3 +942,57 @@ func TestIndependentSettingsForms(t *testing.T) {
 		}
 	}
 }
+
+func TestQuoteOfAPostThatIsBeingDeleted(t *testing.T) {
+	s, dsn := storetest.Open(t, storetest.Relaxed())
+	storetest.Board(t, s, "kpop", nil)
+	op := post(t, s, store.NewPost{Body: "hello"})
+	target := post(t, s, store.NewPost{ThreadID: op, Body: "target"})
+	kept := post(t, s, store.NewPost{ThreadID: op, Body: "kept"})
+	thread := post(t, s, store.NewPost{Body: "another thread"})
+
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM posts WHERE id = $1`, target); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		id  int64
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		id, err := s.CreatePost(ctx, store.NewPost{Board: "kpop", ThreadID: thread, Body: fmt.Sprintf(">>%d >>%d", target, kept), Actor: bob, Poster: bob})
+		done <- result{id, err}
+	}()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		var waits bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))`).Scan(&waits); err != nil {
+			t.Fatal(err)
+		}
+		if waits {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the reply did not wait for the deletion")
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	reply := <-done
+	if reply.err != nil {
+		t.Fatal(reply.err)
+	}
+	p, err := s.Post(ctx, reply.id)
+	if err != nil || len(p.Links) != 1 || p.Links[kept].PostID != kept {
+		t.Errorf("links: %+v, %v", p.Links, err)
+	}
+}
