@@ -63,7 +63,26 @@ func (s *Staff) BoardsWith(minimum Role) []string {
 // CanView hides staff boards from visitors.
 func (s *Staff) CanView(b Board) bool { return !b.StaffOnly || s.RoleOn(b.Slug) >= Janitor }
 
-// CanPost also applies to boards where only moderators write.
-func (s *Staff) CanPost(b Board) bool {
-	return s.CanView(b) && (!b.ReadOnly || s.RoleOn(b.Slug) >= Moderator)
+// MayPost returns the reason why this person cannot write on the board. Staff write while posting is closed.
+func (s *Staff) MayPost(b Board, postingOpen bool) error {
+	switch role := s.RoleOn(b.Slug); {
+	case !s.CanView(b):
+		return ErrNotFound
+	case b.ReadOnly && role < Moderator:
+		return Invalid("Only moderators can post on this board.")
+	case !postingOpen && role < Janitor:
+		return Invalid("Posting is temporarily closed.")
+	}
+	return nil
+}
+
+// MayReply returns the reason why the thread itself takes no replies from this person.
+func (s *Staff) MayReply(t Thread) error {
+	switch {
+	case t.ArchivedAt != nil:
+		return Invalid("This thread is archived. You cannot reply.")
+	case t.Locked && s.RoleOn(t.Board) < Moderator:
+		return Invalid("This thread is locked.")
+	}
+	return nil
 }

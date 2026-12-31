@@ -150,7 +150,7 @@ func (s *Server) thread(w http.ResponseWriter, r *http.Request, v *visitor) erro
 		p.Image = posts.image
 	}
 	var form *view.Form
-	if s.canPost(v, b) && t.ArchivedAt == nil && (!t.Locked || v.staff.RoleOn(b.Slug) >= board.Moderator) {
+	if s.canPost(v, b) && v.staff.MayReply(t) == nil {
 		if form, err = s.form(r.Context(), v, b, t.ID); err != nil {
 			return err
 		}
@@ -208,7 +208,7 @@ func (s *Server) findPost(w http.ResponseWriter, r *http.Request, v *visitor, th
 }
 
 func (s *Server) canPost(v *visitor, b board.Board) bool {
-	return v.staff.CanPost(b) && (s.Store.Settings().Posting || v.staff.RoleOn(b.Slug) >= board.Janitor)
+	return v.staff.MayPost(b, s.Store.Settings().Posting) == nil
 }
 
 func (s *Server) form(ctx context.Context, v *visitor, b board.Board, threadID int64) (*view.Form, error) {

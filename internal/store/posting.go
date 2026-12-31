@@ -119,7 +119,7 @@ func (s *Store) admitForm(ctx context.Context, tx pgx.Tx, n NewPost) (board.Boar
 		return b, err
 	}
 	if n.ThreadID != 0 {
-		if err := lockForReply(ctx, tx, b, n); err != nil {
+		if err := checkThread(ctx, tx, n, " FOR UPDATE"); err != nil {
 			return b, err
 		}
 	}
@@ -140,19 +140,15 @@ func (s *Store) admit(ctx context.Context, tx pgx.Tx, b board.Board, n NewPost) 
 		}
 		return nil
 	}
+	settings := s.Settings()
+	if err := n.Staff.MayPost(b, settings.Posting); err != nil {
+		return err
+	}
 	switch {
-	case !n.Staff.CanView(b):
-		return board.ErrNotFound
-	case !n.Staff.CanPost(b):
-		return board.Invalid("Only moderators can post on this board.")
 	case len(n.Files) > b.MaxFiles:
 		return board.Invalid("Too many files.")
 	case n.Staff.RoleOn(b.Slug) >= board.Janitor:
 		return nil
-	}
-	settings := s.Settings()
-	if !settings.Posting {
-		return board.Invalid("Posting is temporarily closed.")
 	}
 	cost := replyCost
 	if n.ThreadID == 0 {
@@ -199,19 +195,17 @@ func checkBan(ctx context.Context, q querier, actor []byte, slug string) error {
 	return board.Banned{Ban: bans[0]}
 }
 
-func lockForReply(ctx context.Context, tx pgx.Tx, b board.Board, n NewPost) error {
-	t, err := one[struct{ Locked, Archived bool }](ctx, tx, `SELECT locked, archived_at IS NOT NULL AS archived FROM threads WHERE id = $1 AND board = $2 FOR UPDATE`,
-		n.ThreadID, b.Slug)
-	switch {
-	case err != nil:
+func checkThread(ctx context.Context, q querier, n NewPost, lock string) error {
+	t, err := one[struct {
+		Locked     bool
+		ArchivedAt *time.Time
+	}](ctx, q, `SELECT locked, archived_at FROM threads WHERE id = $1 AND board = $2`+lock, n.ThreadID, n.Board)
+	if err != nil {
 		return err
-	case t.Archived:
-		return board.Invalid("This thread is archived. You cannot reply.")
-	// A lock on the thread of a chat stops visitors of the site, the chat goes on.
-	case t.Locked && (n.Telegram == nil || n.Telegram.Dedicated) && n.Staff.RoleOn(b.Slug) < board.Moderator:
-		return board.Invalid("This thread is locked.")
 	}
-	return nil
+	// A lock on the thread of a chat stops visitors of the site, the chat goes on.
+	locked := t.Locked && (n.Telegram == nil || n.Telegram.Dedicated)
+	return n.Staff.MayReply(board.Thread{Board: n.Board, Locked: locked, ArchivedAt: t.ArchivedAt})
 }
 
 func insertPost(ctx context.Context, tx pgx.Tx, b board.Board, id int64, n NewPost, similar bool) (changedThreadIDs []int64, err error) {

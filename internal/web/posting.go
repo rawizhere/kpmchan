@@ -40,12 +40,6 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request, v *visitor) erro
 			return err
 		}
 	}
-	if !v.staff.CanPost(b) {
-		return board.Invalid("Only moderators can post on this board.")
-	}
-	if !s.Store.Settings().Posting && v.staff.RoleOn(b.Slug) < board.Janitor {
-		return board.Invalid("Posting is temporarily closed.")
-	}
 	return s.receive(w, r, v, b, threadID, sentForm{
 		create: func() (board.Link, error) { return s.create(w, r, v, b, threadID) },
 		path:   func(p board.Link) string { return fmt.Sprintf("/%s/%d#p%d", b.Slug, p.ThreadID, p.PostID) },
@@ -69,6 +63,9 @@ type sentForm struct {
 
 // Scripts get JSON, plain forms get a redirect.
 func (s *Server) receive(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, threadID int64, sent sentForm) error {
+	if err := v.staff.MayPost(b, s.Store.Settings().Posting); err != nil {
+		return err
+	}
 	if err := s.Store.CheckBan(r.Context(), v.actor, b.Slug); err != nil {
 		return err
 	}
