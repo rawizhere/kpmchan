@@ -59,14 +59,9 @@ var pastTx = map[string]string{
 	"FinishReleaseCheck": "pages read the status on every view",
 }
 
-// These functions drop every cached page. Each one says why it cannot name the changed threads.
 var dropsAllPages = map[string]string{
-	"tx":               "it is the rule itself",
-	"changeBoards":     "names, access and limits of a board are on all its threads and in the menu",
-	"saveSettings":     "settings change the text and the buttons of every post",
-	"LinkChat":         "every thread of the board may get a topic button",
-	"SetBridgeOptions": "every thread of the board may gain or lose a topic and its button",
-	"Unlink":           "every thread of the board may lose a topic and its button",
+	"UpdateBoard":  "staff_only hides links from any thread, and new links do not lock the board they point to",
+	"saveSettings": "masked names, reactions and polls are on the posts of every thread",
 }
 
 func TestWritesReachThePageCache(t *testing.T) {
@@ -89,15 +84,17 @@ func TestWritesReachThePageCache(t *testing.T) {
 				continue
 			}
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				if field, ok := n.(*ast.KeyValueExpr); ok {
+					if key, ok := field.Key.(*ast.Ident); ok && key.Name == "allPages" {
+						all[fn.Name.Name] = true
+					}
+				}
 				sel, ok := n.(*ast.SelectorExpr)
 				if !ok {
 					return true
 				}
 				if writesPastTx(sel) {
 					past[fn.Name.Name] = true
-				}
-				if sel.Sel.Name == "tx" || sel.Sel.Name == "publishTx" {
-					all[fn.Name.Name] = true
 				}
 				if changes, ok := sel.X.(*ast.SelectorExpr); ok && changes.Sel.Name == "changes" && sel.Sel.Name != "Load" {
 					raises[fn.Name.Name] = true

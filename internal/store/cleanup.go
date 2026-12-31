@@ -84,7 +84,7 @@ func (s *Store) cleanFile(ctx context.Context, lib *media.Library, old board.Fil
 			return false, nil, err
 		}
 		id := saved.ID
-		if threadIDs, err = threadsWithFiles(ctx, tx, []int64{old.ID, id}); err != nil {
+		if threadIDs, err = threadsWithLockedFiles(ctx, tx, []int64{old.ID, id}); err != nil {
 			return false, nil, err
 		}
 		if id != old.ID {

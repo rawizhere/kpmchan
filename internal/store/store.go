@@ -33,11 +33,13 @@ const changeHistorySize = 64
 type pageChange struct {
 	allPages  bool
 	threadIDs []int64
+	boards    []string
 }
 
 type PageChanges struct {
 	AllPages bool
 	Threads  map[int64]bool
+	Boards   map[string]bool
 }
 
 type Store struct {
@@ -103,21 +105,20 @@ func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
 // Changes grows after every write that can alter a page. Caches of pages compare it.
 func (s *Store) Changes() uint64 { return s.changes.Load() }
 
-// tx drops every cached page after a commit. Prefer threadsTx when the changed threads are known.
-func (s *Store) tx(ctx context.Context, fn func(pgx.Tx) error) error {
-	return s.publishTx(ctx, fn, func() {})
-}
-
-func (s *Store) publishTx(ctx context.Context, fn func(pgx.Tx) error, publishBeforeInvalidation func()) error {
-	if err := s.runTx(ctx, fn); err != nil {
+func (s *Store) publishTx(ctx context.Context, fn func(pgx.Tx) (pageChange, error), publishBeforeInvalidation func()) error {
+	var change pageChange
+	err := s.runTx(ctx, func(tx pgx.Tx) (err error) {
+		change, err = fn(tx)
+		return err
+	})
+	if err != nil {
 		return err
 	}
 	publishBeforeInvalidation()
-	s.invalidate(pageChange{allPages: true})
+	s.invalidate(change)
 	return nil
 }
 
-// threadsTx refreshes the pages of the returned threads and the pages that list threads.
 func (s *Store) threadsTx(ctx context.Context, fn func(pgx.Tx) (threadIDs []int64, err error)) error {
 	return s.txIfChanged(ctx, func(tx pgx.Tx) (bool, []int64, error) {
 		threadIDs, err := fn(tx)
@@ -125,7 +126,6 @@ func (s *Store) threadsTx(ctx context.Context, fn func(pgx.Tx) (threadIDs []int6
 	})
 }
 
-// txIfChanged is threadsTx for writes that often change nothing.
 func (s *Store) txIfChanged(ctx context.Context, fn func(pgx.Tx) (changed bool, threadIDs []int64, err error)) error {
 	var changed bool
 	var threadIDs []int64
@@ -153,17 +153,20 @@ func (s *Store) PageChanges(since, through uint64) PageChanges {
 	if s.Changes()-since > changeHistorySize || through > s.Changes() {
 		return PageChanges{AllPages: true}
 	}
-	changed := make(map[int64]bool)
+	changed := PageChanges{Threads: map[int64]bool{}, Boards: map[string]bool{}}
 	for v := since + 1; v <= through; v++ {
 		change := s.history[v%changeHistorySize]
 		if change.allPages {
 			return PageChanges{AllPages: true}
 		}
 		for _, id := range change.threadIDs {
-			changed[id] = true
+			changed.Threads[id] = true
+		}
+		for _, slug := range change.boards {
+			changed.Boards[slug] = true
 		}
 	}
-	return PageChanges{Threads: changed}
+	return changed
 }
 
 // runTx retries deadlocks. Use it directly only for writes invisible to cached pages.

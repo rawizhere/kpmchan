@@ -69,7 +69,6 @@ func (p Page) visibleBoards() []board.Board {
 	return slices.DeleteFunc(slices.Clone(p.Boards), func(b board.Board) bool { return !p.Staff.CanView(b) })
 }
 
-// sections adds the rooms, which are not in Boards because staff cannot edit them there.
 func (p Page) sections(ctx context.Context) []board.Board {
 	boards := p.visibleBoards()
 	if p.Rooms {

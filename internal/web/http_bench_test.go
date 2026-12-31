@@ -33,7 +33,6 @@ type sqlCounter struct{ all, renders atomic.Int64 }
 
 func (q *sqlCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, d pgx.TraceQueryStartData) context.Context {
 	q.all.Add(1)
-	// Only a cache miss loads the posts of a thread.
 	if strings.Contains(d.SQL, "CROSS JOIN LATERAL") && strings.Contains(d.SQL, "p.rolls") {
 		q.renders.Add(1)
 	}
@@ -42,7 +41,6 @@ func (q *sqlCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, d pgx.Tra
 
 func (*sqlCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// Times cover the write and 100 thread pages read by 8 visitors through the whole handler.
 func BenchmarkHTTPAfterWrite(b *testing.B) {
 	const threads, readers = 100, 8
 	thread := func(i int) int64 { return int64(1 + 101*(20+i%threads)) }
@@ -74,12 +72,45 @@ func BenchmarkHTTPAfterWrite(b *testing.B) {
 		{"DismissReport", func(ctx context.Context, db *store.Store, i int) error {
 			return db.DismissReports(ctx, storetest.Admin, reply(i))
 		}},
+		{"BoardTitle", func(ctx context.Context, db *store.Store, i int) error {
+			v, err := db.Board(ctx, "kpop")
+			if err != nil {
+				return err
+			}
+			v.Title = fmt.Sprint("title ", i)
+			return db.UpdateBoard(ctx, storetest.Admin, v)
+		}},
+		{"BridgeOptions", func(ctx context.Context, db *store.Store, _ int) error {
+			bridge, err := db.Bridge(ctx, "kpop")
+			if err != nil {
+				return err
+			}
+			bridge.ShowNames = !bridge.ShowNames
+			return db.SetBridgeOptions(ctx, storetest.Admin, "kpop", bridge.BridgeOptions)
+		}},
+		{"RoomTopics", func(ctx context.Context, db *store.Store, _ int) error {
+			bridge, err := db.Bridge(ctx, "kpop")
+			if err != nil {
+				return err
+			}
+			bridge.RoomTopics = !bridge.RoomTopics
+			return db.SetBridgeOptions(ctx, storetest.Admin, "kpop", bridge.BridgeOptions)
+		}},
+		{"UploadLimit", func(ctx context.Context, db *store.Store, i int) error {
+			settings := db.Settings()
+			settings.MaxFileMB = 1 + i%2
+			return db.SaveSettings(ctx, storetest.Admin, settings)
+		}},
+		{"MaskMentions", func(ctx context.Context, db *store.Store, _ int) error {
+			settings := db.Settings()
+			settings.MaskMentions = !settings.MaskMentions
+			return db.SaveSettings(ctx, storetest.Admin, settings)
+		}},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
 			ctx := b.Context()
 			var queries sqlCounter
 			db, dsn := storetest.Open(b, storetest.Relaxed(), func(cfg *pgxpool.Config) { cfg.ConnConfig.Tracer = &queries })
-			// 100 new threads push out only the 20 oldest ones, which nobody reads.
 			storetest.Board(b, db, "kpop", func(v *board.Board) { v.ThreadLimit = 200 })
 			storetest.SeedThreads(b, dsn)
 			linkTopics(b, db)
@@ -102,6 +133,9 @@ func BenchmarkHTTPAfterWrite(b *testing.B) {
 				wg.Wait()
 			}
 			scan()
+			if n := queries.renders.Load(); n != threads {
+				b.Fatalf("the first scan counted %d renders of %d threads, check TraceQueryStart", n, threads)
+			}
 			queries.all.Store(0)
 			queries.renders.Store(0)
 			b.ReportAllocs()

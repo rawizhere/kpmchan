@@ -27,7 +27,7 @@ func (s *Store) SaveFile(ctx context.Context, f board.File, keep func() error) (
 			return false, nil, err
 		}
 		if saved.Changed {
-			if threadIDs, err = threadsWithFiles(ctx, tx, []int64{saved.ID}); err != nil {
+			if threadIDs, err = threadsWithLockedFiles(ctx, tx, []int64{saved.ID}); err != nil {
 				return false, nil, err
 			}
 		}
@@ -51,8 +51,7 @@ type fileRecord struct {
 	Changed bool
 }
 
-// threadsWithFiles is exact only while the files are locked, because attachFiles waits for the same locks.
-func threadsWithFiles(ctx context.Context, tx pgx.Tx, ids []int64) (threadIDs []int64, err error) {
+func threadsWithLockedFiles(ctx context.Context, tx pgx.Tx, ids []int64) (threadIDs []int64, err error) {
 	return column[int64](ctx, tx, `SELECT DISTINCT p.thread_id FROM post_files pf JOIN posts p ON p.id = pf.post_id WHERE pf.file_id = ANY($1)`, ids)
 }
 

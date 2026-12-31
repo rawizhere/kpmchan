@@ -79,31 +79,32 @@ func (s *Store) Moderate(ctx context.Context, by *board.Staff, postID int64, v V
 		return nil, err
 	}
 	var removed []Removed
-	err := s.threadsTx(ctx, func(tx pgx.Tx) (changed []int64, err error) {
+	err := s.txIfChanged(ctx, func(tx pgx.Tx) (found bool, changed []int64, err error) {
 		t, err := one[target](ctx, tx, `SELECT t.board, p.thread_id, p.actor
 			FROM posts p JOIN threads t ON t.id = p.thread_id WHERE p.id = $1`, postID)
 		if err != nil {
-			return nil, err
+			return false, nil, err
 		}
 		if by.RoleOn(t.Board) < v.minimumRole() {
-			return nil, board.ErrForbidden
+			return false, nil, board.ErrForbidden
 		}
 		if (v.BanFor > 0 || v.DeleteAll) && t.Actor == nil {
-			return nil, noAuthorOnPost
+			return false, nil, noAuthorOnPost
 		}
 		if v.BanFor > 0 {
 			if err := ban(ctx, tx, by, t, postID, v); err != nil {
-				return nil, err
+				return false, nil, err
 			}
 		}
 		if v.BanFiles {
 			if changed, err = banFiles(ctx, tx, by, t.Board, postID); err != nil {
-				return nil, err
+				return false, nil, err
 			}
 		}
 		var touched []int64
 		removed, touched, err = applyDelete(ctx, tx, by, t, postID, v)
-		return append(changed, touched...), err
+		changed = append(changed, touched...)
+		return len(changed) > 0, changed, err
 	})
 	return removed, err
 }
@@ -168,8 +169,7 @@ func applyDelete(ctx context.Context, tx pgx.Tx, by *board.Staff, t target, post
 	return deletePosts(ctx, tx, ids)
 }
 
-// lockForDelete returns the other threads that lose a link with these posts. The locks keep new links away until the commit.
-func lockForDelete(ctx context.Context, tx pgx.Tx, ids []int64) (threadIDs []int64, err error) {
+func lockForDelete(ctx context.Context, tx pgx.Tx, ids []int64) (linkedThreadIDs []int64, err error) {
 	for _, lock := range []string{
 		`SELECT FROM threads WHERE id IN (SELECT thread_id FROM posts WHERE id = ANY($1)) ORDER BY id FOR UPDATE`,
 		`SELECT FROM posts WHERE id = ANY($1) OR thread_id = ANY($1) ORDER BY id FOR UPDATE`,

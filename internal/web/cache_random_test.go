@@ -14,6 +14,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,8 +23,6 @@ import (
 	"time"
 
 	"github.com/a-h/templ"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/rawizhere/pabochan/internal/board"
 	"github.com/rawizhere/pabochan/internal/media"
@@ -36,10 +35,9 @@ const randomChat = -100
 
 var langs = []string{"en", "ru"}
 
-// cacheWorld compares the cached pages with pages rendered straight from the database.
 type cacheWorld struct {
 	db     *store.Store
-	sql    *pgxpool.Pool
+	rows   storetest.Rows
 	lib    *media.Library
 	server Server
 	known  map[int64]bool
@@ -59,11 +57,6 @@ func newCacheWorld(t *testing.T) *cacheWorld {
 	settings.Reactions, settings.ChatReactions, settings.Polls, settings.Rooms, settings.Releases = true, true, true, true, true
 	settings.SimilarBans = false
 	db, dsn := storetest.Open(t, settings)
-	sql, err := pgxpool.New(t.Context(), dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(sql.Close)
 	lib, err := media.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -71,7 +64,7 @@ func newCacheWorld(t *testing.T) *cacheWorld {
 	for _, slug := range []string{"kpop", "alt"} {
 		storetest.Board(t, db, slug, func(b *board.Board) { b.ThreadLimit = 10 })
 	}
-	w := &cacheWorld{db: db, sql: sql, lib: lib, known: map[int64]bool{}, server: Server{Deps: Deps{Store: db}}}
+	w := &cacheWorld{db: db, rows: storetest.Connect(t, dsn), lib: lib, known: map[int64]bool{}, server: Server{Deps: Deps{Store: db}}}
 	w.server.cache.pageChanges, w.server.cache.builds = db.PageChanges, newGate(parallelBuilds, buildQueue)
 	return w
 }
@@ -95,7 +88,7 @@ func (w *cacheWorld) sharedPages() map[string]func(context.Context) (fragment, t
 			return fragment{pages: len(found)}, view.ReleaseCards(found, today, false), err
 		},
 	}
-	for _, slug := range []string{"kpop", "alt", board.All} {
+	for _, slug := range []string{"kpop", "alt", board.RoomsSlug, board.All} {
 		pages["board/"+slug] = func(ctx context.Context) (fragment, templ.Component, error) {
 			page, err := w.db.BoardPage(ctx, slug, 1)
 			return fragment{pages: page.Total}, view.Previews(page.Threads, time.UTC), err
@@ -148,9 +141,8 @@ func (w *cacheWorld) compare(ctx context.Context, key string, build func(context
 	return nil
 }
 
-// check also reads the threads that are gone, their pages must be gone too.
 func (w *cacheWorld) check(ctx context.Context) error {
-	ids, err := w.ids(ctx, `SELECT id FROM threads`)
+	ids, err := w.rows.All(ctx, storetest.Threads)
 	if err != nil {
 		return err
 	}
@@ -174,53 +166,21 @@ func (w *cacheWorld) check(ctx context.Context) error {
 	return nil
 }
 
-func (w *cacheWorld) ids(ctx context.Context, sql string, args ...any) ([]int64, error) {
-	rows, err := w.sql.Query(ctx, sql, args...)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[int64])
-}
-
-func (w *cacheWorld) exec(ctx context.Context, sql string, args ...any) error {
-	_, err := w.sql.Exec(ctx, sql, args...)
-	return err
-}
-
-// some returns up to n ids in an order that depends only on the seed.
-func (w *cacheWriter) some(ctx context.Context, n int, from string) ([]int64, error) {
-	ids, err := w.ids(ctx, `SELECT id FROM (SELECT `+from+`) AS found(id) ORDER BY md5(id::text || $1) LIMIT $2`, strconv.Itoa(w.Int()), n)
-	if err == nil && len(ids) == 0 {
-		err = board.ErrNotFound
-	}
-	return ids, err
-}
-
-func (w *cacheWriter) one(ctx context.Context, from string) (int64, error) {
-	ids, err := w.some(ctx, 1, from)
+func (w *cacheWriter) one(ctx context.Context, from storetest.Set) (int64, error) {
+	ids, err := w.rows.Pick(ctx, from, w.Int(), 1)
 	if err != nil {
 		return 0, err
 	}
 	return ids[0], nil
 }
 
-const (
-	openThreads = `id FROM threads WHERE archived_at IS NULL AND NOT locked AND board IN ('kpop','alt')`
-	openPosts   = `p.id FROM posts p JOIN threads t ON t.id=p.thread_id WHERE t.archived_at IS NULL AND NOT t.locked`
-)
-
 func (w *cacheWriter) quotes(ctx context.Context) string {
 	body := fmt.Sprintf("text %d", w.IntN(1000))
-	ids, _ := w.some(ctx, w.IntN(4), `id FROM posts`)
+	ids, _ := w.rows.Pick(ctx, storetest.Posts, w.Int(), w.IntN(4))
 	for _, id := range ids {
 		body += fmt.Sprintf(" >>%d", id)
 	}
 	return body
-}
-
-func (w *cacheWriter) boardOf(ctx context.Context, id int64) (slug string, err error) {
-	err = w.sql.QueryRow(ctx, `SELECT board FROM threads WHERE id=$1`, id).Scan(&slug)
-	return slug, err
 }
 
 func (w *cacheWriter) post(ctx context.Context, n store.NewPost) (int64, error) {
@@ -229,7 +189,7 @@ func (w *cacheWriter) post(ctx context.Context, n store.NewPost) (int64, error) 
 		n.Body = w.quotes(ctx)
 	}
 	if n.ThreadID != 0 {
-		slug, err := w.boardOf(ctx, n.ThreadID)
+		slug, err := w.rows.BoardOf(ctx, n.ThreadID)
 		if err != nil {
 			return 0, err
 		}
@@ -239,7 +199,7 @@ func (w *cacheWriter) post(ctx context.Context, n store.NewPost) (int64, error) 
 }
 
 func (w *cacheWriter) reply(ctx context.Context, files ...int64) (int64, error) {
-	thread, err := w.one(ctx, openThreads)
+	thread, err := w.one(ctx, storetest.OpenThreads)
 	if err != nil {
 		return 0, err
 	}
@@ -250,13 +210,17 @@ func (w *cacheWriter) reply(ctx context.Context, files ...int64) (int64, error) 
 	return w.post(ctx, n)
 }
 
-// newFile is shared by two posts, usually in different threads.
-func (w *cacheWriter) newFile(ctx context.Context) (board.File, error) {
+func (w *cacheWriter) saveFile(ctx context.Context) (board.File, int64, error) {
 	f := board.File{
 		SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprint(w.name, w.Int())))),
 		Kind:   board.KindImage, Ext: "jpg", Size: 1, Width: 10, Height: 10, ThumbExt: "jpg", ThumbWidth: 5, ThumbHeight: 5,
 	}
 	id, err := w.db.SaveFile(ctx, f, func() error { return nil })
+	return f, id, err
+}
+
+func (w *cacheWriter) newFile(ctx context.Context) (board.File, error) {
+	f, id, err := w.saveFile(ctx)
 	for range 2 {
 		if err == nil {
 			_, err = w.reply(ctx, id)
@@ -265,7 +229,6 @@ func (w *cacheWriter) newFile(ctx context.Context) (board.File, error) {
 	return f, err
 }
 
-// cleanMedia moves posts from a legacy file to its clean copy, which another thread already shows.
 func (w *cacheWriter) cleanMedia(ctx context.Context, banned bool) error {
 	img := image.NewGray(image.Rect(0, 0, 40, 40))
 	for i := range img.Pix {
@@ -305,11 +268,11 @@ func (w *cacheWriter) cleanMedia(ctx context.Context, banned bool) error {
 		}
 	}
 	if banned {
-		if err = w.exec(ctx, `INSERT INTO banned_files (sha256, created_by, fingerprint) VALUES ($1,'root',0)`, old.SHA256); err != nil {
+		if err = w.rows.BanFile(ctx, old.SHA256); err != nil {
 			return err
 		}
 	}
-	if err = w.exec(ctx, `UPDATE files SET clean_after=now() WHERE sha256=$1`, old.SHA256); err != nil {
+	if err = w.rows.CleanFileNow(ctx, old.SHA256); err != nil {
 		return err
 	}
 	if err = w.warm(ctx); err != nil {
@@ -318,9 +281,8 @@ func (w *cacheWriter) cleanMedia(ctx context.Context, banned bool) error {
 	return w.db.CleanMedia(ctx, w.lib)
 }
 
-// warm fills the cache in the middle of an operation. Writers that share a world only read.
 func (w *cacheWriter) warm(ctx context.Context) error {
-	ids, err := w.ids(ctx, `SELECT id FROM threads`)
+	ids, err := w.rows.All(ctx, storetest.Threads)
 	for _, id := range ids {
 		for _, lang := range langs {
 			if _, err := w.server.fragment(view.WithLang(ctx, lang), fmt.Sprintf("thread/%d", id), w.threadPage(id)); err != nil && !errors.Is(err, board.ErrNotFound) {
@@ -331,7 +293,7 @@ func (w *cacheWriter) warm(ctx context.Context) error {
 	return err
 }
 
-func (w *cacheWriter) moderate(ctx context.Context, from string, v store.Verdict) error {
+func (w *cacheWriter) moderate(ctx context.Context, from storetest.Set, v store.Verdict) error {
 	id, err := w.one(ctx, from)
 	if err != nil {
 		return err
@@ -362,7 +324,6 @@ func (w *cacheWriter) link(ctx context.Context, thread *int64) error {
 	return err
 }
 
-// chat links the board to a chat unless it already is.
 func (w *cacheWriter) chat(ctx context.Context) (store.Bridge, error) {
 	bridge, err := w.db.Bridge(ctx, "kpop")
 	if errors.Is(err, board.ErrNotFound) || err == nil && bridge.ChatID == nil {
@@ -373,18 +334,20 @@ func (w *cacheWriter) chat(ctx context.Context) (store.Bridge, error) {
 	return bridge, err
 }
 
-func (w *cacheWriter) options(ctx context.Context, topics bool) error {
+func (w *cacheWriter) options(ctx context.Context, change func(*store.BridgeOptions)) error {
 	bridge, err := w.chat(ctx)
 	if err != nil {
 		return err
 	}
-	bridge.ThreadTopics, bridge.RoomTopics = topics, topics
+	if err = w.warm(ctx); err != nil {
+		return err
+	}
+	change(&bridge.BridgeOptions)
 	return w.db.SetBridgeOptions(ctx, storetest.Admin, "kpop", bridge.BridgeOptions)
 }
 
-// topic makes sure that threads may have topics, then links one.
 func (w *cacheWriter) topic(ctx context.Context) (store.Topic, error) {
-	if err := w.options(ctx, true); err != nil {
+	if err := w.options(ctx, func(o *store.BridgeOptions) { o.ThreadTopics, o.RoomTopics = true, true }); err != nil {
 		return store.Topic{}, err
 	}
 	id, err := w.post(ctx, store.NewPost{Board: "kpop"})
@@ -402,13 +365,12 @@ func (w *cacheWriter) room(ctx context.Context) (int64, error) {
 	return w.post(ctx, store.NewPost{Board: board.RoomsSlug, Subject: "room", Room: &store.NewRoom{MaxSeconds: 600}})
 }
 
-// kinds lists every kind of write that changes, or could seem to change, a cached page.
 func (w *cacheWriter) kinds() map[string]func(context.Context) error {
 	db, admin, host := w.db, storetest.Admin, store.RoomActor{Poster: []byte(w.name)}
 	return map[string]func(context.Context) error{
 		"reply": func(ctx context.Context) error { _, err := w.reply(ctx); return err },
 		"sage": func(ctx context.Context) error {
-			id, err := w.one(ctx, openThreads)
+			id, err := w.one(ctx, storetest.OpenThreads)
 			if err != nil {
 				return err
 			}
@@ -428,7 +390,7 @@ func (w *cacheWriter) kinds() map[string]func(context.Context) error {
 			return err
 		},
 		"vote": func(ctx context.Context) error {
-			id, err := w.one(ctx, openPosts+` AND EXISTS(SELECT FROM polls WHERE post_id=p.id)`)
+			id, err := w.one(ctx, storetest.OpenPolls)
 			if err != nil {
 				return err
 			}
@@ -439,20 +401,24 @@ func (w *cacheWriter) kinds() map[string]func(context.Context) error {
 			return db.VotePoll(ctx, id, poll.Options[w.IntN(2)].ID, []byte(fmt.Sprint(w.Int())))
 		},
 		"react": func(ctx context.Context) error {
-			id, err := w.one(ctx, openPosts)
+			id, err := w.one(ctx, storetest.OpenPosts)
 			if err != nil {
 				return err
 			}
 			return db.React(ctx, id, []byte(fmt.Sprint(w.IntN(3))), board.ReactionChoices[w.IntN(3)])
 		},
 		"delete post": func(ctx context.Context) error {
-			return w.moderate(ctx, `id FROM posts WHERE id<>thread_id AND (EXISTS(SELECT FROM post_links WHERE source=id OR target=id) OR random()<0.1)`, store.Verdict{Delete: true})
+			from := storetest.LinkedReplies
+			if w.IntN(10) == 0 {
+				from = storetest.Replies
+			}
+			return w.moderate(ctx, from, store.Verdict{Delete: true})
 		},
 		"delete thread": func(ctx context.Context) error {
-			return w.moderate(ctx, `id FROM threads WHERE board<>'rooms'`, store.Verdict{Delete: true})
+			return w.moderate(ctx, storetest.BoardThreads, store.Verdict{Delete: true})
 		},
 		"delete all": func(ctx context.Context) error {
-			return w.moderate(ctx, `id FROM posts WHERE actor IS NOT NULL`, store.Verdict{DeleteAll: true, Global: w.IntN(2) == 0})
+			return w.moderate(ctx, storetest.SignedPosts, store.Verdict{DeleteAll: true, Global: w.IntN(2) == 0})
 		},
 		"delete own": func(ctx context.Context) error {
 			id, err := w.reply(ctx)
@@ -466,10 +432,10 @@ func (w *cacheWriter) kinds() map[string]func(context.Context) error {
 			return err
 		},
 		"ban files": func(ctx context.Context) error {
-			return w.moderate(ctx, `post_id FROM post_files`, store.Verdict{BanFiles: true})
+			return w.moderate(ctx, storetest.FilePosts, store.Verdict{BanFiles: true})
 		},
 		"ban and unban": func(ctx context.Context) error {
-			if err := w.moderate(ctx, `id FROM posts WHERE actor IS NOT NULL`, store.Verdict{BanFor: time.Hour}); err != nil {
+			if err := w.moderate(ctx, storetest.SignedPosts, store.Verdict{BanFor: time.Hour}); err != nil {
 				return err
 			}
 			bans, err := db.Bans(ctx, []string{"kpop", "alt", board.RoomsSlug})
@@ -481,7 +447,7 @@ func (w *cacheWriter) kinds() map[string]func(context.Context) error {
 			return err
 		},
 		"report": func(ctx context.Context) error {
-			id, err := w.one(ctx, `id FROM posts`)
+			id, err := w.one(ctx, storetest.Posts)
 			if err != nil {
 				return err
 			}
@@ -491,22 +457,37 @@ func (w *cacheWriter) kinds() map[string]func(context.Context) error {
 			return db.DismissReports(ctx, admin, id)
 		},
 		"flags": func(ctx context.Context) error {
-			id, err := w.one(ctx, `id FROM threads`)
+			id, err := w.one(ctx, storetest.Threads)
 			if err != nil {
 				return err
 			}
 			return db.SetThreadFlags(ctx, admin, id, w.IntN(4) == 0, w.IntN(4) == 0)
 		},
 		"edit thread": func(ctx context.Context) error {
-			id, err := w.one(ctx, `id FROM threads WHERE board<>'rooms'`)
+			id, err := w.one(ctx, storetest.BoardThreads)
 			if err != nil {
 				return err
 			}
-			slug, err := w.boardOf(ctx, id)
+			slug, err := w.rows.BoardOf(ctx, id)
 			if err != nil {
 				return err
 			}
 			return db.UpdateThreadOP(ctx, admin, slug, id, fmt.Sprint("subject ", w.IntN(1000)), w.quotes(ctx), nil, w.IntN(2) == 0)
+		},
+		"edit thread file": func(ctx context.Context) error {
+			id, err := w.one(ctx, storetest.BoardThreads)
+			if err != nil {
+				return err
+			}
+			slug, err := w.rows.BoardOf(ctx, id)
+			if err != nil {
+				return err
+			}
+			_, file, err := w.saveFile(ctx)
+			if err != nil {
+				return err
+			}
+			return db.UpdateThreadOP(ctx, admin, slug, id, "subject", w.quotes(ctx), &store.Attachment{FileID: file, Name: "cover.jpg"}, false)
 		},
 		"new file": func(ctx context.Context) error { _, err := w.newFile(ctx); return err },
 		"file metadata": func(ctx context.Context) error {
@@ -523,9 +504,14 @@ func (w *cacheWriter) kinds() map[string]func(context.Context) error {
 		},
 		"clean media":        func(ctx context.Context) error { return w.cleanMedia(ctx, false) },
 		"clean banned media": func(ctx context.Context) error { return w.cleanMedia(ctx, true) },
-		"link chat":          func(ctx context.Context) error { return w.link(ctx, nil) },
+		"link chat": func(ctx context.Context) error {
+			if err := w.crowd(ctx); err != nil {
+				return err
+			}
+			return w.link(ctx, nil)
+		},
 		"link chat to thread": func(ctx context.Context) error {
-			id, err := w.one(ctx, `id FROM threads WHERE board='kpop' AND archived_at IS NULL AND NOT sticky`)
+			id, err := w.one(ctx, storetest.UnpinnedThreads)
 			if err != nil {
 				return err
 			}
@@ -557,7 +543,75 @@ func (w *cacheWriter) kinds() map[string]func(context.Context) error {
 			}
 			return db.Unlink(ctx, admin, "kpop")
 		},
-		"bridge options": func(ctx context.Context) error { return w.options(ctx, w.IntN(2) == 0) },
+		"bridge options": func(ctx context.Context) error {
+			return w.options(ctx, func(o *store.BridgeOptions) { o.ThreadTopics, o.RoomTopics = w.IntN(2) == 0, w.IntN(2) == 0 })
+		},
+		"bridge thread": func(ctx context.Context) error {
+			id, err := w.one(ctx, storetest.UnpinnedThreads)
+			if err != nil {
+				return err
+			}
+			return w.options(ctx, func(o *store.BridgeOptions) { o.ThreadID = &id })
+		},
+		"new bridge thread": func(ctx context.Context) error {
+			if _, err := w.chat(ctx); err != nil {
+				return err
+			}
+			if err := w.crowd(ctx); err != nil {
+				return err
+			}
+			return w.options(ctx, func(o *store.BridgeOptions) { o.ThreadID = nil })
+		},
+		"move chat": func(ctx context.Context) error {
+			if _, err := w.chat(ctx); err != nil {
+				return err
+			}
+			if err := w.warm(ctx); err != nil {
+				return err
+			}
+			if err := db.MoveChat(ctx, randomChat, randomChat-1); err != nil {
+				return err
+			}
+			if err := w.checkAlone(ctx); err != nil {
+				return err
+			}
+			return db.MoveChat(ctx, randomChat-1, randomChat)
+		},
+		"thread from chat": func(ctx context.Context) error {
+			if _, err := w.chat(ctx); err != nil {
+				return err
+			}
+			if err := w.warm(ctx); err != nil {
+				return err
+			}
+			_, err := w.post(ctx, store.NewPost{Board: "kpop", Subject: "chat", Telegram: &store.TelegramOrigin{
+				ChatID: randomChat, MessageIDs: []int64{int64(1 + w.IntN(1<<30))}, OwnThread: true,
+			}})
+			return err
+		},
+		"post from topic": func(ctx context.Context) error {
+			topic, err := w.topic(ctx)
+			if err != nil {
+				return err
+			}
+			if err = w.warm(ctx); err != nil {
+				return err
+			}
+			_, err = w.post(ctx, store.NewPost{ThreadID: topic.ThreadID, Telegram: &store.TelegramOrigin{
+				ChatID: randomChat, TopicID: topic.TopicID, MessageIDs: []int64{int64(1 + w.IntN(1<<30))}, Dedicated: true,
+			}})
+			return err
+		},
+		"topic off": func(ctx context.Context) error {
+			topic, err := w.topic(ctx)
+			if err != nil {
+				return err
+			}
+			if err = w.warm(ctx); err != nil {
+				return err
+			}
+			return db.SetTopic(ctx, admin, topic, false)
+		},
 		"chat thread": func(ctx context.Context) error {
 			bridge, err := w.chat(ctx)
 			if err != nil {
@@ -568,16 +622,7 @@ func (w *cacheWriter) kinds() map[string]func(context.Context) error {
 					return err
 				}
 			}
-			// A lower limit lets the new chat thread push others out.
-			if err = w.limit(ctx, 11); err != nil {
-				return err
-			}
-			for range 11 {
-				if _, err = w.post(ctx, store.NewPost{Board: "kpop"}); err != nil {
-					return err
-				}
-			}
-			if err = w.limit(ctx, 10); err != nil {
+			if err = w.crowd(ctx); err != nil {
 				return err
 			}
 			if err = w.warm(ctx); err != nil {
@@ -645,8 +690,7 @@ func (w *cacheWriter) kinds() map[string]func(context.Context) error {
 			if err != nil {
 				return err
 			}
-			if err = w.exec(ctx, `WITH old AS (UPDATE rooms SET active_at=now()-interval '90 days' WHERE id=$1)
-				UPDATE threads SET bumped_at=now()-interval '90 days' WHERE id=$1`, id); err != nil {
+			if err = w.rows.AgeRoom(ctx, id); err != nil {
 				return err
 			}
 			if err = w.warm(ctx); err != nil {
@@ -655,24 +699,23 @@ func (w *cacheWriter) kinds() map[string]func(context.Context) error {
 			return db.Expire(ctx)
 		},
 		"expire": func(ctx context.Context) error {
-			ids, err := w.some(ctx, 2, `id FROM threads t WHERE archived_at IS NOT NULL AND board<>'rooms'`)
+			ids, err := w.rows.Pick(ctx, storetest.ArchivedThreads, w.Int(), 2)
 			if err != nil {
 				return err
 			}
-			if err = w.exec(ctx, `UPDATE threads SET archived_at=now()-interval '8 days' WHERE id=ANY($1)`, ids); err != nil {
+			if err = w.rows.AgeArchived(ctx, ids); err != nil {
 				return err
 			}
 			return db.Expire(ctx)
 		},
 		"forget authors": func(ctx context.Context) error {
-			ids, err := w.some(ctx, 3, `id FROM posts WHERE actor IS NOT NULL`)
+			ids, err := w.rows.Pick(ctx, storetest.SignedPosts, w.Int(), 3)
 			if err != nil {
 				return err
 			}
-			if err = w.exec(ctx, `UPDATE posts SET created_at=now()-interval '8 days' WHERE id=ANY($1)`, ids); err != nil {
+			if err = w.rows.AgePosts(ctx, ids); err != nil {
 				return err
 			}
-			// New settings drop the pages with the old date, so only Expire is under test.
 			if err = w.settings(ctx); err != nil {
 				return err
 			}
@@ -689,6 +732,26 @@ func (w *cacheWriter) kinds() map[string]func(context.Context) error {
 			}
 			b.Title = fmt.Sprint("alt ", w.IntN(1000))
 			return db.UpdateBoard(ctx, admin, b)
+		},
+		"new board": func(ctx context.Context) error {
+			slug := fmt.Sprintf("b%d", w.IntN(1<<30))
+			return db.CreateBoard(ctx, admin, board.Board{Slug: slug, Title: slug, Accent: "rose", BumpLimit: 500, ThreadLimit: 100, MaxFiles: 5})
+		},
+		"staff board": func(ctx context.Context) error {
+			for _, hidden := range []bool{true, false} {
+				b, err := db.Board(ctx, "alt")
+				if err != nil {
+					return err
+				}
+				b.StaffOnly = hidden
+				if err = db.UpdateBoard(ctx, admin, b); err != nil {
+					return err
+				}
+				if err = w.checkAlone(ctx); err != nil {
+					return err
+				}
+			}
+			return nil
 		},
 		"staff": func(ctx context.Context) error {
 			name := fmt.Sprint("s", w.name, w.IntN(1<<30))
@@ -724,6 +787,13 @@ func (w *cacheWriter) settings(ctx context.Context) error {
 	return w.db.SaveSettings(ctx, storetest.Admin, s)
 }
 
+func (w *cacheWriter) checkAlone(ctx context.Context) error {
+	if !w.alone {
+		return nil
+	}
+	return w.check(ctx)
+}
+
 func (w *cacheWriter) limit(ctx context.Context, threads int) error {
 	b, err := w.db.Board(ctx, "kpop")
 	if err != nil {
@@ -731,6 +801,18 @@ func (w *cacheWriter) limit(ctx context.Context, threads int) error {
 	}
 	b.ThreadLimit = threads
 	return w.db.UpdateBoard(ctx, storetest.Admin, b)
+}
+
+func (w *cacheWriter) crowd(ctx context.Context) error {
+	if err := w.limit(ctx, 11); err != nil {
+		return err
+	}
+	for range 11 {
+		if _, err := w.post(ctx, store.NewPost{Board: "kpop"}); err != nil {
+			return err
+		}
+	}
+	return w.limit(ctx, 10)
 }
 
 func (w *cacheWriter) releases(ctx context.Context) error {
@@ -746,7 +828,7 @@ func (w *cacheWriter) releases(ctx context.Context) error {
 			}})
 		},
 		func() error { return w.db.SetReleaseCovers(ctx, []int64{id}, []string{"x"}, []string{"cover.jpg"}) },
-		func() error { return w.db.SetReleaseArtists(ctx, storetest.Admin, []int64{1}, nil) },
+		func() error { return w.db.SetReleaseArtists(ctx, storetest.Admin, []int64{1}, []int64{}) },
 		func() error { return w.db.SetReleaseArtists(ctx, storetest.Admin, []int64{1}, []int64{1}) },
 		func() error { return w.db.DropCancelledReleases(ctx, []int64{}, today) },
 	}
@@ -754,11 +836,8 @@ func (w *cacheWriter) releases(ctx context.Context) error {
 		if err := step(); err != nil {
 			return err
 		}
-		// Writers that run in parallel compare only at the end.
-		if w.alone {
-			if err := w.check(ctx); err != nil {
-				return err
-			}
+		if err := w.checkAlone(ctx); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -769,7 +848,6 @@ func expectedRefusal(err error) bool {
 	return invalid || errors.Is(err, board.ErrNotFound) || errors.Is(err, board.ErrForbidden)
 }
 
-// PAGE_CACHE_ROUNDS=6 makes over 100 000 comparisons, the default is for CI.
 func cacheRounds(t *testing.T, short int) int {
 	t.Helper()
 	rounds, err := strconv.Atoi(os.Getenv("PAGE_CACHE_ROUNDS"))
@@ -779,7 +857,6 @@ func cacheRounds(t *testing.T, short int) int {
 	return rounds
 }
 
-// Every round runs every kind of write once in a random order and compares all pages after each.
 func TestRandomWritesLeaveNoStalePages(t *testing.T) {
 	for seed := range uint64(4) {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
@@ -819,7 +896,46 @@ func TestRandomWritesLeaveNoStalePages(t *testing.T) {
 	}
 }
 
-// Writers and readers race, then the quiet cache must match the database.
+func TestEverySettingLeavesNoStalePages(t *testing.T) {
+	ctx := t.Context()
+	world := newCacheWorld(t)
+	w := world.writer(1)
+	w.alone = true
+	for _, name := range []string{"new thread", "poll thread", "vote", "react", "room", "chat post", "topic", "releases"} {
+		if err := w.kinds()[name](ctx); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	if _, err := w.post(ctx, store.NewPost{Board: "alt", Subject: "@someone", Body: "@someone"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := world.check(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fields := reflect.TypeFor[board.Settings]()
+	for _, field := range reflect.VisibleFields(fields) {
+		settings := world.db.Settings()
+		switch v := reflect.ValueOf(&settings).Elem().FieldByIndex(field.Index); v.Kind() {
+		case reflect.Bool:
+			v.SetBool(!v.Bool())
+		case reflect.Int:
+			v.SetInt(int64(board.SettingRange(field.Tag.Get("json")).High))
+		default:
+			continue
+		}
+		err := world.db.SaveSettings(ctx, storetest.Admin, settings)
+		if err == nil {
+			_, err = world.db.SaveReleaseSettings(ctx, storetest.Admin, settings.ReleaseSettings)
+		}
+		if err == nil {
+			err = world.check(ctx)
+		}
+		if err != nil {
+			t.Errorf("%s: %v", field.Name, err)
+		}
+	}
+}
+
 func TestParallelWritesLeaveNoStalePages(t *testing.T) {
 	ctx := t.Context()
 	world := newCacheWorld(t)

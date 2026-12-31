@@ -110,7 +110,7 @@ func (c *fragments) invalidate(now uint64) {
 		return
 	}
 	for key, f := range c.byKey {
-		if f.thread == nil || changed.Threads[f.thread.ID] {
+		if f.thread == nil || changed.Threads[f.thread.ID] || changed.Boards[f.thread.Board] {
 			c.size -= f.size
 			delete(c.byKey, key)
 		}

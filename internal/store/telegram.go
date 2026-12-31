@@ -130,30 +130,31 @@ func (s *Store) NewLinkCode(ctx context.Context, by *board.Staff, slug string, t
 // LinkChat spends a code and connects the chat. It returns the board.
 func (s *Store) LinkChat(ctx context.Context, code string, chatID, topicID int64, title string) (board.Board, error) {
 	var b board.Board
-	err := s.tx(ctx, func(tx pgx.Tx) error {
+	err := s.threadsTx(ctx, func(tx pgx.Tx) ([]int64, error) {
 		if topicID != 0 {
 			taken, err := value[bool](ctx, tx, `SELECT EXISTS(SELECT FROM telegram_topics WHERE chat_id=$1 AND topic_id=$2)`, chatID, topicID)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			if taken {
-				return board.Invalid("This topic is already linked to a thread.")
+				return nil, board.Invalid("This topic is already linked to a thread.")
 			}
 		}
 		slug, err := value[string](ctx, tx, `UPDATE telegram_bridges SET chat_id = $2, topic_id = $3, chat_title = $4,
 			link_code = NULL, code_expires_at = NULL
 			WHERE link_code = $1 AND chat_id IS NULL AND code_expires_at > now() RETURNING board`, identity.TokenHash(code), chatID, topicID, title)
 		if isUnique(err) {
-			return board.Invalid("This chat is already linked to another board.")
+			return nil, board.Invalid("This chat is already linked to another board.")
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if _, _, err := chatThread(ctx, tx, slug); err != nil {
-			return err
+		id, changed, err := chatThread(ctx, tx, slug)
+		if err != nil {
+			return nil, err
 		}
 		b, err = getBoard(ctx, tx, slug)
-		return err
+		return append(changed, id), err
 	})
 	return b, err
 }
@@ -222,6 +223,24 @@ func (s *Store) PinnedThreads(ctx context.Context, slug string) ([]board.Thread,
 		WHERE t.board = $1 AND t.archived_at IS NULL AND NOT EXISTS (SELECT FROM telegram_topics WHERE thread_id=t.id AND enabled) AND (t.sticky OR `+linkedToChat+`) ORDER BY t.id DESC`, slug)
 }
 
+type bridgePages struct {
+	ThreadID                 *int64
+	ThreadTopics, RoomTopics bool
+}
+
+func (b bridgePages) change(slug string) (c pageChange) {
+	if b.ThreadID != nil {
+		c.threadIDs = []int64{*b.ThreadID}
+	}
+	if b.ThreadTopics {
+		c.boards = append(c.boards, slug)
+	}
+	if b.RoomTopics {
+		c.boards = append(c.boards, board.RoomsSlug)
+	}
+	return c
+}
+
 func (s *Store) SetBridgeOptions(ctx context.Context, by *board.Staff, slug string, o BridgeOptions) error {
 	if !slices.Contains([]BridgeMedia{MediaAll, MediaImages, MediaNone}, o.Media) {
 		return board.Invalid("Choose which files to send.")
@@ -229,20 +248,23 @@ func (s *Store) SetBridgeOptions(ctx context.Context, by *board.Staff, slug stri
 	if !slices.Contains([]BridgeScope{ScopeCommon, ScopeReplies, ScopeAll, ScopeNone}, o.ToChat) {
 		return board.Invalid("Choose which posts to send to the chat.")
 	}
-	return s.tx(ctx, func(tx pgx.Tx) error {
+	return s.publishTx(ctx, func(tx pgx.Tx) (pageChange, error) {
 		if err := pinChatThread(ctx, tx, slug, o.ThreadID); err != nil {
-			return err
+			return pageChange{}, err
 		}
-		err := mustAffect(tx.Exec(ctx, `UPDATE telegram_bridges SET to_chat = $2, to_board = $3, new_threads = $4,
+		old, err := one[bridgePages](ctx, tx, `UPDATE telegram_bridges b SET to_chat = $2, to_board = $3, new_threads = $4,
 			show_names = $5, media = $6, originals = $7, thread_id = $8,
-			thread_topics=$9, room_topics=$10, now_watching=$11 WHERE board = $1 AND (NOT ($9 OR $10) OR (chat_id IS NOT NULL AND topic_id=0))`,
+			thread_topics=$9, room_topics=$10, now_watching=$11
+			FROM (SELECT board, thread_id, thread_topics, room_topics FROM telegram_bridges WHERE board = $1 FOR UPDATE) old
+			WHERE b.board = old.board AND (NOT ($9 OR $10) OR (b.chat_id IS NOT NULL AND b.topic_id=0))
+			RETURNING old.thread_id, old.thread_topics, old.room_topics`,
 			slug, o.ToChat, o.ToBoard, o.NewThreads, o.ShowNames, o.Media, o.Originals, o.ThreadID,
-			o.ThreadTopics, o.RoomTopics, o.NowWatching && o.RoomTopics))
+			o.ThreadTopics, o.RoomTopics, o.NowWatching && o.RoomTopics)
 		if errors.Is(err, board.ErrNotFound) && (o.ThreadTopics || o.RoomTopics) {
-			return board.Invalid("Link the bot to the General topic of the Telegram group.")
+			return pageChange{}, board.Invalid("Link the bot to the General topic of the Telegram group.")
 		}
 		if isUnique(err) {
-			return board.Invalid("Rooms are already linked to another group.")
+			return pageChange{}, board.Invalid("Rooms are already linked to another group.")
 		}
 		if err == nil {
 			_, err = tx.Exec(ctx, `UPDATE telegram_topics x SET enabled=false FROM threads t
@@ -250,39 +272,42 @@ func (s *Store) SetBridgeOptions(ctx context.Context, by *board.Staff, slug stri
 				AND NOT CASE WHEN t.board='`+board.RoomsSlug+`' THEN $2::boolean ELSE $3::boolean END`, slug, o.RoomTopics, o.ThreadTopics)
 		}
 		if err != nil {
-			return err
+			return pageChange{}, err
 		}
-		thread, _, err := chatThread(ctx, tx, slug)
+		thread, changed, err := chatThread(ctx, tx, slug)
 		if err != nil {
-			return err
+			return pageChange{}, err
 		}
-		return logAction(ctx, tx, by, "Bridge settings", &slug, &thread, fmt.Sprintf("to chat: %s, to board: %s, threads from chat: %s, names: %s, files: %s, originals: %s, thread topics: %s, room topics: %s, Now watching: %s",
+		change := bridgePages{old.ThreadID, old.ThreadTopics != o.ThreadTopics, old.RoomTopics != o.RoomTopics}.change(slug)
+		change.threadIDs = append(append(change.threadIDs, changed...), thread)
+		return change, logAction(ctx, tx, by, "Bridge settings", &slug, &thread, fmt.Sprintf("to chat: %s, to board: %s, threads from chat: %s, names: %s, files: %s, originals: %s, thread topics: %s, room topics: %s, Now watching: %s",
 			o.ToChat, yesNo(o.ToBoard), yesNo(o.NewThreads), yesNo(o.ShowNames), o.Media, yesNo(o.Originals), yesNo(o.ThreadTopics), yesNo(o.RoomTopics), yesNo(o.RoomTopics && o.NowWatching)))
-	})
+	}, func() {})
 }
 
 // Unlink disconnects the chat and drops what was still queued for it.
 func (s *Store) Unlink(ctx context.Context, by *board.Staff, slug string) error {
-	return s.tx(ctx, func(tx pgx.Tx) error {
-		if err := unlink(ctx, tx, slug); err != nil {
-			return err
+	return s.publishTx(ctx, func(tx pgx.Tx) (pageChange, error) {
+		change, err := unlink(ctx, tx, slug)
+		if err != nil {
+			return change, err
 		}
-		return logAction(ctx, tx, by, "Telegram unlinked", &slug, nil, "")
-	})
+		return change, logAction(ctx, tx, by, "Telegram unlinked", &slug, nil, "")
+	}, func() {})
 }
 
-func unlink(ctx context.Context, tx pgx.Tx, slug string) error {
+func unlink(ctx context.Context, tx pgx.Tx, slug string) (pageChange, error) {
 	if _, err := tx.Exec(ctx, `UPDATE telegram_topics SET enabled=false WHERE board=$1 AND enabled`, slug); err != nil {
-		return err
+		return pageChange{}, err
 	}
-	tag, err := tx.Exec(ctx, `DELETE FROM telegram_bridges WHERE board = $1`, slug)
-	if err != nil {
-		return err
+	old, missing := one[bridgePages](ctx, tx, `DELETE FROM telegram_bridges WHERE board = $1 RETURNING thread_id, thread_topics, room_topics`, slug)
+	if missing != nil && !errors.Is(missing, board.ErrNotFound) {
+		return pageChange{}, missing
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM telegram_outbox WHERE board = $1 AND delete_message IS NULL AND topic_action IS DISTINCT FROM 'close'`, slug); err != nil {
-		return err
+		return pageChange{}, err
 	}
-	return mustAffect(tag, nil)
+	return old.change(slug), missing
 }
 
 // MoveChat follows a group that became a supergroup and got a new id.

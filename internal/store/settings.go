@@ -64,21 +64,23 @@ func (s *Store) saveSettings(ctx context.Context, by *board.Staff, settings boar
 	if changes == "" {
 		return nil
 	}
-	return s.publishTx(ctx, func(tx pgx.Tx) error {
+	old := s.Settings()
+	onThreads := settings.MaskMentions != old.MaskMentions || settings.Reactions != old.Reactions || settings.Polls != old.Polls
+	return s.publishTx(ctx, func(tx pgx.Tx) (pageChange, error) {
 		_, err := tx.Exec(ctx, `INSERT INTO settings (data) VALUES ($1) ON CONFLICT (single) DO UPDATE SET data = excluded.data`, settings)
 		if err != nil {
-			return err
+			return pageChange{}, err
 		}
-		if settings.Rooms != s.Settings().Rooms {
+		if settings.Rooms != old.Rooms {
 			if err := toggleRoomTopics(ctx, tx, settings.Rooms); err != nil {
-				return err
+				return pageChange{}, err
 			}
 		}
 		if settings.Rooms {
 			if err := openRooms(ctx, tx); err != nil {
-				return err
+				return pageChange{}, err
 			}
 		}
-		return logAction(ctx, tx, by, "Site settings", nil, nil, changes)
+		return pageChange{allPages: onThreads}, logAction(ctx, tx, by, "Site settings", nil, nil, changes)
 	}, func() { s.settings.Store(&settings) })
 }

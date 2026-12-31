@@ -214,8 +214,7 @@ func lockForReply(ctx context.Context, tx pgx.Tx, b board.Board, n NewPost) erro
 	return nil
 }
 
-// insertPost returns its own thread, the threads it quotes and the threads it pushed into the archive.
-func insertPost(ctx context.Context, tx pgx.Tx, b board.Board, id int64, n NewPost, similar bool) (threadIDs []int64, err error) {
+func insertPost(ctx context.Context, tx pgx.Tx, b board.Board, id int64, n NewPost, similar bool) (changedThreadIDs []int64, err error) {
 	threadID, source, capcode := n.ThreadID, board.SourceWeb, ""
 	if n.Telegram != nil {
 		source = board.SourceTelegram

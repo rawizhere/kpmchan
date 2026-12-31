@@ -67,18 +67,17 @@ func (s *Store) ReleaseArtists(ctx context.Context) ([]board.ReleaseArtist, erro
 		GROUP BY a.id ORDER BY lower(a.name), a.id`)
 }
 
-// listsTx is for writes to releases, which no thread page shows.
 func (s *Store) listsTx(ctx context.Context, fn func(pgx.Tx) error) error {
 	return s.threadsTx(ctx, func(tx pgx.Tx) ([]int64, error) { return nil, fn(tx) })
 }
 
 // Keep state for artists absent from shown, since the form did not list them.
 func (s *Store) SetReleaseArtists(ctx context.Context, by *board.Staff, shown, enabled []int64) error {
-	return s.listsTx(ctx, func(tx pgx.Tx) error {
+	return s.txIfChanged(ctx, func(tx pgx.Tx) (bool, []int64, error) {
 		changed, err := column[bool](ctx, tx, `UPDATE release_artists SET enabled = NOT enabled
 			WHERE id = ANY($1) AND enabled <> (id = ANY($2)) RETURNING enabled`, shown, enabled)
 		if err != nil || len(changed) == 0 {
-			return err
+			return false, nil, err
 		}
 		on := 0
 		for _, enabled := range changed {
@@ -86,7 +85,7 @@ func (s *Store) SetReleaseArtists(ctx context.Context, by *board.Staff, shown, e
 				on++
 			}
 		}
-		return logAction(ctx, tx, by, "Release artists", nil, nil, fmt.Sprintf("on: %d, off: %d", on, len(changed)-on))
+		return true, nil, logAction(ctx, tx, by, "Release artists", nil, nil, fmt.Sprintf("on: %d, off: %d", on, len(changed)-on))
 	})
 }
 
