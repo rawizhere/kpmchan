@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/rawizhere/pabochan/internal/board"
 )
 
@@ -40,24 +38,25 @@ func (s *Store) Expire(ctx context.Context) error {
 }
 
 func (s *Store) dropOldThreads(ctx context.Context) error {
-	return s.txIfChanged(ctx, func(tx pgx.Tx) (bool, []int64, error) {
+	return s.pagesTx(ctx, func(tx *pageTx) error {
 		ids, err := column[int64](ctx, tx, `SELECT id FROM threads WHERE archived_at < now() - interval '7 days' AND board <> '`+board.RoomsSlug+`'`)
+		tx.threads(ids...)
 		if err != nil || len(ids) == 0 {
-			return false, nil, err
+			return err
 		}
-		linked, err := lockForDelete(ctx, tx, ids)
-		if err != nil {
-			return false, nil, err
+		if err := lockForDelete(ctx, tx, ids); err != nil {
+			return err
 		}
 		_, err = tx.Exec(ctx, `DELETE FROM threads WHERE id = ANY($1)`, ids)
-		return true, append(linked, ids...), err
+		return err
 	})
 }
 
 func (s *Store) archiveIdleRooms(ctx context.Context) error {
-	err := s.txIfChanged(ctx, func(tx pgx.Tx) (bool, []int64, error) {
+	err := s.pagesTx(ctx, func(tx *pageTx) error {
 		ids, err := column[int64](ctx, tx, archiveRooms(`NOT t.sticky AND greatest(r.active_at, t.bumped_at) < now() - make_interval(hours => $1)`), s.Settings().RoomHours)
-		return len(ids) > 0, ids, err
+		tx.threads(ids...)
+		return err
 	})
 	if err != nil {
 		return fmt.Errorf("archive idle rooms: %w", err)

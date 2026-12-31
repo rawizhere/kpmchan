@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/rawizhere/pabochan/internal/board"
 )
 
@@ -20,18 +18,18 @@ func readBoards(ctx context.Context, q querier) ([]board.Board, error) {
 }
 
 // Serialize changes so an older snapshot cannot replace a newer board list.
-func (s *Store) changeBoards(ctx context.Context, change func(pgx.Tx) (pageChange, error)) error {
+func (s *Store) changeBoards(ctx context.Context, change func(*pageTx) error) error {
 	s.saving.Lock()
 	defer s.saving.Unlock()
-	var boards []board.Board
-	return s.publishTx(ctx, func(tx pgx.Tx) (pageChange, error) {
-		changed, err := change(tx)
-		if err != nil {
-			return changed, err
+	return s.pagesTx(ctx, func(tx *pageTx) error {
+		if err := change(tx); err != nil {
+			return err
 		}
-		boards, err = readBoards(ctx, tx)
-		return changed, err
-	}, func() { s.boards.Store(&boards) })
+		tx.lists()
+		boards, err := readBoards(ctx, tx)
+		tx.publish = func() { s.boards.Store(&boards) }
+		return err
+	})
 }
 
 func (s *Store) Board(ctx context.Context, slug string) (board.Board, error) {
@@ -46,16 +44,16 @@ func (s *Store) CreateBoard(ctx context.Context, by *board.Staff, b board.Board)
 	if err := b.Validate(); err != nil {
 		return err
 	}
-	return s.changeBoards(ctx, func(tx pgx.Tx) (pageChange, error) {
+	return s.changeBoards(ctx, func(tx *pageTx) error {
 		_, err := tx.Exec(ctx, `INSERT INTO boards (`+boardColumns+`)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`, boardValues(b)...)
 		if isUnique(err) {
-			return pageChange{}, board.Invalid("A board with this address already exists.")
+			return board.Invalid("A board with this address already exists.")
 		}
 		if err != nil {
-			return pageChange{}, err
+			return err
 		}
-		return pageChange{}, logAction(ctx, tx, by, "Board created", &b.Slug, nil, b.Title)
+		return logAction(ctx, tx, by, "Board created", &b.Slug, nil, b.Title)
 	})
 }
 
@@ -63,20 +61,23 @@ func (s *Store) UpdateBoard(ctx context.Context, by *board.Staff, b board.Board)
 	if err := b.Validate(); err != nil {
 		return err
 	}
-	return s.changeBoards(ctx, func(tx pgx.Tx) (pageChange, error) {
+	return s.changeBoards(ctx, func(tx *pageTx) error {
 		wasStaffOnly, err := value[bool](ctx, tx, `UPDATE boards b SET title = $2, description = $3, position = $4,
 			accent = $5, bump_limit = $6, thread_limit = $7, max_files = $8, nsfw = $9, read_only = $10, staff_only = $11
 			FROM (SELECT slug, staff_only FROM boards WHERE slug = $1 FOR UPDATE) old
 			WHERE b.slug = old.slug RETURNING old.staff_only`, boardValues(b)...)
 		if err != nil {
-			return pageChange{}, err
+			return err
 		}
 		if b.StaffOnly {
-			if _, err := unlink(ctx, tx, b.Slug); err != nil && !errors.Is(err, board.ErrNotFound) {
-				return pageChange{}, err
+			if err := unlink(ctx, tx, b.Slug); err != nil && !errors.Is(err, board.ErrNotFound) {
+				return err
 			}
 		}
-		return pageChange{allPages: b.StaffOnly != wasStaffOnly}, logAction(ctx, tx, by, "Board settings", &b.Slug, nil, "")
+		if b.StaffOnly != wasStaffOnly {
+			tx.everyPage()
+		}
+		return logAction(ctx, tx, by, "Board settings", &b.Slug, nil, "")
 	})
 }
 

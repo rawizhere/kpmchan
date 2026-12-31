@@ -304,10 +304,10 @@ func (s *Store) Search(ctx context.Context, slug string, threadID, before int64,
 
 // UpdateThreadOP updates a thread's subject, opening post body and optional cover file.
 func (s *Store) UpdateThreadOP(ctx context.Context, by *board.Staff, slug string, threadID int64, subject, body string, file *Attachment, removeFiles bool) error {
-	return s.threadsTx(ctx, func(tx pgx.Tx) ([]int64, error) {
-		changed := []int64{threadID}
+	return s.pagesTx(ctx, func(tx *pageTx) error {
+		tx.threads(threadID)
 		if err := mustAffect(tx.Exec(ctx, `UPDATE threads SET subject = CASE WHEN `+s.visibleText("subject")+` = $3 THEN subject ELSE $3 END WHERE id = $1 AND board = $2`, threadID, slug, subject)); err != nil {
-			return nil, err
+			return err
 		}
 		old, err := one[struct {
 			Body  string
@@ -317,42 +317,41 @@ func (s *Store) UpdateThreadOP(ctx context.Context, by *board.Staff, slug string
  (sticker_id <> '')::int + CASE WHEN $2 THEN 1 WHEN $3 THEN 0 ELSE (SELECT count(*) FROM post_files WHERE post_id=$1) END AS media
  FROM posts WHERE id=$1 FOR UPDATE`, threadID, file != nil, removeFiles)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if err := board.CheckText(true, subject, body, old.Media); err != nil {
-			return nil, err
+			return err
 		}
 		if old.Body != body {
 			nodes := markup.Parse(body)
 			rolls := markup.EditRolls(nodes, old.Body, old.Rolls)
 			if _, err := tx.Exec(ctx, `UPDATE posts SET body=$2, rolls=$3 WHERE id=$1`, threadID, body, rolls); err != nil {
-				return nil, err
+				return err
 			}
 			unlinked, err := column[int64](ctx, tx, `WITH gone AS (DELETE FROM post_links WHERE source=$1 RETURNING target)
 				SELECT DISTINCT p.thread_id FROM gone JOIN posts p ON p.id = gone.target`, threadID)
 			if err != nil {
-				return nil, err
+				return err
 			}
-			linked, err := writeLinks(ctx, tx, threadID, slug, nodes)
-			if err != nil {
-				return nil, err
+			tx.threads(unlinked...)
+			if err := writeLinks(ctx, tx, threadID, slug, nodes); err != nil {
+				return err
 			}
-			changed = append(append(changed, unlinked...), linked...)
 		}
 		if file != nil || removeFiles {
 			if _, err := tx.Exec(ctx, `DELETE FROM post_files WHERE post_id = $1`, threadID); err != nil {
-				return nil, err
+				return err
 			}
 			if file != nil {
 				if err := attachFiles(ctx, tx, threadID, []Attachment{*file}, s.Settings().SimilarBans); err != nil {
-					return nil, err
+					return err
 				}
 			}
 			if _, err := tx.Exec(ctx, `UPDATE threads SET file_count = (SELECT count(*) FROM post_files pf JOIN posts p ON p.id = pf.post_id WHERE p.thread_id = $1) WHERE id = $1`, threadID); err != nil {
-				return nil, err
+				return err
 			}
 		}
-		return changed, logAction(ctx, tx, by, "Chat thread appearance", &slug, &threadID, subject)
+		return logAction(ctx, tx, by, "Chat thread appearance", &slug, &threadID, subject)
 	})
 }
 

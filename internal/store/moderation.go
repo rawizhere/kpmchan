@@ -79,32 +79,32 @@ func (s *Store) Moderate(ctx context.Context, by *board.Staff, postID int64, v V
 		return nil, err
 	}
 	var removed []Removed
-	err := s.txIfChanged(ctx, func(tx pgx.Tx) (found bool, changed []int64, err error) {
+	err := s.pagesTx(ctx, func(tx *pageTx) error {
 		t, err := one[target](ctx, tx, `SELECT t.board, p.thread_id, p.actor
 			FROM posts p JOIN threads t ON t.id = p.thread_id WHERE p.id = $1`, postID)
 		if err != nil {
-			return false, nil, err
+			return err
 		}
 		if by.RoleOn(t.Board) < v.minimumRole() {
-			return false, nil, board.ErrForbidden
+			return board.ErrForbidden
 		}
 		if (v.BanFor > 0 || v.DeleteAll) && t.Actor == nil {
-			return false, nil, noAuthorOnPost
+			return noAuthorOnPost
 		}
 		if v.BanFor > 0 {
 			if err := ban(ctx, tx, by, t, postID, v); err != nil {
-				return false, nil, err
+				return err
 			}
 		}
 		if v.BanFiles {
-			if changed, err = banFiles(ctx, tx, by, t.Board, postID); err != nil {
-				return false, nil, err
+			if err := banFiles(ctx, tx, by, t.Board, postID); err != nil {
+				return err
 			}
 		}
-		var touched []int64
-		removed, touched, err = applyDelete(ctx, tx, by, t, postID, v)
-		changed = append(changed, touched...)
-		return len(changed) > 0, changed, err
+		// A verdict without a deletion or a file ban changes no page.
+		tx.threads()
+		removed, err = applyDelete(ctx, tx, by, t, postID, v)
+		return err
 	})
 	return removed, err
 }
@@ -125,70 +125,73 @@ func ban(ctx context.Context, tx pgx.Tx, by *board.Staff, t target, postID int64
 }
 
 // banFiles forbids the files of a post and takes them out of every other post.
-func banFiles(ctx context.Context, tx pgx.Tx, by *board.Staff, slug string, postID int64) (threadIDs []int64, err error) {
+func banFiles(ctx context.Context, tx *pageTx, by *board.Staff, slug string, postID int64) error {
 	ids, err := column[int64](ctx, tx, `UPDATE files SET touched_at = '-infinity'
 		WHERE id IN (SELECT file_id FROM post_files WHERE post_id = $1) RETURNING id`, postID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO banned_files (sha256, created_by, fingerprint) SELECT sha256, $2, fingerprint FROM files WHERE id = ANY($1)
 		ON CONFLICT DO NOTHING`, ids, by.Name)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if threadIDs, err = detachFiles(ctx, tx, ids); err != nil {
-		return nil, err
+	if err := detachFiles(ctx, tx, ids); err != nil {
+		return err
 	}
-	return threadIDs, logAction(ctx, tx, by, "Files banned", &slug, &postID, fmt.Sprintf("files: %d", len(ids)))
+	return logAction(ctx, tx, by, "Files banned", &slug, &postID, fmt.Sprintf("files: %d", len(ids)))
 }
 
-func detachFiles(ctx context.Context, tx pgx.Tx, ids []int64) (threadIDs []int64, err error) {
+func detachFiles(ctx context.Context, tx *pageTx, ids []int64) error {
 	threads, err := column[int64](ctx, tx, `WITH gone AS (DELETE FROM post_files WHERE file_id = ANY($1) RETURNING post_id)
 		SELECT DISTINCT p.thread_id FROM gone JOIN posts p ON p.id = gone.post_id`, ids)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return threads, recount(ctx, tx, threads)
+	tx.threads(threads...)
+	return recount(ctx, tx, threads)
 }
 
-func applyDelete(ctx context.Context, tx pgx.Tx, by *board.Staff, t target, postID int64, v Verdict) (removed []Removed, threadIDs []int64, err error) {
+func applyDelete(ctx context.Context, tx *pageTx, by *board.Staff, t target, postID int64, v Verdict) (removed []Removed, err error) {
 	ids := []int64{postID}
 	switch {
 	case v.DeleteAll:
 		ids, err = column[int64](ctx, tx, `SELECT p.id FROM posts p JOIN threads t ON t.id = p.thread_id
 			WHERE p.actor = $1 AND ($2 OR t.board = $3)`, t.Actor, v.Global, t.Board)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	case !v.Delete:
-		return nil, nil, nil
+		return nil, nil
 	}
 	if err := logAction(ctx, tx, by, "Deletion", &t.Board, &postID, fmt.Sprintf("posts: %d", len(ids))); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	return deletePosts(ctx, tx, ids)
 }
 
-func lockForDelete(ctx context.Context, tx pgx.Tx, ids []int64) (linkedThreadIDs []int64, err error) {
+// lockForDelete also names the threads that quote these posts or are quoted by them.
+func lockForDelete(ctx context.Context, tx *pageTx, ids []int64) error {
 	for _, lock := range []string{
 		`SELECT FROM threads WHERE id IN (SELECT thread_id FROM posts WHERE id = ANY($1)) ORDER BY id FOR UPDATE`,
 		`SELECT FROM posts WHERE id = ANY($1) OR thread_id = ANY($1) ORDER BY id FOR UPDATE`,
 	} {
 		if _, err := tx.Exec(ctx, lock, ids); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return column[int64](ctx, tx, `WITH gone AS (SELECT id FROM posts WHERE id = ANY($1) OR thread_id = ANY($1)),
+	linked, err := column[int64](ctx, tx, `WITH gone AS (SELECT id FROM posts WHERE id = ANY($1) OR thread_id = ANY($1)),
 		linked AS (SELECT target AS id FROM post_links JOIN gone ON gone.id = source
 			UNION SELECT source FROM post_links JOIN gone ON gone.id = target)
 		SELECT DISTINCT thread_id FROM posts JOIN linked USING (id)`, ids)
+	tx.threads(linked...)
+	return err
 }
 
 // deletePosts removes posts, threads for OP deletions, and Telegram copies after waiting for PartSent locks.
-func deletePosts(ctx context.Context, tx pgx.Tx, ids []int64) (removed []Removed, threadIDs []int64, err error) {
-	linked, err := lockForDelete(ctx, tx, ids)
-	if err != nil {
-		return nil, nil, err
+func deletePosts(ctx context.Context, tx *pageTx, ids []int64) (removed []Removed, err error) {
+	if err := lockForDelete(ctx, tx, ids); err != nil {
+		return nil, err
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO telegram_outbox (board, chat_id, topic_id, delete_message)
 		SELECT t.board, m.chat_id, 0, m.message_id FROM telegram_messages m
@@ -198,14 +201,14 @@ func deletePosts(ctx context.Context, tx pgx.Tx, ids []int64) (removed []Removed
             SELECT FROM telegram_topics x WHERE x.thread_id=p.thread_id
             AND x.chat_id=m.chat_id AND x.topic_id=m.topic_id))`, ids)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	removed, err = list[Removed](ctx, tx, `DELETE FROM posts WHERE id = ANY($1) RETURNING id AS post_id, thread_id`, ids)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM threads WHERE id = ANY($1)`, ids); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	threads := make([]int64, len(removed))
 	for i, r := range removed {
@@ -213,7 +216,8 @@ func deletePosts(ctx context.Context, tx pgx.Tx, ids []int64) (removed []Removed
 	}
 	slices.Sort(threads)
 	threads = slices.Compact(threads)
-	return removed, append(linked, threads...), recount(ctx, tx, threads)
+	tx.threads(threads...)
+	return removed, recount(ctx, tx, threads)
 }
 
 func recount(ctx context.Context, tx pgx.Tx, threads []int64) error {
@@ -255,7 +259,7 @@ func (s *Store) CanDeleteOwn(ctx context.Context, p board.Post, t board.Thread, 
 // DeleteOwn lets the author remove a fresh post from the same browser.
 func (s *Store) DeleteOwn(ctx context.Context, postID int64, poster []byte) ([]Removed, error) {
 	var removed []Removed
-	err := s.threadsTx(ctx, func(tx pgx.Tx) (changed []int64, err error) {
+	err := s.pagesTx(ctx, func(tx *pageTx) error {
 		p, err := one[struct {
 			Own       bool
 			CreatedAt time.Time
@@ -264,34 +268,35 @@ func (s *Store) DeleteOwn(ctx context.Context, postID int64, poster []byte) ([]R
 		}](ctx, tx, `SELECT coalesce(p.poster = $2, false) AS own, p.created_at, t.post_count, p.id = t.id AS is_op
 			FROM posts p JOIN threads t ON t.id = p.thread_id WHERE p.id = $1 FOR UPDATE OF t`, postID, poster)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if err = selfDeleteError(p.Own, p.CreatedAt, p.IsOP, p.PostCount); err != nil {
-			return nil, err
+			return err
 		}
-		removed, changed, err = deletePosts(ctx, tx, []int64{postID})
-		return changed, err
+		removed, err = deletePosts(ctx, tx, []int64{postID})
+		return err
 	})
 	return removed, err
 }
 
 // SetThreadFlags pins or locks a thread.
 func (s *Store) SetThreadFlags(ctx context.Context, by *board.Staff, threadID int64, sticky, locked bool) error {
-	return s.threadsTx(ctx, func(tx pgx.Tx) ([]int64, error) {
+	return s.pagesTx(ctx, func(tx *pageTx) error {
 		slug, err := value[string](ctx, tx, `SELECT board FROM threads WHERE id = $1 FOR UPDATE`, threadID)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if by.RoleOn(slug) < board.Moderator {
-			return nil, board.ErrForbidden
+			return board.ErrForbidden
 		}
 		sticky, err = value[bool](ctx, tx, `UPDATE threads SET sticky = CASE WHEN board='`+board.RoomsSlug+`' THEN sticky ELSE $2 END,
  locked = $3 WHERE id = $1 RETURNING sticky`, threadID, sticky, locked)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		detail := fmt.Sprintf("sticky: %s, locked: %s", yesNo(sticky), yesNo(locked))
-		return []int64{threadID}, logAction(ctx, tx, by, "Thread settings", &slug, &threadID, detail)
+		tx.threads(threadID)
+		return logAction(ctx, tx, by, "Thread settings", &slug, &threadID, detail)
 	})
 }
 

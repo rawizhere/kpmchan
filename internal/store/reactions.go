@@ -21,13 +21,14 @@ func (s *Store) Reactions(ctx context.Context, id int64) ([]board.Reaction, erro
 }
 
 func (s *Store) withLockedOpenPost(ctx context.Context, id int64, vote func(pgx.Tx) error) error {
-	return s.threadsTx(ctx, func(tx pgx.Tx) ([]int64, error) {
+	return s.pagesTx(ctx, func(tx *pageTx) error {
 		threadID, err := value[int64](ctx, tx, `SELECT p.thread_id FROM posts p JOIN threads t ON t.id=p.thread_id
    WHERE p.id=$1 AND NOT t.locked AND t.archived_at IS NULL FOR UPDATE OF p`, id)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		return []int64{threadID}, vote(tx)
+		tx.threads(threadID)
+		return vote(tx)
 	})
 }
 
@@ -78,27 +79,28 @@ func (s *Store) ChatReactions(ctx context.Context, chatID, messageID int64, acto
 	if !s.Settings().Reactions || messageID <= 0 {
 		return post, nil
 	}
-	err := s.txIfChanged(ctx, func(tx pgx.Tx) (bool, []int64, error) {
+	err := s.pagesTx(ctx, func(tx *pageTx) error {
+		tx.threads()
 		var err error
 		post, err = one[board.Link](ctx, tx, `SELECT p.id AS post_id, p.thread_id, t.board FROM telegram_messages m JOIN posts p ON p.id=m.post_id
    JOIN threads t ON t.id=p.thread_id JOIN telegram_routes b ON b.thread_id=t.id AND b.chat_id=m.chat_id AND b.topic_id=m.topic_id
    WHERE m.chat_id=$1 AND m.message_id=$2 AND b.to_board
    AND ($3 OR t.board <> '`+board.RoomsSlug+`') FOR UPDATE OF p`, chatID, messageID, s.Settings().Rooms)
 		if errors.Is(err, board.ErrNotFound) {
-			return false, nil, nil
+			return nil
 		}
 		if err != nil {
-			return false, nil, err
+			return err
 		}
 		if _, err = tx.Exec(ctx, `DELETE FROM post_reactions WHERE post_id=$1 AND message_id=$2
     AND (actor=$3 OR length($3::bytea)=0 OR length(actor)=0)`, post.PostID, messageID, actor); err != nil {
-			return false, nil, err
+			return err
 		}
 		var bot string
 		if len(actor) == 0 {
 			bot, err = value[string](ctx, tx, `SELECT bot_reaction FROM telegram_messages WHERE chat_id=$1 AND message_id=$2`, chatID, messageID)
 			if err != nil {
-				return false, nil, err
+				return err
 			}
 		}
 		for emoji, n := range counts {
@@ -110,10 +112,11 @@ func (s *Store) ChatReactions(ctx context.Context, chatID, messageID int64, acto
 			}
 			if _, err = tx.Exec(ctx, `INSERT INTO post_reactions(post_id,message_id,actor,emoji,votes)
      VALUES($1,$2,$3,$4,$5)`, post.PostID, messageID, actor, emoji, n); err != nil {
-				return false, nil, err
+				return err
 			}
 		}
-		return true, []int64{post.ThreadID}, nil
+		tx.threads(post.ThreadID)
+		return nil
 	})
 	return post, err
 }

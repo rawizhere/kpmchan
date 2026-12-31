@@ -43,19 +43,19 @@ func (s *Store) SetTopic(ctx context.Context, by *board.Staff, topic Topic, enab
 	if by.RoleOn(topic.Board) < board.Moderator {
 		return board.ErrForbidden
 	}
-	return s.threadsTx(ctx, func(tx pgx.Tx) ([]int64, error) {
+	return s.pagesTx(ctx, func(tx *pageTx) error {
 		slug, err := value[string](ctx, tx, `SELECT b.board FROM threads t JOIN telegram_bridges b ON `+topicHost+`
 			WHERE t.id=$1 AND t.board=$2 AND b.chat_id=$3
 			AND (NOT $4 OR (NOT t.locked AND t.archived_at IS NULL)) FOR UPDATE OF t,b`, topic.ThreadID, topic.Board, topic.ChatID, enabled)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		created, err := value[bool](ctx, tx, `SELECT NOT EXISTS(SELECT FROM telegram_topics WHERE thread_id=$1 AND topic_id=$2 AND chat_id=$3)`, topic.ThreadID, topic.TopicID, topic.ChatID)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if created && !enabled {
-			return nil, board.ErrNotFound
+			return board.ErrNotFound
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO telegram_topics(thread_id,board,chat_id,topic_id,enabled)
 			VALUES($1,$2,$3,$4,$5)
@@ -66,16 +66,17 @@ func (s *Store) SetTopic(ctx context.Context, by *board.Staff, topic Topic, enab
 			widget_message=CASE WHEN telegram_topics.topic_id=excluded.topic_id AND telegram_topics.chat_id=excluded.chat_id THEN telegram_topics.widget_message END,
 			widget_pinned=telegram_topics.widget_pinned AND telegram_topics.topic_id=excluded.topic_id AND telegram_topics.chat_id=excluded.chat_id`, topic.ThreadID, slug, topic.ChatID, topic.TopicID, enabled)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if created {
 			_, err = tx.Exec(ctx, `INSERT INTO telegram_outbox(board,chat_id,topic_id,post_id,media,originals)
 				SELECT board,chat_id,topic_id,thread_id,media,originals FROM telegram_routes WHERE thread_id=$1 AND dedicated AND to_chat<>'none'`, topic.ThreadID)
 			if err != nil {
-				return nil, err
+				return err
 			}
 		}
-		return []int64{topic.ThreadID}, logAction(ctx, tx, by, "Telegram topic", &topic.Board, &topic.ThreadID, yesNo(enabled))
+		tx.threads(topic.ThreadID)
+		return logAction(ctx, tx, by, "Telegram topic", &topic.Board, &topic.ThreadID, yesNo(enabled))
 	})
 }
 
@@ -93,13 +94,14 @@ func (s *Store) topicBridge(ctx context.Context, chatID, topicID int64) (Bridge,
 
 func (s *Store) BreakTopic(ctx context.Context, d Delivery) (bool, error) {
 	var found bool
-	err := s.txIfChanged(ctx, func(tx pgx.Tx) (bool, []int64, error) {
+	err := s.pagesTx(ctx, func(tx *pageTx) error {
 		ids, err := column[int64](ctx, tx, `WITH broken AS (
 			UPDATE telegram_topics SET broken=true WHERE chat_id=$1 AND topic_id=$2 RETURNING thread_id
 			) , discarded AS (DELETE FROM telegram_outbox WHERE chat_id=$1 AND topic_id=$2 AND delete_message IS NULL
 			AND EXISTS (SELECT FROM broken)) SELECT thread_id FROM broken`, d.ChatID, d.TopicID)
 		found = len(ids) > 0
-		return found, ids, err
+		tx.threads(ids...)
+		return err
 	})
 	return found, err
 }

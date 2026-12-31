@@ -23,7 +23,7 @@ A server-rendered imageboard. Go standard library HTTP, templ, pgx, plain CSS an
 
 ## Rules
 
-- Writes that change what a page shows must go through `Store.threadsTx` or `Store.txIfChanged` with every changed thread listed, linked threads too. A write that changes every thread of a board goes through `Store.publishTx` with `pageChange.boards`. `pageChange.allPages` drops every page: use it only when neither can be listed, and add the reason to `rules_test.go`. A new kind of write also goes into `kinds` in `cache_random_test.go`. Never raise `Store.changes` directly, call `Store.invalidate`. The page cache in `internal/web/cache.go` depends on it.
+- Writes that change what a page shows must go through `Store.pagesTx` and name the pages on its `pageTx`: `threads(ids...)` for every changed thread, linked threads too (no ids: nothing changed), `lists()` when only the pages outside threads changed, `board(slug)` for every thread of a board. `everyPage()` drops every page: use it only when the pages cannot be named, and add the reason to `rules_test.go`. A write that names nothing drops every page too. Helpers that take a `*pageTx` name their own pages. A new kind of write also goes into `kinds` in `cache_random_test.go`. Never raise `Store.changes` directly, call `Store.invalidate`. The page cache in `internal/web/cache.go` depends on it.
 - Rules about a new post go into `posting.Check`, so the site and Telegram share them. Writes to an open room go through the commands of `rooms.Service`, which update every viewer.
 - The app runs as one instance: the page cache, live updates, captchas and rate limiters are in memory.
 - Never edit a migration that has been deployed. Add a new one.

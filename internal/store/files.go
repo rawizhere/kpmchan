@@ -18,20 +18,21 @@ func (s *Store) SaveFile(ctx context.Context, f board.File, keep func() error) (
 		return 0, err
 	}
 	var saved fileRecord
-	err = s.txIfChanged(ctx, func(tx pgx.Tx) (changed bool, threadIDs []int64, err error) {
+	err = s.pagesTx(ctx, func(tx *pageTx) (err error) {
+		tx.threads()
 		saved, err = recordFile(ctx, tx, ticket, f)
 		if err != nil {
-			return false, nil, err
+			return err
 		}
 		if err := checkFileBan(ctx, tx, []int64{saved.ID}, f.OriginalSHA, s.Settings().SimilarBans); err != nil {
-			return false, nil, err
+			return err
 		}
 		if saved.Changed {
-			if threadIDs, err = threadsWithLockedFiles(ctx, tx, []int64{saved.ID}); err != nil {
-				return false, nil, err
+			if err := nameThreadsWithFiles(ctx, tx, []int64{saved.ID}); err != nil {
+				return err
 			}
 		}
-		return len(threadIDs) > 0, threadIDs, keep()
+		return keep()
 	})
 	return saved.ID, err
 }
@@ -51,8 +52,11 @@ type fileRecord struct {
 	Changed bool
 }
 
-func threadsWithLockedFiles(ctx context.Context, tx pgx.Tx, ids []int64) (threadIDs []int64, err error) {
-	return column[int64](ctx, tx, `SELECT DISTINCT p.thread_id FROM post_files pf JOIN posts p ON p.id = pf.post_id WHERE pf.file_id = ANY($1)`, ids)
+// nameThreadsWithFiles needs the files locked, or a new post could slip past it.
+func nameThreadsWithFiles(ctx context.Context, tx *pageTx, ids []int64) error {
+	threads, err := column[int64](ctx, tx, `SELECT DISTINCT p.thread_id FROM post_files pf JOIN posts p ON p.id = pf.post_id WHERE pf.file_id = ANY($1)`, ids)
+	tx.threads(threads...)
+	return err
 }
 
 func recordFile(ctx context.Context, tx pgx.Tx, ticket int64, f board.File) (fileRecord, error) {

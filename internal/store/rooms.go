@@ -112,7 +112,7 @@ func (s *Store) RoomView(ctx context.Context, id int64, by RoomActor, rows int) 
 	return v, nil
 }
 
-func openRooms(ctx context.Context, tx pgx.Tx) error {
+func openRooms(ctx context.Context, tx *pageTx) error {
 	b := board.RoomsBoard
 	_, err := tx.Exec(ctx, `INSERT INTO boards (`+boardColumns+`)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT DO NOTHING`, boardValues(b)...)
@@ -127,7 +127,7 @@ func openRooms(ctx context.Context, tx pgx.Tx) error {
 	if err != nil {
 		return err
 	}
-	if _, err := insertPost(ctx, tx, b, id, NewPost{Subject: board.SharedRoomName, Body: board.SharedRoomText, Sticky: true}, false); err != nil {
+	if err := insertPost(ctx, tx, b, id, NewPost{Subject: board.SharedRoomName, Body: board.SharedRoomText, Sticky: true}, false); err != nil {
 		return err
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO rooms (id, max_seconds) VALUES ($1, $2)`, id, board.SharedRoomSeconds)
@@ -635,15 +635,16 @@ func archiveRooms(which string) string {
 }
 
 func (s *Store) hostTx(ctx context.Context, id int64, by RoomActor, act func(pgx.Tx) error) error {
-	return s.threadsTx(ctx, func(tx pgx.Tx) ([]int64, error) {
+	return s.pagesTx(ctx, func(tx *pageTx) error {
 		r, err := lockRoom(ctx, tx, id)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if !by.hosts(r.HostPoster) {
-			return nil, board.ErrForbidden
+			return board.ErrForbidden
 		}
-		return []int64{id}, act(tx)
+		tx.threads(id)
+		return act(tx)
 	})
 }
 

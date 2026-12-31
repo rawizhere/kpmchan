@@ -105,39 +105,54 @@ func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
 // Changes grows after every write that can alter a page. Caches of pages compare it.
 func (s *Store) Changes() uint64 { return s.changes.Load() }
 
-func (s *Store) publishTx(ctx context.Context, fn func(pgx.Tx) (pageChange, error), publishBeforeInvalidation func()) error {
-	var change pageChange
-	err := s.runTx(ctx, func(tx pgx.Tx) (err error) {
-		change, err = fn(tx)
-		return err
+// pagesTx runs a write that cached pages may show. The write names the pages through tx, and they are refreshed after the commit.
+func (s *Store) pagesTx(ctx context.Context, fn func(*pageTx) error) error {
+	var tx *pageTx
+	err := s.runTx(ctx, func(inner pgx.Tx) error {
+		// A retry after a deadlock starts with an empty list.
+		tx = &pageTx{Tx: inner}
+		return fn(tx)
 	})
 	if err != nil {
 		return err
 	}
-	publishBeforeInvalidation()
-	s.invalidate(change)
+	if tx.publish != nil {
+		tx.publish()
+	}
+	switch {
+	case !tx.named:
+		s.invalidate(pageChange{allPages: true})
+	case tx.shared || tx.change.allPages || len(tx.change.threadIDs)+len(tx.change.boards) > 0:
+		s.invalidate(tx.change)
+	}
 	return nil
 }
 
-func (s *Store) threadsTx(ctx context.Context, fn func(pgx.Tx) (threadIDs []int64, err error)) error {
-	return s.txIfChanged(ctx, func(tx pgx.Tx) (bool, []int64, error) {
-		threadIDs, err := fn(tx)
-		return true, threadIDs, err
-	})
+// pageTx collects the pages that a write changes. Any change also refreshes the pages shared by threads, such as lists.
+type pageTx struct {
+	pgx.Tx
+	change  pageChange
+	shared  bool
+	publish func()
+	// A write that forgot to name its pages refreshes all of them.
+	named bool
 }
 
-func (s *Store) txIfChanged(ctx context.Context, fn func(pgx.Tx) (changed bool, threadIDs []int64, err error)) error {
-	var changed bool
-	var threadIDs []int64
-	err := s.runTx(ctx, func(tx pgx.Tx) (err error) {
-		changed, threadIDs, err = fn(tx)
-		return err
-	})
-	if err == nil && changed {
-		s.invalidate(pageChange{threadIDs: threadIDs})
-	}
-	return err
+// threads names the changed threads. No ids mean that this part of the write changed none.
+func (tx *pageTx) threads(ids ...int64) {
+	tx.named = true
+	tx.change.threadIDs = append(tx.change.threadIDs, ids...)
 }
+
+// lists names only the pages that belong to no thread.
+func (tx *pageTx) lists() { tx.named, tx.shared = true, true }
+
+func (tx *pageTx) board(slug string) {
+	tx.named = true
+	tx.change.boards = append(tx.change.boards, slug)
+}
+
+func (tx *pageTx) everyPage() { tx.named, tx.change.allPages = true, true }
 
 func (s *Store) invalidate(change pageChange) {
 	s.changeMu.Lock()

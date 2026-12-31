@@ -13,7 +13,7 @@ import (
 
 // These functions write past tx. Each one says why cached pages stay right.
 var pastTx = map[string]string{
-	"publishTx":          "it is the rule itself",
+	"pagesTx":            "it is the rule itself",
 	"CreateAccount":      "accounts are not on cached pages",
 	"SetPassword":        "accounts are not on cached pages",
 	"SetRole":            "accounts are not on cached pages",
@@ -23,7 +23,7 @@ var pastTx = map[string]string{
 	"ReplaceStickers":    "posts keep only the sticker id",
 	"queueUnusedFiles":   "no post has these files",
 	"DropUnusedFiles":    "no post has these files",
-	"CleanMedia":         "it only delays a retry, cleanFile uses tx",
+	"CleanMedia":         "it only delays a retry, cleanFile uses pagesTx",
 	"Login":              "sessions are not on cached pages",
 	"Logout":             "sessions are not on cached pages",
 	"MoveChat":           "chat ids are not on cached pages",
@@ -40,7 +40,7 @@ var pastTx = map[string]string{
 	"SetIcon":            "used by later posts",
 	"GrantPass":          "passes are not on cached pages",
 	"Report":             "reports are not on cached pages",
-	"Expire":             "it only forgets private data, dropOldThreads uses txIfChanged",
+	"Expire":             "it only forgets private data, dropOldThreads uses pagesTx",
 	"EndVideo":           "the room panel is not cached",
 	"AddVideo":           "the room panel is not cached",
 	"AddPlaylist":        "the room panel is not cached",
@@ -54,12 +54,12 @@ var pastTx = map[string]string{
 	"WakeRoom":           "the room panel is not cached",
 	"TouchRooms":         "only upkeep reads it",
 	"SaveWidget":         "only the bot reads it",
-	"txIfChanged":        "raises changes itself",
 	"StartReleaseCheck":  "pages read the status on every view",
 	"FinishReleaseCheck": "pages read the status on every view",
 }
 
 var dropsAllPages = map[string]string{
+	"pagesTx":      "a write that named no pages may have changed any of them",
 	"UpdateBoard":  "staff_only hides links from any thread, and new links do not lock the board they point to",
 	"saveSettings": "masked names, reactions and polls are on the posts of every thread",
 }
@@ -93,6 +93,9 @@ func TestWritesReachThePageCache(t *testing.T) {
 				if !ok {
 					return true
 				}
+				if sel.Sel.Name == "everyPage" {
+					all[fn.Name.Name] = true
+				}
 				if writesPastTx(sel) {
 					past[fn.Name.Name] = true
 				}
@@ -112,7 +115,7 @@ func same(t *testing.T, list string, found map[string]bool, allowed map[string]s
 	t.Helper()
 	for _, name := range slices.Sorted(maps.Keys(found)) {
 		if allowed[name] == "" {
-			t.Errorf("%s is not in %s. Use threadsTx, or add it there with the reason.", name, list)
+			t.Errorf("%s is not in %s. Use pagesTx and name the pages, or add it there with the reason.", name, list)
 		}
 	}
 	for name := range allowed {
