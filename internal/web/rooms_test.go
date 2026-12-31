@@ -4,19 +4,22 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/rawizhere/pabochan/internal/board"
 	"github.com/rawizhere/pabochan/internal/store/storetest"
+	"github.com/rawizhere/pabochan/internal/web/view"
 )
 
 const longVideo = "lllllllllll"
 
-type videos struct{ playlists atomic.Int32 }
+type videos struct{ singles, playlists atomic.Int32 }
 
-func (*videos) Video(_ context.Context, id string) (board.Video, error) {
+func (v *videos) Video(_ context.Context, id string) (board.Video, error) {
+	v.singles.Add(1)
 	if id == longVideo {
 		return board.Video{Video: id, Title: "Long", Seconds: 601}, nil
 	}
@@ -59,6 +62,18 @@ func TestRoomsAreHiddenUntilTurnedOn(t *testing.T) {
 	}
 }
 
+func TestRoomsAreListedWithBoards(t *testing.T) {
+	b := roomSite(t).browser()
+	for path, want := range map[string]string{
+		"/":       `<b class="slug">/rooms/</b>`,
+		"/rooms/": `aria-label="/rooms/ `,
+	} {
+		if !strings.Contains(b.get(path).body, want) {
+			t.Errorf("%s has no %s", path, want)
+		}
+	}
+}
+
 func TestRoomPlaylistHostOnlyEndpoint(t *testing.T) {
 	s := roomSite(t)
 	host, guest := s.browser(), s.browser()
@@ -93,5 +108,72 @@ func TestRoomPlaylistHostOnlyEndpoint(t *testing.T) {
 	}
 	if status, _ := host.post(endpoint, nil, "link", pl); status != http.StatusUnprocessableEntity {
 		t.Errorf("disabled playlist status: %d", status)
+	}
+}
+
+func TestRefusedVideosNeverReachYouTube(t *testing.T) {
+	s := roomSite(t)
+	ctx := t.Context()
+	host, guest := s.browser(), s.browser()
+	link := func(id string) string { return "https://youtu.be/" + id }
+	open := func(options ...string) int64 {
+		t.Helper()
+		status, a := host.post("/rooms/", nil, append([]string{"subject", "s", "link", link("aaaaaaaaaaa"), "max_seconds", "600"}, options...)...)
+		if status != http.StatusCreated {
+			t.Fatal(status, a)
+		}
+		return a.ID
+	}
+	ordinary, hostOnly, noRepeats := open(), open("host_only", "1"), open("repeat_seconds", strconv.Itoa(board.RoomRepeats[len(board.RoomRepeats)-1]))
+	locked, archived, full := open(), open(), open()
+	if err := s.store.SetThreadFlags(ctx, storetest.Admin, locked, false, true); err != nil {
+		t.Fatal(err)
+	}
+	if p := host.form(fmt.Sprintf("/rooms/%d/archive", archived)); p.status != http.StatusOK {
+		t.Fatal(p.status)
+	}
+	for _, id := range []string{"bbbbbbbbbbb", "ccccccccccc", "ddddddddddd"} {
+		if status, a := guest.post(fmt.Sprintf("/rooms/%d/videos", full), nil, "link", link(id)); status != http.StatusCreated {
+			t.Fatal(status, a)
+		}
+	}
+	setPosting := func(open bool) {
+		t.Helper()
+		settings := s.store.Settings()
+		settings.Posting = open
+		if err := s.store.SaveSettings(ctx, storetest.Admin, settings); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		name  string
+		room  int64
+		link  string
+		error string
+		setUp func()
+	}{
+		{"playlist of a guest", ordinary, "https://www.youtube.com/playlist?list=PL1234567890abcdef", "Only the room host can load playlists.", nil},
+		{"host only", hostOnly, link("eeeeeeeeeee"), "Only the host adds videos in this room.", nil},
+		{"repeat", noRepeats, link("aaaaaaaaaaa"), "This video is already in the queue or played recently. The host limits repeats in this room.", nil},
+		{"locked", locked, link("eeeeeeeeeee"), "This thread is locked.", nil},
+		{"archived", archived, link("eeeeeeeeeee"), "This thread is archived. You cannot reply.", nil},
+		{"full queue", full, link("eeeeeeeeeee"), "You have reached the queue limit. Wait until one of your videos starts.", nil},
+		{"posting closed", ordinary, link("eeeeeeeeeee"), "Posting is temporarily closed.", func() { setPosting(false) }},
+	} {
+		if c.setUp != nil {
+			c.setUp()
+		}
+		before := s.youtube.singles.Load() + s.youtube.playlists.Load()
+		status, a := guest.post(fmt.Sprintf("/rooms/%d/videos", c.room), nil, "link", c.link)
+		if want := view.Translate("ru", c.error); status != http.StatusUnprocessableEntity || a.Error != want {
+			t.Errorf("%s: %d %q, want %q", c.name, status, a.Error, want)
+		}
+		if after := s.youtube.singles.Load() + s.youtube.playlists.Load(); after != before {
+			t.Errorf("%s: reached YouTube %d times", c.name, after-before)
+		}
+	}
+	setPosting(true)
+	if status, a := guest.post(fmt.Sprintf("/rooms/%d/videos", ordinary), nil, "link", link("eeeeeeeeeee")); status != http.StatusCreated {
+		t.Fatal(status, a)
 	}
 }

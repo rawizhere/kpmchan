@@ -114,19 +114,19 @@ func (s *Server) postVideo(w http.ResponseWriter, r *http.Request, v *visitor, b
 
 func (s *Server) createVideo(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, id int64, notice *string) (board.Link, error) {
 	ctx := r.Context()
-	n := store.NewPost{Board: b.Slug, ThreadID: id, Staff: v.staff}
+	n := store.NewPost{Board: b.Slug, ThreadID: id, Staff: v.staff, Actor: v.actor, Poster: v.poster}
 	if id == 0 {
 		n.Subject, n.Room = roomOptions(r.PostForm)
 	}
-	submit, err := s.Rooms.Prepare(ctx, s.Posting, &n, v.inRoom(), r.PostFormValue("link"), checked(r.PostForm, "playlist"))
+	submission, err := s.Rooms.Prepare(ctx, s.Posting, n, r.PostFormValue("link"), checked(r.PostForm, "playlist"))
 	if err != nil {
 		return board.Link{}, err
 	}
-	return s.signAndSpendCaptcha(w, r, v, b, &n, func() (board.Link, error) {
+	return s.signAndSpendCaptcha(w, r, v, b, submission.Post, func(signed store.NewPost) (board.Link, error) {
 		if !s.lookups.allow(v.actor) {
 			return board.Link{}, tooManyRequests
 		}
-		result, err := submit()
+		result, err := submission.Send(signed)
 		if err == nil && result.Total > 0 {
 			*notice = view.Format(v.lang, "Added %d of %d videos.", result.Added, result.Total)
 		}

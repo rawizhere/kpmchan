@@ -40,12 +40,6 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request, v *visitor) erro
 			return err
 		}
 	}
-	if !v.staff.CanPost(b) {
-		return board.Invalid("Only moderators can post on this board.")
-	}
-	if !s.Store.Settings().Posting && v.staff.RoleOn(b.Slug) < board.Janitor {
-		return board.Invalid("Posting is temporarily closed.")
-	}
 	return s.receive(w, r, v, b, threadID, sentForm{
 		create: func() (board.Link, error) { return s.create(w, r, v, b, threadID) },
 		path:   func(p board.Link) string { return fmt.Sprintf("/%s/%d#p%d", b.Slug, p.ThreadID, p.PostID) },
@@ -69,6 +63,9 @@ type sentForm struct {
 
 // Scripts get JSON, plain forms get a redirect.
 func (s *Server) receive(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, threadID int64, sent sentForm) error {
+	if err := v.staff.MayPost(b, s.Store.Settings().Posting); err != nil {
+		return err
+	}
 	if err := s.Store.CheckBan(r.Context(), v.actor, b.Slug); err != nil {
 		return err
 	}
@@ -149,8 +146,8 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, v *visitor, b bo
 	if err := s.Posting.Check(r.Context(), n, uploads); err != nil {
 		return board.Link{}, err
 	}
-	return s.signAndSpendCaptcha(w, r, v, b, &n, func() (board.Link, error) {
-		return s.Posting.Create(r.Context(), n, uploads)
+	return s.signAndSpendCaptcha(w, r, v, b, n, func(signed store.NewPost) (board.Link, error) {
+		return s.Posting.Create(r.Context(), signed, uploads)
 	})
 }
 
@@ -170,7 +167,7 @@ func formUploads(r *http.Request) []posting.Upload {
 	return uploads
 }
 
-func (s *Server) signAndSpendCaptcha(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, n *store.NewPost, write func() (board.Link, error)) (board.Link, error) {
+func (s *Server) signAndSpendCaptcha(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, n store.NewPost, write func(signed store.NewPost) (board.Link, error)) (board.Link, error) {
 	var err error
 	if n.Author, n.Tripcode, err = s.author(r); err != nil {
 		return board.Link{}, err
@@ -181,7 +178,7 @@ func (s *Server) signAndSpendCaptcha(w http.ResponseWriter, r *http.Request, v *
 		return board.Link{}, err
 	}
 	n.PassOptional, n.Actor, n.Poster = passOptional, v.actor, v.poster
-	link, err := write()
+	link, err := write(n)
 	if err != nil {
 		s.admission.release(attempt)
 	}

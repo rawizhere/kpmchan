@@ -18,16 +18,21 @@ func (s *Store) SaveFile(ctx context.Context, f board.File, keep func() error) (
 		return 0, err
 	}
 	var saved fileRecord
-	err = s.txIfChanged(ctx, func(tx pgx.Tx) (int64, error) {
-		var err error
+	err = s.pagesTx(ctx, func(tx *pageTx) (err error) {
+		tx.threads()
 		saved, err = recordFile(ctx, tx, ticket, f)
 		if err != nil {
-			return 0, err
+			return err
 		}
 		if err := checkFileBan(ctx, tx, []int64{saved.ID}, f.OriginalSHA, s.Settings().SimilarBans); err != nil {
-			return 0, err
+			return err
 		}
-		return saved.Changed, keep()
+		if saved.Changed {
+			if err := nameThreadsWithFiles(ctx, tx, []int64{saved.ID}); err != nil {
+				return err
+			}
+		}
+		return keep()
 	})
 	return saved.ID, err
 }
@@ -44,7 +49,14 @@ func claimMedia(ctx context.Context, tx pgx.Tx, ticket int64) error {
 
 type fileRecord struct {
 	ID      int64
-	Changed int64
+	Changed bool
+}
+
+// nameThreadsWithFiles needs the files locked, or a new post could slip past it.
+func nameThreadsWithFiles(ctx context.Context, tx *pageTx, ids []int64) error {
+	threads, err := column[int64](ctx, tx, `SELECT DISTINCT p.thread_id FROM post_files pf JOIN posts p ON p.id = pf.post_id WHERE pf.file_id = ANY($1)`, ids)
+	tx.threads(threads...)
+	return err
 }
 
 func recordFile(ctx context.Context, tx pgx.Tx, ticket int64, f board.File) (fileRecord, error) {
@@ -61,7 +73,7 @@ func recordFile(ctx context.Context, tx pgx.Tx, ticket int64, f board.File) (fil
 		RETURNING id, (old.id IS NOT NULL AND
 			(old.width,old.height,old.thumb_ext,old.thumb_width,old.thumb_height,old.duration_ms,old.codec,old.has_audio)
 			IS DISTINCT FROM
-			(new.width,new.height,new.thumb_ext,new.thumb_width,new.thumb_height,new.duration_ms,new.codec,new.has_audio))::int AS changed`,
+			(new.width,new.height,new.thumb_ext,new.thumb_width,new.thumb_height,new.duration_ms,new.codec,new.has_audio)) AS changed`,
 		f.SHA256, f.Kind, f.Ext, f.Size, f.Width, f.Height, f.ThumbExt, f.ThumbWidth, f.ThumbHeight, f.DurationMS, f.Fingerprint, f.Codec, f.HasAudio)
 }
 

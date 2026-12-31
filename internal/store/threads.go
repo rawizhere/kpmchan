@@ -142,12 +142,18 @@ func (s *Store) ThreadPage(ctx context.Context, id int64, number, size int) (boa
 	if number < 0 || number > t.Pages(size) {
 		return t, board.ErrNotFound
 	}
-	if number == 0 {
-		threads := []board.Thread{t}
-		err = s.fillThreads(ctx, threads, size)
-		return threads[0], err
+	clause := "ORDER BY id DESC LIMIT $2"
+	args := []any{[]int64{id}, size}
+	if number > 0 {
+		clause = "ORDER BY id LIMIT $2 OFFSET $3"
+		args = append(args, (number-1)*size)
 	}
-	t.Posts, err = list[board.Post](ctx, s.pool, s.openingAnd(`ORDER BY id LIMIT $2 OFFSET $3`), []int64{id}, size, (number-1)*size)
+	rows, err := s.pool.Query(ctx, s.openingAnd(clause), args...)
+	if err != nil {
+		return t, err
+	}
+	posts := make([]board.Post, 0, min(t.PostCount, size+1))
+	t.Posts, err = pgx.AppendRows(posts, rows, pgx.RowToStructByName[board.Post])
 	if err != nil {
 		return t, err
 	}
@@ -298,7 +304,8 @@ func (s *Store) Search(ctx context.Context, slug string, threadID, before int64,
 
 // UpdateThreadOP updates a thread's subject, opening post body and optional cover file.
 func (s *Store) UpdateThreadOP(ctx context.Context, by *board.Staff, slug string, threadID int64, subject, body string, file *Attachment, removeFiles bool) error {
-	return s.tx(ctx, func(tx pgx.Tx) error {
+	return s.pagesTx(ctx, func(tx *pageTx) error {
+		tx.threads(threadID)
 		if err := mustAffect(tx.Exec(ctx, `UPDATE threads SET subject = CASE WHEN `+s.visibleText("subject")+` = $3 THEN subject ELSE $3 END WHERE id = $1 AND board = $2`, threadID, slug, subject)); err != nil {
 			return err
 		}
@@ -321,9 +328,12 @@ func (s *Store) UpdateThreadOP(ctx context.Context, by *board.Staff, slug string
 			if _, err := tx.Exec(ctx, `UPDATE posts SET body=$2, rolls=$3 WHERE id=$1`, threadID, body, rolls); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, `DELETE FROM post_links WHERE source=$1`, threadID); err != nil {
+			unlinked, err := column[int64](ctx, tx, `WITH gone AS (DELETE FROM post_links WHERE source=$1 RETURNING target)
+				SELECT DISTINCT p.thread_id FROM gone JOIN posts p ON p.id = gone.target`, threadID)
+			if err != nil {
 				return err
 			}
+			tx.threads(unlinked...)
 			if err := writeLinks(ctx, tx, threadID, slug, nodes); err != nil {
 				return err
 			}

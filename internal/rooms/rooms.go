@@ -185,7 +185,7 @@ func (s *Service) announce(r board.Room) bool {
 }
 
 func (s *Service) move(ctx context.Context, r board.Room, now time.Time) error {
-	if r.PlayingID != 0 && (r.Gone || !r.Paused && r.Elapsed >= float64(r.Seconds+playerLag)) {
+	if r.PlayingID != 0 && !r.Paused && r.Elapsed >= float64(r.Seconds+playerLag) {
 		return s.store.EndVideo(ctx, r)
 	}
 	if r.Viewers > 0 {

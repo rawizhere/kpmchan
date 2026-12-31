@@ -7,8 +7,6 @@ import (
 	"os"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/rawizhere/pabochan/internal/board"
 	"github.com/rawizhere/pabochan/internal/media"
 )
@@ -73,7 +71,8 @@ func (s *Store) cleanFile(ctx context.Context, lib *media.Library, old board.Fil
 	if err != nil {
 		return err
 	}
-	return s.tx(ctx, func(tx pgx.Tx) error {
+	return s.pagesTx(ctx, func(tx *pageTx) error {
+		tx.threads()
 		tag, err := tx.Exec(ctx, `SELECT FROM files WHERE id=$1 AND clean_after IS NOT NULL FOR UPDATE`, old.ID)
 		if err != nil || tag.RowsAffected() == 0 {
 			return err
@@ -84,6 +83,9 @@ func (s *Store) cleanFile(ctx context.Context, lib *media.Library, old board.Fil
 			return err
 		}
 		id := saved.ID
+		if err := nameThreadsWithFiles(ctx, tx, []int64{old.ID, id}); err != nil {
+			return err
+		}
 		if id != old.ID {
 			if _, err = tx.Exec(ctx, `UPDATE post_files SET file_id=$1 WHERE file_id=$2`, id, old.ID); err != nil {
 				return err
@@ -107,7 +109,7 @@ func (s *Store) cleanFile(ctx context.Context, lib *media.Library, old board.Fil
 			return err
 		}
 		if banned.RowsAffected() > 0 {
-			if err = detachFiles(ctx, tx, []int64{id}); err != nil {
+			if err := detachFiles(ctx, tx, []int64{id}); err != nil {
 				return err
 			}
 			_, err = tx.Exec(ctx, `UPDATE files SET touched_at='-infinity' WHERE id=$1`, id)

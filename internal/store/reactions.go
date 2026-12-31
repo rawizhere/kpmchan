@@ -20,7 +20,19 @@ func (s *Store) Reactions(ctx context.Context, id int64) ([]board.Reaction, erro
 	return reactionCounts(ctx, s.pool, []int64{id})
 }
 
-// React serializes toggles on a post so a second click removes the previous choice.
+func (s *Store) withLockedOpenPost(ctx context.Context, id int64, vote func(pgx.Tx) error) error {
+	return s.pagesTx(ctx, func(tx *pageTx) error {
+		threadID, err := value[int64](ctx, tx, `SELECT p.thread_id FROM posts p JOIN threads t ON t.id=p.thread_id
+   WHERE p.id=$1 AND NOT t.locked AND t.archived_at IS NULL FOR UPDATE OF p`, id)
+		if err != nil {
+			return err
+		}
+		tx.threads(threadID)
+		return vote(tx)
+	})
+}
+
+// React adds a reaction or removes it on the second click.
 func (s *Store) React(ctx context.Context, id int64, poster []byte, emoji string) error {
 	if !s.Settings().Reactions {
 		return board.ErrForbidden
@@ -28,11 +40,7 @@ func (s *Store) React(ctx context.Context, id int64, poster []byte, emoji string
 	if !board.CanReact(emoji) {
 		return board.Invalid("This reaction does not exist.")
 	}
-	return s.tx(ctx, func(tx pgx.Tx) error {
-		if err := mustAffect(tx.Exec(ctx, `SELECT p.id FROM posts p JOIN threads t ON t.id=p.thread_id
-   WHERE p.id=$1 AND NOT t.locked AND t.archived_at IS NULL FOR UPDATE OF p`, id)); err != nil {
-			return err
-		}
+	return s.withLockedOpenPost(ctx, id, func(tx pgx.Tx) error {
 		old, err := column[string](ctx, tx, `DELETE FROM post_reactions WHERE post_id=$1 AND message_id=0 AND actor=$2 RETURNING emoji`, id, poster)
 		if err != nil {
 			return err
@@ -71,7 +79,8 @@ func (s *Store) ChatReactions(ctx context.Context, chatID, messageID int64, acto
 	if !s.Settings().Reactions || messageID <= 0 {
 		return post, nil
 	}
-	err := s.tx(ctx, func(tx pgx.Tx) error {
+	err := s.pagesTx(ctx, func(tx *pageTx) error {
+		tx.threads()
 		var err error
 		post, err = one[board.Link](ctx, tx, `SELECT p.id AS post_id, p.thread_id, t.board FROM telegram_messages m JOIN posts p ON p.id=m.post_id
    JOIN threads t ON t.id=p.thread_id JOIN telegram_routes b ON b.thread_id=t.id AND b.chat_id=m.chat_id AND b.topic_id=m.topic_id
@@ -106,6 +115,7 @@ func (s *Store) ChatReactions(ctx context.Context, chatID, messageID int64, acto
 				return err
 			}
 		}
+		tx.threads(post.ThreadID)
 		return nil
 	})
 	return post, err

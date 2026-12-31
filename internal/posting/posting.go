@@ -147,9 +147,6 @@ func (s *Service) prepare(ctx context.Context, n *store.NewPost, uploads []Uploa
 	if n.Telegram != nil {
 		return nil
 	}
-	if !settings.Posting && n.Staff.RoleOn(n.Board) < board.Janitor {
-		return board.Invalid("Posting is temporarily closed.")
-	}
 	return s.checkUploads(ctx, n.Board, uploads, settings)
 }
 

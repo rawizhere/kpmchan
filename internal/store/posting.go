@@ -61,7 +61,7 @@ type TelegramOrigin struct {
 // CreatePost applies every posting rule and saves the post in one transaction. It returns the post number.
 func (s *Store) CreatePost(ctx context.Context, n NewPost) (int64, error) {
 	var id int64
-	err := s.tx(ctx, func(tx pgx.Tx) error {
+	err := s.pagesTx(ctx, func(tx *pageTx) error {
 		b, err := s.admitForm(ctx, tx, n)
 		if err != nil {
 			return err
@@ -78,11 +78,11 @@ func (s *Store) CreatePost(ctx context.Context, n NewPost) (int64, error) {
 				return err
 			}
 			if len(n.Videos) > 0 {
-				if _, err := s.enqueueVideos(ctx, tx, id, &id, n, n.Videos, true); err != nil {
+				if _, err := s.enqueueVideos(ctx, tx, id, n, n.Videos, true); err != nil {
 					return err
 				}
 			} else if n.Video != nil {
-				if err := s.enqueueVideo(ctx, tx, id, &id, n); err != nil {
+				if err := s.enqueueVideo(ctx, tx, id, n); err != nil {
 					return err
 				}
 			}
@@ -118,7 +118,7 @@ func (s *Store) admitForm(ctx context.Context, tx pgx.Tx, n NewPost) (board.Boar
 		return b, err
 	}
 	if n.ThreadID != 0 {
-		if err := lockForReply(ctx, tx, b, n); err != nil {
+		if err := checkThread(ctx, tx, n, " FOR UPDATE"); err != nil {
 			return b, err
 		}
 	}
@@ -139,19 +139,15 @@ func (s *Store) admit(ctx context.Context, tx pgx.Tx, b board.Board, n NewPost) 
 		}
 		return nil
 	}
+	settings := s.Settings()
+	if err := n.Staff.MayPost(b, settings.Posting); err != nil {
+		return err
+	}
 	switch {
-	case !n.Staff.CanView(b):
-		return board.ErrNotFound
-	case !n.Staff.CanPost(b):
-		return board.Invalid("Only moderators can post on this board.")
 	case len(n.Files) > b.MaxFiles:
 		return board.Invalid("Too many files.")
 	case n.Staff.RoleOn(b.Slug) >= board.Janitor:
 		return nil
-	}
-	settings := s.Settings()
-	if !settings.Posting {
-		return board.Invalid("Posting is temporarily closed.")
 	}
 	cost := replyCost
 	if n.ThreadID == 0 {
@@ -198,22 +194,20 @@ func checkBan(ctx context.Context, q querier, actor []byte, slug string) error {
 	return board.Banned{Ban: bans[0]}
 }
 
-func lockForReply(ctx context.Context, tx pgx.Tx, b board.Board, n NewPost) error {
-	t, err := one[struct{ Locked, Archived bool }](ctx, tx, `SELECT locked, archived_at IS NOT NULL AS archived FROM threads WHERE id = $1 AND board = $2 FOR UPDATE`,
-		n.ThreadID, b.Slug)
-	switch {
-	case err != nil:
+func checkThread(ctx context.Context, q querier, n NewPost, lock string) error {
+	t, err := one[struct {
+		Locked     bool
+		ArchivedAt *time.Time
+	}](ctx, q, `SELECT locked, archived_at FROM threads WHERE id = $1 AND board = $2`+lock, n.ThreadID, n.Board)
+	if err != nil {
 		return err
-	case t.Archived:
-		return board.Invalid("This thread is archived. You cannot reply.")
-	// A lock on the thread of a chat stops visitors of the site, the chat goes on.
-	case t.Locked && (n.Telegram == nil || n.Telegram.Dedicated) && n.Staff.RoleOn(b.Slug) < board.Moderator:
-		return board.Invalid("This thread is locked.")
 	}
-	return nil
+	// A lock on the thread of a chat stops visitors of the site, the chat goes on.
+	locked := t.Locked && (n.Telegram == nil || n.Telegram.Dedicated)
+	return n.Staff.MayReply(board.Thread{Board: n.Board, Locked: locked, ArchivedAt: t.ArchivedAt})
 }
 
-func insertPost(ctx context.Context, tx pgx.Tx, b board.Board, id int64, n NewPost, similar bool) error {
+func insertPost(ctx context.Context, tx *pageTx, b board.Board, id int64, n NewPost, similar bool) error {
 	threadID, source, capcode := n.ThreadID, board.SourceWeb, ""
 	if n.Telegram != nil {
 		source = board.SourceTelegram
@@ -229,6 +223,7 @@ func insertPost(ctx context.Context, tx pgx.Tx, b board.Board, id int64, n NewPo
 			return err
 		}
 	}
+	tx.threads(threadID)
 	nodes := markup.Parse(n.Body)
 	_, err := tx.Exec(ctx, `INSERT INTO posts
 		(id, thread_id, body, rolls, sage, capcode, author, tripcode, icon, sticker_id, source, actor, poster, by_op)
@@ -258,10 +253,11 @@ func insertPost(ctx context.Context, tx pgx.Tx, b board.Board, id int64, n NewPo
 	return err
 }
 
-func archiveOverflow(ctx context.Context, tx pgx.Tx, b board.Board) error {
-	_, err := tx.Exec(ctx, `UPDATE threads SET archived_at = now() WHERE id IN (
+func archiveOverflow(ctx context.Context, tx *pageTx, b board.Board) error {
+	archived, err := column[int64](ctx, tx, `UPDATE threads SET archived_at = now() WHERE id IN (
 		SELECT t.id FROM threads t WHERE t.board = $1 AND t.archived_at IS NULL AND NOT t.sticky AND NOT `+linkedToChat+`
-		ORDER BY t.bumped_at DESC, t.id DESC OFFSET $2)`, b.Slug, b.ThreadLimit)
+		ORDER BY t.bumped_at DESC, t.id DESC OFFSET $2) RETURNING id`, b.Slug, b.ThreadLimit)
+	tx.threads(archived...)
 	return err
 }
 
@@ -316,13 +312,19 @@ func attachFiles(ctx context.Context, tx pgx.Tx, id int64, files []Attachment, s
 	return err
 }
 
-func writeLinks(ctx context.Context, tx pgx.Tx, id int64, slug string, nodes []markup.Node) error {
+func writeLinks(ctx context.Context, tx *pageTx, id int64, slug string, nodes []markup.Node) error {
 	refs := markup.Refs(nodes)
 	if len(refs) == 0 {
 		return nil
 	}
-	_, err := tx.Exec(ctx, `INSERT INTO post_links (source, target)
-		SELECT $1, p.id FROM posts p JOIN threads t ON t.id = p.thread_id JOIN boards b ON b.slug = t.board
-		WHERE p.id = ANY($2) AND p.id <> $1 AND (NOT b.staff_only OR b.slug = $3)`, id, refs, slug)
+	// The lock waits for a deletion in progress and then skips the deleted post.
+	threads, err := column[int64](ctx, tx, `WITH targets AS (
+  SELECT p.id,p.thread_id FROM posts p JOIN threads t ON t.id=p.thread_id JOIN boards b ON b.slug=t.board
+  WHERE p.id=ANY($2) AND p.id<>$1 AND (NOT b.staff_only OR b.slug=$3)
+  ORDER BY p.id FOR KEY SHARE OF p
+ ), inserted AS (
+  INSERT INTO post_links (source,target) SELECT $1,id FROM targets
+ ) SELECT DISTINCT thread_id FROM targets`, id, refs, slug)
+	tx.threads(threads...)
 	return err
 }

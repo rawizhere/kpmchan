@@ -28,12 +28,28 @@ const (
 	maxTxAttempts    = 3
 )
 
+const changeHistorySize = 64
+
+type pageChange struct {
+	allPages  bool
+	threadIDs []int64
+	boards    []string
+}
+
+type PageChanges struct {
+	AllPages bool
+	Threads  map[int64]bool
+	Boards   map[string]bool
+}
+
 type Store struct {
 	pool     *pgxpool.Pool
 	settings atomic.Pointer[board.Settings]
 	boards   atomic.Pointer[[]board.Board]
 	saving   sync.Mutex
 	changes  atomic.Uint64
+	changeMu sync.Mutex
+	history  [changeHistorySize]pageChange
 }
 
 // Open connects, applies pending migrations and loads settings and boards.
@@ -89,35 +105,83 @@ func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
 // Changes grows after every write that can alter a page. Caches of pages compare it.
 func (s *Store) Changes() uint64 { return s.changes.Load() }
 
-// tx invalidates page fragments after a successful commit.
-func (s *Store) tx(ctx context.Context, fn func(pgx.Tx) error) error {
-	return s.publishTx(ctx, fn, nil)
-}
-
-func (s *Store) publishTx(ctx context.Context, fn func(pgx.Tx) error, publishBeforeInvalidation func()) error {
-	if err := s.runTx(ctx, fn); err != nil {
-		return err
-	}
-	if publishBeforeInvalidation != nil {
-		publishBeforeInvalidation()
-	}
-	return s.afterWrite(1, nil)
-}
-
-func (s *Store) txIfChanged(ctx context.Context, fn func(pgx.Tx) (int64, error)) error {
-	var changed int64
-	err := s.runTx(ctx, func(tx pgx.Tx) (err error) {
-		changed, err = fn(tx)
-		return err
+// pagesTx runs a write that cached pages may show. The write names the pages through tx, and they are refreshed after the commit.
+func (s *Store) pagesTx(ctx context.Context, fn func(*pageTx) error) error {
+	var tx *pageTx
+	err := s.runTx(ctx, func(inner pgx.Tx) error {
+		// A retry after a deadlock starts with an empty list.
+		tx = &pageTx{Tx: inner}
+		return fn(tx)
 	})
-	return s.afterWrite(changed, err)
+	if err != nil {
+		return err
+	}
+	if tx.publish != nil {
+		tx.publish()
+	}
+	switch {
+	case !tx.named:
+		s.invalidate(pageChange{allPages: true})
+	case tx.shared || tx.change.allPages || len(tx.change.threadIDs)+len(tx.change.boards) > 0:
+		s.invalidate(tx.change)
+	}
+	return nil
 }
 
-func (s *Store) afterWrite(rows int64, err error) error {
-	if err == nil && rows > 0 {
-		s.changes.Add(1)
+// pageTx collects the pages that a write changes. Any change also refreshes the pages shared by threads, such as lists.
+type pageTx struct {
+	pgx.Tx
+	change  pageChange
+	shared  bool
+	publish func()
+	// A write that forgot to name its pages refreshes all of them.
+	named bool
+}
+
+// threads names the changed threads. No ids mean that this part of the write changed none.
+func (tx *pageTx) threads(ids ...int64) {
+	tx.named = true
+	tx.change.threadIDs = append(tx.change.threadIDs, ids...)
+}
+
+// lists names only the pages that belong to no thread.
+func (tx *pageTx) lists() { tx.named, tx.shared = true, true }
+
+func (tx *pageTx) board(slug string) {
+	tx.named = true
+	tx.change.boards = append(tx.change.boards, slug)
+}
+
+func (tx *pageTx) everyPage() { tx.named, tx.change.allPages = true, true }
+
+func (s *Store) invalidate(change pageChange) {
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
+	next := s.Changes() + 1
+	s.history[next%changeHistorySize] = change
+	s.changes.Store(next)
+}
+
+func (s *Store) PageChanges(since, through uint64) PageChanges {
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
+	if s.Changes()-since > changeHistorySize || through > s.Changes() {
+		return PageChanges{AllPages: true}
 	}
-	return err
+	changed := PageChanges{Threads: map[int64]bool{}, Boards: map[string]bool{}}
+	for v := since + 1; v <= through; v++ {
+		change := s.history[v%changeHistorySize]
+		if change.allPages {
+			return PageChanges{AllPages: true}
+		}
+		for _, id := range change.threadIDs {
+			changed.Threads[id] = true
+		}
+		for _, slug := range change.boards {
+			changed.Boards[slug] = true
+		}
+	}
+	return changed
 }
 
 // runTx retries deadlocks. Use it directly only for writes invisible to cached pages.

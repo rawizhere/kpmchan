@@ -41,10 +41,16 @@ type Hub struct {
 	open     int
 	threads  map[int64]map[*subscriber]struct{}
 	visitors map[string]int
+	tabs     map[int64]map[string]int
 }
 
 func NewHub(render func(board.Post, string) string) *Hub {
-	return &Hub{render: render, threads: map[int64]map[*subscriber]struct{}{}, visitors: map[string]int{}}
+	return &Hub{
+		render:   render,
+		threads:  map[int64]map[*subscriber]struct{}{},
+		visitors: map[string]int{},
+		tabs:     map[int64]map[string]int{},
+	}
 }
 
 // Subscribe returns nil when the visitor or the whole site has too many open streams. A closed channel means "reconnect".
@@ -57,8 +63,10 @@ func (h *Hub) Subscribe(threadID int64, visitor, lang string) (<-chan Event, fun
 	sub := &subscriber{events: make(chan Event, buffer), visitor: visitor, lang: lang}
 	if h.threads[threadID] == nil {
 		h.threads[threadID] = map[*subscriber]struct{}{}
+		h.tabs[threadID] = map[string]int{}
 	}
 	h.threads[threadID][sub] = struct{}{}
+	h.tabs[threadID][visitor]++
 	h.visitors[visitor]++
 	h.open++
 	return sub.events, func() {
@@ -73,8 +81,13 @@ func (h *Hub) drop(threadID int64, sub *subscriber) {
 		return
 	}
 	delete(h.threads[threadID], sub)
+	tabs := h.tabs[threadID]
+	if tabs[sub.visitor]--; tabs[sub.visitor] == 0 {
+		delete(tabs, sub.visitor)
+	}
 	if len(h.threads[threadID]) == 0 {
 		delete(h.threads, threadID)
+		delete(h.tabs, threadID)
 	}
 	if h.visitors[sub.visitor]--; h.visitors[sub.visitor] == 0 {
 		delete(h.visitors, sub.visitor)
@@ -158,12 +171,8 @@ func (h *Hub) Viewers(threadID int64) int { return h.Audience(threadID, "").View
 func (h *Hub) Audience(threadID int64, visitor string) board.Audience {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	people := map[string]struct{}{}
-	for sub := range h.threads[threadID] {
-		people[sub.visitor] = struct{}{}
-	}
-	_, watching := people[visitor]
-	return board.Audience{Viewers: len(people), Watching: watching}
+	tabs := h.tabs[threadID]
+	return board.Audience{Viewers: len(tabs), Watching: tabs[visitor] > 0}
 }
 
 func (h *Hub) send(threadID int64, e Event) {

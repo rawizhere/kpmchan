@@ -3,6 +3,7 @@ package rooms
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/rawizhere/pabochan/internal/board"
@@ -86,5 +87,19 @@ func TestParsePlaylist(t *testing.T) {
 	}
 	if r := youtubeErrorReason([]byte(`{"error":{"errors":[{"reason":"playlistItemsNotAccessible"}]}}`)); r != "playlistItemsNotAccessible" {
 		t.Errorf("private reason: %q", r)
+	}
+}
+
+func BenchmarkParseVideos(b *testing.B) {
+	ids, items := make([]string, 50), make([]string, 50)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("%011d", i)
+		items[i] = fmt.Sprintf(`{"id":%q,"snippet":{"title":"Song","liveBroadcastContent":"none"},"contentDetails":{"duration":"PT3M20S"},"status":{"embeddable":true,"privacyStatus":"public"}}`, ids[i])
+	}
+	data := []byte(`{"items":[` + strings.Join(items, ",") + `]}`)
+	for b.Loop() {
+		if videos, err := parseVideos(data, ids); err != nil || len(videos) != len(ids) {
+			b.Fatal(len(videos), err)
+		}
 	}
 }

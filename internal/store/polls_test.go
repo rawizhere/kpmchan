@@ -45,6 +45,9 @@ func TestPollsAndVoteDedup(t *testing.T) {
 	if s.Changes() == before {
 		t.Fatal("VotePoll must bump Store.Changes for cache invalidation")
 	}
+	if got := s.PageChanges(before, s.Changes()); got.AllPages || !got.Threads[id] {
+		t.Fatalf("a vote must refresh only its thread: %+v", got)
+	}
 	if err := s.VotePoll(ctx, id, opt1, []byte("actor-1")); err != nil {
 		t.Fatalf("duplicate vote: %v", err)
 	}

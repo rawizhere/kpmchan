@@ -71,3 +71,16 @@ func FuzzParse(f *testing.F) {
 		}
 	})
 }
+
+func BenchmarkParse(b *testing.B) {
+	for _, tc := range []struct{ name, body string }{
+		{"Plain", strings.Repeat("Привет, как дела? ", 50)},
+		{"Mixed", strings.Repeat(">>42 **текст** ||тайна|| https://example.com/abc\n", 20)},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			for b.Loop() {
+				_ = Parse(tc.body)
+			}
+		})
+	}
+}

@@ -46,7 +46,7 @@ func Open(tb testing.TB, settings board.Settings, tune ...func(*pgxpool.Config))
 	ctx := context.Background()
 	name := "t_" + strings.ToLower(identity.NewToken()[:20])
 	exec(tb, base, `CREATE DATABASE `+name)
-	tb.Cleanup(func() { exec(tb, base, `DROP DATABASE `+name+` WITH (FORCE)`) })
+	tb.Cleanup(func() { exec(tb, base, `DROP DATABASE `+name+``) })
 	u, err := url.Parse(base)
 	if err != nil {
 		tb.Fatal(err)
@@ -87,4 +87,16 @@ func Board(tb testing.TB, s *store.Store, slug string, change func(*board.Board)
 		tb.Fatal(err)
 	}
 	return b
+}
+
+// SeedThreads fills an empty kpop board with 120 threads of 101 posts for cache benchmarks.
+func SeedThreads(tb testing.TB, dsn string) {
+	tb.Helper()
+	exec(tb, dsn, `
+ INSERT INTO threads (id,board,subject,post_count)
+ SELECT i,'kpop','Thread '||i,101 FROM generate_series(1,12120,101) i;
+ INSERT INTO posts(id,thread_id,body,source)
+ SELECT i,1+(i-1)/101*101,'Привет **мир**!','web' FROM generate_series(1,12120) i;
+ SELECT setval('post_number',12120);
+ ANALYZE threads; ANALYZE posts;`)
 }

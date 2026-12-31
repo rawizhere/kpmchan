@@ -43,7 +43,7 @@ func (s *Store) SetTopic(ctx context.Context, by *board.Staff, topic Topic, enab
 	if by.RoleOn(topic.Board) < board.Moderator {
 		return board.ErrForbidden
 	}
-	return s.tx(ctx, func(tx pgx.Tx) error {
+	return s.pagesTx(ctx, func(tx *pageTx) error {
 		slug, err := value[string](ctx, tx, `SELECT b.board FROM threads t JOIN telegram_bridges b ON `+topicHost+`
 			WHERE t.id=$1 AND t.board=$2 AND b.chat_id=$3
 			AND (NOT $4 OR (NOT t.locked AND t.archived_at IS NULL)) FOR UPDATE OF t,b`, topic.ThreadID, topic.Board, topic.ChatID, enabled)
@@ -75,11 +75,12 @@ func (s *Store) SetTopic(ctx context.Context, by *board.Staff, topic Topic, enab
 				return err
 			}
 		}
+		tx.threads(topic.ThreadID)
 		return logAction(ctx, tx, by, "Telegram topic", &topic.Board, &topic.ThreadID, yesNo(enabled))
 	})
 }
 
-func (s *Store) TopicBridge(ctx context.Context, chatID, topicID int64) (Bridge, error) {
+func (s *Store) topicBridge(ctx context.Context, chatID, topicID int64) (Bridge, error) {
 	route, err := one[struct {
 		Bridge
 		Destination string
@@ -93,12 +94,13 @@ func (s *Store) TopicBridge(ctx context.Context, chatID, topicID int64) (Bridge,
 
 func (s *Store) BreakTopic(ctx context.Context, d Delivery) (bool, error) {
 	var found bool
-	err := s.tx(ctx, func(tx pgx.Tx) error {
-		var err error
-		found, err = value[bool](ctx, tx, `WITH broken AS (
+	err := s.pagesTx(ctx, func(tx *pageTx) error {
+		ids, err := column[int64](ctx, tx, `WITH broken AS (
 			UPDATE telegram_topics SET broken=true WHERE chat_id=$1 AND topic_id=$2 RETURNING thread_id
 			) , discarded AS (DELETE FROM telegram_outbox WHERE chat_id=$1 AND topic_id=$2 AND delete_message IS NULL
-			AND EXISTS (SELECT FROM broken)) SELECT EXISTS(SELECT FROM broken)`, d.ChatID, d.TopicID)
+			AND EXISTS (SELECT FROM broken)) SELECT thread_id FROM broken`, d.ChatID, d.TopicID)
+		found = len(ids) > 0
+		tx.threads(ids...)
 		return err
 	})
 	return found, err
@@ -117,14 +119,12 @@ type Widget struct {
 func (s *Store) Widget(ctx context.Context) (Widget, error) {
 	return one[Widget](ctx, s.pool, `SELECT x.thread_id AS room_id,x.chat_id,x.topic_id,coalesce(x.widget_message,0) AS message_id,
 		x.widget_pinned AS pinned,a.active,coalesce(v.video,'') AS video,coalesce(v.title,'') AS title,coalesce(v.seconds,0) AS seconds,
-		CASE WHEN v.id IS NULL THEN 0 ELSE (SELECT count(*) FROM room_videos q WHERE q.room_id=r.id AND q.state='queued'
-			AND (NOT q.requires_post OR q.post_id IS NOT NULL)) END AS queued
+		CASE WHEN v.id IS NULL THEN 0 ELSE (SELECT count(*) FROM room_videos q WHERE q.room_id=r.id AND q.state='queued') END AS queued
 		FROM telegram_topics x JOIN telegram_bridges b ON b.board=x.board AND b.chat_id=x.chat_id
 		JOIN threads t ON t.id=x.thread_id AND t.sticky JOIN rooms r ON r.id=t.id
 		CROSS JOIN LATERAL (SELECT $1 AND x.enabled AND b.room_topics AND b.now_watching AND b.to_chat<>'none'
 			AND NOT t.locked AND t.archived_at IS NULL AS active) a
 		LEFT JOIN room_videos v ON v.room_id=r.id AND v.state='playing' AND r.paused_at IS NULL AND a.active
-			AND (NOT v.requires_post OR v.post_id IS NOT NULL)
 		WHERE NOT x.broken AND (a.active OR x.widget_message IS NOT NULL) ORDER BY a.active DESC,x.thread_id LIMIT 1`, s.Settings().Rooms)
 }
 

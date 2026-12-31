@@ -95,7 +95,7 @@ func New(d Deps) (http.Handler, error) {
 		lookups:      newLimiter(10*time.Second, 10),
 		yandexLimits: newLimiter(10*time.Second, 10),
 		admission:    &admission{store: d.Store, captcha: d.Captcha, hasher: hasher, risk: newRisk()},
-		cache:        fragments{builds: builds},
+		cache:        fragments{builds: builds, pageChanges: d.Store.PageChanges},
 		builds:       builds,
 		players:      previewCache{fetcher: defaultPreviewFetcher(d.Config.PreviewUserAgent)},
 		site: view.Site{

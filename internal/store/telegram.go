@@ -93,14 +93,18 @@ func (s *Store) Bridge(ctx context.Context, slug string) (Bridge, error) {
 }
 
 func (s *Store) BridgeByChat(ctx context.Context, chatID, topicID int64) (Bridge, error) {
-	return one[Bridge](ctx, s.pool, `SELECT `+bridgeColumns+` FROM telegram_bridges b
+	bridge, err := one[Bridge](ctx, s.pool, `SELECT `+bridgeColumns+` FROM telegram_bridges b
 		WHERE b.chat_id = $1 AND b.topic_id = $2`, chatID, topicID)
+	if errors.Is(err, board.ErrNotFound) && topicID != 0 {
+		return s.topicBridge(ctx, chatID, topicID)
+	}
+	return bridge, err
 }
 
 // NewLinkCode returns a one-time code for the /link command. A nil threadID means that linking starts a thread.
 func (s *Store) NewLinkCode(ctx context.Context, by *board.Staff, slug string, threadID *int64) (string, error) {
 	code := identity.NewToken()[:16]
-	err := s.tx(ctx, func(tx pgx.Tx) error {
+	err := s.pagesTx(ctx, func(tx *pageTx) error {
 		if err := mustAffect(tx.Exec(ctx, `SELECT FROM boards WHERE slug=$1 AND NOT staff_only FOR SHARE`, slug)); err != nil {
 			return err
 		}
@@ -126,7 +130,7 @@ func (s *Store) NewLinkCode(ctx context.Context, by *board.Staff, slug string, t
 // LinkChat spends a code and connects the chat. It returns the board.
 func (s *Store) LinkChat(ctx context.Context, code string, chatID, topicID int64, title string) (board.Board, error) {
 	var b board.Board
-	err := s.tx(ctx, func(tx pgx.Tx) error {
+	err := s.pagesTx(ctx, func(tx *pageTx) error {
 		if topicID != 0 {
 			taken, err := value[bool](ctx, tx, `SELECT EXISTS(SELECT FROM telegram_topics WHERE chat_id=$1 AND topic_id=$2)`, chatID, topicID)
 			if err != nil {
@@ -145,10 +149,12 @@ func (s *Store) LinkChat(ctx context.Context, code string, chatID, topicID int64
 		if err != nil {
 			return err
 		}
-		if _, err := chatThread(ctx, tx, slug); err != nil {
+		id, err := chatThread(ctx, tx, slug)
+		if err != nil {
 			return err
 		}
 		b, err = getBoard(ctx, tx, slug)
+		tx.threads(id)
 		return err
 	})
 	return b, err
@@ -165,26 +171,27 @@ func (s *Store) ChatThread(ctx context.Context, slug string) (int64, error) {
 		return *current, nil
 	}
 	var id int64
-	err = s.tx(ctx, func(tx pgx.Tx) (err error) {
+	err = s.pagesTx(ctx, func(tx *pageTx) error {
 		id, err = chatThread(ctx, tx, slug)
 		return err
 	})
 	return id, err
 }
 
-func chatThread(ctx context.Context, tx pgx.Tx, slug string) (int64, error) {
+func chatThread(ctx context.Context, tx *pageTx, slug string) (id int64, err error) {
 	bridge, err := one[Bridge](ctx, tx, `SELECT `+bridgeColumns+` FROM telegram_bridges b WHERE b.board = $1 FOR UPDATE`, slug)
 	if err != nil {
 		return 0, err
 	}
 	if bridge.ThreadID != nil {
+		tx.threads()
 		return *bridge.ThreadID, nil
 	}
 	b, err := getBoard(ctx, tx, slug)
 	if err != nil {
 		return 0, err
 	}
-	id, err := value[int64](ctx, tx, `SELECT nextval('post_number')`)
+	id, err = value[int64](ctx, tx, `SELECT nextval('post_number')`)
 	if err != nil {
 		return 0, err
 	}
@@ -201,10 +208,12 @@ func chatThread(ctx context.Context, tx pgx.Tx, slug string) (int64, error) {
 }
 
 // pinChatThread checks the chosen thread. A pinned thread never goes to the archive.
-func pinChatThread(ctx context.Context, tx pgx.Tx, slug string, threadID *int64) error {
+func pinChatThread(ctx context.Context, tx *pageTx, slug string, threadID *int64) error {
 	if threadID == nil {
+		tx.threads()
 		return nil
 	}
+	tx.threads(*threadID)
 	err := mustAffect(tx.Exec(ctx, `UPDATE threads SET sticky = true WHERE id = $1 AND board = $2 AND archived_at IS NULL AND NOT EXISTS(SELECT FROM telegram_topics WHERE thread_id=$1 AND enabled)`, *threadID, slug))
 	if errors.Is(err, board.ErrNotFound) {
 		return board.Invalid("This board has no such open thread.")
@@ -218,6 +227,24 @@ func (s *Store) PinnedThreads(ctx context.Context, slug string) ([]board.Thread,
 		WHERE t.board = $1 AND t.archived_at IS NULL AND NOT EXISTS (SELECT FROM telegram_topics WHERE thread_id=t.id AND enabled) AND (t.sticky OR `+linkedToChat+`) ORDER BY t.id DESC`, slug)
 }
 
+type bridgePages struct {
+	ThreadID                 *int64
+	ThreadTopics, RoomTopics bool
+}
+
+func (b bridgePages) name(tx *pageTx, slug string) {
+	tx.lists()
+	if b.ThreadID != nil {
+		tx.threads(*b.ThreadID)
+	}
+	if b.ThreadTopics {
+		tx.board(slug)
+	}
+	if b.RoomTopics {
+		tx.board(board.RoomsSlug)
+	}
+}
+
 func (s *Store) SetBridgeOptions(ctx context.Context, by *board.Staff, slug string, o BridgeOptions) error {
 	if !slices.Contains([]BridgeMedia{MediaAll, MediaImages, MediaNone}, o.Media) {
 		return board.Invalid("Choose which files to send.")
@@ -225,15 +252,18 @@ func (s *Store) SetBridgeOptions(ctx context.Context, by *board.Staff, slug stri
 	if !slices.Contains([]BridgeScope{ScopeCommon, ScopeReplies, ScopeAll, ScopeNone}, o.ToChat) {
 		return board.Invalid("Choose which posts to send to the chat.")
 	}
-	return s.tx(ctx, func(tx pgx.Tx) error {
+	return s.pagesTx(ctx, func(tx *pageTx) error {
 		if err := pinChatThread(ctx, tx, slug, o.ThreadID); err != nil {
 			return err
 		}
-		err := mustAffect(tx.Exec(ctx, `UPDATE telegram_bridges SET to_chat = $2, to_board = $3, new_threads = $4,
+		old, err := one[bridgePages](ctx, tx, `UPDATE telegram_bridges b SET to_chat = $2, to_board = $3, new_threads = $4,
 			show_names = $5, media = $6, originals = $7, thread_id = $8,
-			thread_topics=$9, room_topics=$10, now_watching=$11 WHERE board = $1 AND (NOT ($9 OR $10) OR (chat_id IS NOT NULL AND topic_id=0))`,
+			thread_topics=$9, room_topics=$10, now_watching=$11
+			FROM (SELECT board, thread_id, thread_topics, room_topics FROM telegram_bridges WHERE board = $1 FOR UPDATE) old
+			WHERE b.board = old.board AND (NOT ($9 OR $10) OR (b.chat_id IS NOT NULL AND b.topic_id=0))
+			RETURNING old.thread_id, old.thread_topics, old.room_topics`,
 			slug, o.ToChat, o.ToBoard, o.NewThreads, o.ShowNames, o.Media, o.Originals, o.ThreadID,
-			o.ThreadTopics, o.RoomTopics, o.NowWatching && o.RoomTopics))
+			o.ThreadTopics, o.RoomTopics, o.NowWatching && o.RoomTopics)
 		if errors.Is(err, board.ErrNotFound) && (o.ThreadTopics || o.RoomTopics) {
 			return board.Invalid("Link the bot to the General topic of the Telegram group.")
 		}
@@ -252,6 +282,7 @@ func (s *Store) SetBridgeOptions(ctx context.Context, by *board.Staff, slug stri
 		if err != nil {
 			return err
 		}
+		bridgePages{old.ThreadID, old.ThreadTopics != o.ThreadTopics, old.RoomTopics != o.RoomTopics}.name(tx, slug)
 		return logAction(ctx, tx, by, "Bridge settings", &slug, &thread, fmt.Sprintf("to chat: %s, to board: %s, threads from chat: %s, names: %s, files: %s, originals: %s, thread topics: %s, room topics: %s, Now watching: %s",
 			o.ToChat, yesNo(o.ToBoard), yesNo(o.NewThreads), yesNo(o.ShowNames), o.Media, yesNo(o.Originals), yesNo(o.ThreadTopics), yesNo(o.RoomTopics), yesNo(o.RoomTopics && o.NowWatching)))
 	})
@@ -259,7 +290,7 @@ func (s *Store) SetBridgeOptions(ctx context.Context, by *board.Staff, slug stri
 
 // Unlink disconnects the chat and drops what was still queued for it.
 func (s *Store) Unlink(ctx context.Context, by *board.Staff, slug string) error {
-	return s.tx(ctx, func(tx pgx.Tx) error {
+	return s.pagesTx(ctx, func(tx *pageTx) error {
 		if err := unlink(ctx, tx, slug); err != nil {
 			return err
 		}
@@ -267,18 +298,19 @@ func (s *Store) Unlink(ctx context.Context, by *board.Staff, slug string) error 
 	})
 }
 
-func unlink(ctx context.Context, tx pgx.Tx, slug string) error {
+func unlink(ctx context.Context, tx *pageTx, slug string) error {
 	if _, err := tx.Exec(ctx, `UPDATE telegram_topics SET enabled=false WHERE board=$1 AND enabled`, slug); err != nil {
 		return err
 	}
-	tag, err := tx.Exec(ctx, `DELETE FROM telegram_bridges WHERE board = $1`, slug)
-	if err != nil {
-		return err
+	old, missing := one[bridgePages](ctx, tx, `DELETE FROM telegram_bridges WHERE board = $1 RETURNING thread_id, thread_topics, room_topics`, slug)
+	if missing != nil && !errors.Is(missing, board.ErrNotFound) {
+		return missing
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM telegram_outbox WHERE board = $1 AND delete_message IS NULL AND topic_action IS DISTINCT FROM 'close'`, slug); err != nil {
 		return err
 	}
-	return mustAffect(tag, nil)
+	old.name(tx, slug)
+	return missing
 }
 
 // MoveChat follows a group that became a supergroup and got a new id.

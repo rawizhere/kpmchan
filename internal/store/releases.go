@@ -69,12 +69,14 @@ func (s *Store) ReleaseArtists(ctx context.Context) ([]board.ReleaseArtist, erro
 
 // Keep state for artists absent from shown, since the form did not list them.
 func (s *Store) SetReleaseArtists(ctx context.Context, by *board.Staff, shown, enabled []int64) error {
-	return s.tx(ctx, func(tx pgx.Tx) error {
+	return s.pagesTx(ctx, func(tx *pageTx) error {
 		changed, err := column[bool](ctx, tx, `UPDATE release_artists SET enabled = NOT enabled
 			WHERE id = ANY($1) AND enabled <> (id = ANY($2)) RETURNING enabled`, shown, enabled)
 		if err != nil || len(changed) == 0 {
+			tx.threads()
 			return err
 		}
+		tx.lists()
 		on := 0
 		for _, enabled := range changed {
 			if enabled {
@@ -98,14 +100,18 @@ func (s *Store) ReleaseIndex(ctx context.Context) (map[int64]time.Time, error) {
 }
 
 func (s *Store) SaveReleaseArtists(ctx context.Context, artists []board.ReleaseArtist, enabled bool) error {
-	return s.txIfChanged(ctx, func(tx pgx.Tx) (int64, error) {
+	return s.pagesTx(ctx, func(tx *pageTx) error {
 		ids, names := make([]int64, len(artists)), make([]string, len(artists))
 		for i, a := range artists {
 			ids[i], names[i] = a.ID, a.Name
 		}
 		tag, err := tx.Exec(ctx, `INSERT INTO release_artists (id, name, enabled) SELECT DISTINCT ON (id) id, name, $3::bool FROM unnest($1::bigint[], $2::text[]) AS t(id, name)
 			ON CONFLICT (id) DO UPDATE SET name = excluded.name WHERE release_artists.name <> excluded.name`, ids, names, enabled)
-		return tag.RowsAffected(), err
+		tx.threads()
+		if tag.RowsAffected() > 0 {
+			tx.lists()
+		}
+		return err
 	})
 }
 
@@ -113,7 +119,8 @@ func (s *Store) SaveReleasePosts(ctx context.Context, posts []board.ReleasePost)
 	if len(posts) == 0 {
 		return nil
 	}
-	return s.tx(ctx, func(tx pgx.Tx) error {
+	return s.pagesTx(ctx, func(tx *pageTx) error {
+		tx.lists()
 		var batch pgx.Batch
 		for _, p := range posts {
 			batch.Queue(`INSERT INTO release_posts (id, modified, source_url, artist_ids, cover_url) VALUES ($1, $2, $3, $4, $5)
@@ -131,10 +138,14 @@ func (s *Store) SaveReleasePosts(ctx context.Context, posts []board.ReleasePost)
 
 // Keep past releases as an archive even after the source removes their posts.
 func (s *Store) DropCancelledReleases(ctx context.Context, present []int64, today time.Time) error {
-	return s.txIfChanged(ctx, func(tx pgx.Tx) (int64, error) {
+	return s.pagesTx(ctx, func(tx *pageTx) error {
 		tag, err := tx.Exec(ctx, `DELETE FROM release_posts p WHERE NOT id = ANY($1)
 			AND EXISTS (SELECT 1 FROM releases r WHERE r.post_id = p.id AND r.day >= $2)`, present, today)
-		return tag.RowsAffected(), err
+		tx.threads()
+		if tag.RowsAffected() > 0 {
+			tx.lists()
+		}
+		return err
 	})
 }
 
@@ -151,7 +162,8 @@ func (s *Store) StaleCovers(ctx context.Context) ([]board.ReleasePost, error) {
 }
 
 func (s *Store) SetReleaseCovers(ctx context.Context, posts []int64, from, names []string) error {
-	return s.tx(ctx, func(tx pgx.Tx) error {
+	return s.pagesTx(ctx, func(tx *pageTx) error {
+		tx.lists()
 		_, err := tx.Exec(ctx, `UPDATE release_posts p SET cover = t.name, cover_from = t.source
 			FROM unnest($1::bigint[], $2::text[], $3::text[]) AS t(id, source, name) WHERE p.id = t.id`, posts, from, names)
 		return err

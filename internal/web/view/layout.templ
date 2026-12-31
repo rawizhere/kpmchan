@@ -44,7 +44,7 @@ templ Layout(p Page) {
 					<span>
 						@boardLink(allBoardsFor(ctx), p.Current)
 					</span>
-					if boards := p.visibleBoards(); len(boards) > 0 {
+					if boards := p.sections(ctx); len(boards) > 0 {
 						<span>
 							for _, b := range boards {
 								@boardLink(b, p.Current)
@@ -143,7 +143,7 @@ templ Home(p Page, latest, upcoming templ.Component) {
 			<p>{ tr(ctx, "Anonymous imageboard about K-pop and everything else") }</p>
 		</div>
 		<main id="content">
-			if boards := p.visibleBoards(); len(boards) > 0 {
+			if boards := p.sections(ctx); len(boards) > 0 {
 				<section class="panel directory">
 					<h2>{ tr(ctx, "Boards") }</h2>
 					<ul>
