@@ -189,7 +189,7 @@ func chatThread(ctx context.Context, tx pgx.Tx, slug string) (int64, error) {
 		return 0, err
 	}
 	title := cmp.Or(board.NormalizeLine(bridge.ChatTitle), "Telegram")
-	err = insertPost(ctx, tx, b, id, NewPost{
+	_, err = insertPost(ctx, tx, b, id, NewPost{
 		Subject: board.CutSubject("Chat: " + title), Sticky: true,
 		Body: "This thread is linked to the Telegram chat “" + title + "”.",
 	}, false)

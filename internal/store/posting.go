@@ -61,7 +61,8 @@ type TelegramOrigin struct {
 // CreatePost applies every posting rule and saves the post in one transaction. It returns the post number.
 func (s *Store) CreatePost(ctx context.Context, n NewPost) (int64, error) {
 	var id int64
-	err := s.tx(ctx, func(tx pgx.Tx) error {
+	var linkedThreads []int64
+	err := s.publishTx(ctx, func(tx pgx.Tx) error {
 		b, err := s.admitForm(ctx, tx, n)
 		if err != nil {
 			return err
@@ -70,7 +71,8 @@ func (s *Store) CreatePost(ctx context.Context, n NewPost) (int64, error) {
 		if id, err = value[int64](ctx, tx, `SELECT nextval('post_number')`); err != nil {
 			return err
 		}
-		if err := insertPost(ctx, tx, b, id, n, s.Settings().SimilarBans); err != nil {
+		linkedThreads, err = insertPost(ctx, tx, b, id, n, s.Settings().SimilarBans)
+		if err != nil {
 			return err
 		}
 		if n.Room != nil {
@@ -100,6 +102,11 @@ func (s *Store) CreatePost(ctx context.Context, n NewPost) (int64, error) {
 		}
 		_, err = tx.Exec(ctx, enqueuePost, id, cmp.Or(n.ThreadID, id))
 		return err
+	}, func() pageChange {
+		if n.ThreadID == 0 {
+			return pageChange{allPages: true}
+		}
+		return pageChange{threadIDs: append(linkedThreads, n.ThreadID)}
 	})
 	return id, err
 }
@@ -213,7 +220,9 @@ func lockForReply(ctx context.Context, tx pgx.Tx, b board.Board, n NewPost) erro
 	return nil
 }
 
-func insertPost(ctx context.Context, tx pgx.Tx, b board.Board, id int64, n NewPost, similar bool) error {
+type linkedThreadIDs []int64
+
+func insertPost(ctx context.Context, tx pgx.Tx, b board.Board, id int64, n NewPost, similar bool) (linkedThreadIDs, error) {
 	threadID, source, capcode := n.ThreadID, board.SourceWeb, ""
 	if n.Telegram != nil {
 		source = board.SourceTelegram
@@ -226,7 +235,7 @@ func insertPost(ctx context.Context, tx pgx.Tx, b board.Board, id int64, n NewPo
 		_, err := tx.Exec(ctx, `INSERT INTO threads (id, board, subject, file_count, sticky) VALUES ($1, $2, $3, $4, $5)`,
 			id, b.Slug, n.Subject, len(n.Files), n.Sticky)
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
 	nodes := markup.Parse(n.Body)
@@ -236,26 +245,27 @@ func insertPost(ctx context.Context, tx pgx.Tx, b board.Board, id int64, n NewPo
 			coalesce((SELECT poster = $13 FROM posts WHERE id = $2), false))`,
 		id, threadID, n.Body, markup.Throw(nodes), n.Sage, capcode, n.Author, n.Tripcode, n.Icon, n.StickerID, source, n.Actor, n.Poster)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := attachFiles(ctx, tx, id, n.Files, similar); err != nil {
-		return err
+		return nil, err
 	}
-	if err := writeLinks(ctx, tx, id, b.Slug, nodes); err != nil {
-		return err
+	linked, err := writeLinks(ctx, tx, id, b.Slug, nodes)
+	if err != nil {
+		return nil, err
 	}
 	if n.Poll != nil {
 		if err := insertPoll(ctx, tx, id, *n.Poll); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if n.ThreadID == 0 {
-		return archiveOverflow(ctx, tx, b)
+		return nil, archiveOverflow(ctx, tx, b)
 	}
 	_, err = tx.Exec(ctx, `UPDATE threads t SET post_count = post_count + 1, file_count = file_count + $2,
 		bumped_at = CASE WHEN $3 OR (post_count >= $4 AND board <> '`+board.RoomsSlug+`' AND NOT `+linkedToChat+`) THEN bumped_at ELSE now() END WHERE id = $1`,
 		threadID, len(n.Files), n.Sage, b.BumpLimit)
-	return err
+	return linked, err
 }
 
 func archiveOverflow(ctx context.Context, tx pgx.Tx, b board.Board) error {
@@ -316,13 +326,15 @@ func attachFiles(ctx context.Context, tx pgx.Tx, id int64, files []Attachment, s
 	return err
 }
 
-func writeLinks(ctx context.Context, tx pgx.Tx, id int64, slug string, nodes []markup.Node) error {
+func writeLinks(ctx context.Context, tx pgx.Tx, id int64, slug string, nodes []markup.Node) (linkedThreadIDs, error) {
 	refs := markup.Refs(nodes)
 	if len(refs) == 0 {
-		return nil
+		return nil, nil
 	}
-	_, err := tx.Exec(ctx, `INSERT INTO post_links (source, target)
-		SELECT $1, p.id FROM posts p JOIN threads t ON t.id = p.thread_id JOIN boards b ON b.slug = t.board
-		WHERE p.id = ANY($2) AND p.id <> $1 AND (NOT b.staff_only OR b.slug = $3)`, id, refs, slug)
-	return err
+	return column[int64](ctx, tx, `WITH targets AS (
+  SELECT p.id,p.thread_id FROM posts p JOIN threads t ON t.id=p.thread_id JOIN boards b ON b.slug=t.board
+  WHERE p.id=ANY($2) AND p.id<>$1 AND (NOT b.staff_only OR b.slug=$3)
+ ), inserted AS (
+  INSERT INTO post_links (source,target) SELECT $1,id FROM targets
+ ) SELECT DISTINCT thread_id FROM targets`, id, refs, slug)
 }

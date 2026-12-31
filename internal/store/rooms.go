@@ -129,7 +129,7 @@ func openRooms(ctx context.Context, tx pgx.Tx) error {
 	if err != nil {
 		return err
 	}
-	if err := insertPost(ctx, tx, b, id, NewPost{Subject: board.SharedRoomName, Body: board.SharedRoomText, Sticky: true}, false); err != nil {
+	if _, err := insertPost(ctx, tx, b, id, NewPost{Subject: board.SharedRoomName, Body: board.SharedRoomText, Sticky: true}, false); err != nil {
 		return err
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO rooms (id, max_seconds) VALUES ($1, $2)`, id, board.SharedRoomSeconds)

@@ -80,5 +80,8 @@ func (s *Store) saveSettings(ctx context.Context, by *board.Staff, settings boar
 			}
 		}
 		return logAction(ctx, tx, by, "Site settings", nil, nil, changes)
-	}, func() { s.settings.Store(&settings) })
+	}, func() pageChange {
+		s.settings.Store(&settings)
+		return pageChange{allPages: true}
+	})
 }

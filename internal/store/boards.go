@@ -31,7 +31,10 @@ func (s *Store) changeBoards(ctx context.Context, change func(pgx.Tx) error) err
 		var err error
 		boards, err = readBoards(ctx, tx)
 		return err
-	}, func() { s.boards.Store(&boards) })
+	}, func() pageChange {
+		s.boards.Store(&boards)
+		return pageChange{allPages: true}
+	})
 }
 
 func (s *Store) Board(ctx context.Context, slug string) (board.Board, error) {

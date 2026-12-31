@@ -22,9 +22,13 @@ func toMarkup(text string, entities []entity) string {
 	if len(entities) == 0 {
 		return text
 	}
-	units := utf16.Encode([]rune(text))
+	units := make([]uint16, 0, len(text))
+	for _, r := range text {
+		units = utf16.AppendRune(units, r)
+	}
 	before, after := map[int]string{}, map[int]string{}
-	entities = slices.SortedStableFunc(slices.Values(entities), func(a, b entity) int {
+	entities = slices.Clone(entities)
+	slices.SortStableFunc(entities, func(a, b entity) int {
 		return cmp.Compare(quoteRank(a), quoteRank(b))
 	})
 	for _, e := range entities {
@@ -59,17 +63,20 @@ func toMarkup(text string, entities []entity) string {
 		return text
 	}
 	cuts := make([]int, 0, len(before)+len(after))
-	for i := range before {
+	size := len(text)
+	for i, mark := range before {
+		size += len(mark)
 		cuts = append(cuts, i)
 	}
-	for i := range after {
+	for i, mark := range after {
+		size += len(mark)
 		if _, seen := before[i]; !seen {
 			cuts = append(cuts, i)
 		}
 	}
 	slices.Sort(cuts)
 	var b strings.Builder
-	b.Grow(len(text))
+	b.Grow(size)
 	last := 0
 	for _, i := range cuts {
 		b.WriteString(string(utf16.Decode(units[last:i])))

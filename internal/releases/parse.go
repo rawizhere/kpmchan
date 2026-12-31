@@ -15,6 +15,7 @@ import (
 )
 
 var (
+	emptyParens = strings.NewReplacer("( )", "", "()", "")
 	datePattern = regexp.MustCompile(`(?i)(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2}),?\s+(\d{4})`)
 	hourPattern = regexp.MustCompile(`(?i)(?:^|[^\d:])(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?\s*(KST|JST|CST|ET|EST|EDT|UTC|GMT)\b`)
 	prosePrefix = regexp.MustCompile(`(?i)^,?\s+at\s`)
@@ -138,7 +139,6 @@ func parse(title, content, excerpt string) []board.Release {
 		p.album = titleAlbum
 	}
 
-	prose := plain(doc.Find("main").Text())
 	var hours map[time.Time]*time.Time
 	youtube, spotify := videoLink(doc), spotifyLink(doc)
 	kind, album := splitKind(p.album)
@@ -149,7 +149,7 @@ func parse(title, content, excerpt string) []board.Release {
 		}
 		if e.at == nil {
 			if hours == nil {
-				hours = hoursInProse(prose)
+				hours = hoursInProse(plain(doc.Find("main").Text()))
 			}
 			e.at = hours[e.day]
 		}
@@ -373,6 +373,9 @@ func spotifyLink(doc *goquery.Document) string {
 func plain(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 func cellText(cell *goquery.Selection) string {
+	if cell.Find("a").Length() == 0 {
+		return plain(emptyParens.Replace(cell.Text()))
+	}
 	cell = cell.Clone()
 	cell.Find("a").Each(func(_ int, a *goquery.Selection) {
 		text := strings.ToLower(a.Text())
@@ -380,7 +383,7 @@ func cellText(cell *goquery.Selection) string {
 			a.Remove()
 		}
 	})
-	return plain(strings.NewReplacer("( )", "", "()", "").Replace(cell.Text()))
+	return plain(emptyParens.Replace(cell.Text()))
 }
 
 func trackName(s string) string {

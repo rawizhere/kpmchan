@@ -2,6 +2,7 @@ package rooms
 
 import (
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -133,4 +134,76 @@ func TestCommandsTellTheViewers(t *testing.T) {
 			t.Errorf("%s: %v", name, names)
 		}
 	}
+}
+
+func BenchmarkRoom(b *testing.B) {
+	settings := storetest.Relaxed()
+	settings.Rooms = true
+	db := storetest.New(b, settings)
+	hub := live.NewHub(nil)
+	defer hub.Close()
+	s := New(db, hub, nil)
+	ctx := b.Context()
+	host := store.RoomActor{Actor: []byte("host"), Poster: []byte("host")}
+	n := store.NewPost{Board: board.RoomsSlug, Subject: "test", Body: "test", Actor: host.Actor, Poster: host.Poster, Room: &store.NewRoom{MaxSeconds: 600}, Video: &board.Video{Video: "a1", Title: "a1", Seconds: 600}}
+	id, err := db.CreatePost(ctx, n)
+	if err != nil {
+		b.Fatal(err)
+	}
+	for _, name := range []string{"a2", "a3"} {
+		if err := db.AddVideo(ctx, store.NewPost{Board: board.RoomsSlug, ThreadID: id, Actor: host.Actor, Poster: host.Poster, Video: &board.Video{Video: name, Title: name, Seconds: 600}}); err != nil {
+			b.Fatal(err)
+		}
+	}
+	readers := make([]<-chan live.Event, 500)
+	for i := range readers {
+		readers[i], _ = hub.Subscribe(id, strconv.Itoa(i), "ru")
+	}
+	tick := func() {
+		if err := s.Tick(ctx, time.Now()); err != nil {
+			b.Fatal(err)
+		}
+	}
+	tick()
+	tick()
+	for _, r := range readers {
+		for len(r) > 0 {
+			<-r
+		}
+	}
+	view, err := s.View(ctx, id, host, 0)
+	if err != nil || len(view.Queue) != 2 || view.Viewers != len(readers) {
+		b.Fatal(view, err)
+	}
+	b.Run("Tick500", func(b *testing.B) {
+		for b.Loop() {
+			tick()
+		}
+	})
+	b.Run("View500", func(b *testing.B) {
+		for b.Loop() {
+			if _, err := s.View(ctx, id, host, 0); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	dir := "up"
+	b.Run("MoveAndNotify500", func(b *testing.B) {
+		for b.Loop() {
+			if err := s.Move(ctx, id, view.Queue[1].ID, host, dir, false); err != nil {
+				b.Fatal(err)
+			}
+			if dir == "up" {
+				dir = "down"
+			} else {
+				dir = "up"
+			}
+			tick()
+			for _, r := range readers {
+				if len(r) != 1 || (<-r).Name != "room" {
+					b.Fatal("missing room update")
+				}
+			}
+		}
+	})
 }

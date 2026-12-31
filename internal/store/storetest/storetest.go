@@ -88,3 +88,15 @@ func Board(tb testing.TB, s *store.Store, slug string, change func(*board.Board)
 	}
 	return b
 }
+
+// SeedThreads fills an empty kpop board with 120 threads of 101 posts for cache benchmarks.
+func SeedThreads(tb testing.TB, dsn string) {
+	tb.Helper()
+	exec(tb, dsn, `
+ INSERT INTO threads (id,board,subject,post_count)
+ SELECT i,'kpop','Thread '||i,101 FROM generate_series(1,12120,101) i;
+ INSERT INTO posts(id,thread_id,body,source)
+ SELECT i,1+(i-1)/101*101,'Привет **мир**!','web' FROM generate_series(1,12120) i;
+ SELECT setval('post_number',12120);
+ ANALYZE threads; ANALYZE posts;`)
+}

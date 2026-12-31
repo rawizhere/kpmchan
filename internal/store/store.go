@@ -28,12 +28,26 @@ const (
 	maxTxAttempts    = 3
 )
 
+const changeHistorySize = 64
+
+type pageChange struct {
+	allPages  bool
+	threadIDs []int64
+}
+
+type PageChanges struct {
+	AllPages bool
+	Threads  map[int64]bool
+}
+
 type Store struct {
 	pool     *pgxpool.Pool
 	settings atomic.Pointer[board.Settings]
 	boards   atomic.Pointer[[]board.Board]
 	saving   sync.Mutex
 	changes  atomic.Uint64
+	changeMu sync.Mutex
+	history  [changeHistorySize]pageChange
 }
 
 // Open connects, applies pending migrations and loads settings and boards.
@@ -94,14 +108,16 @@ func (s *Store) tx(ctx context.Context, fn func(pgx.Tx) error) error {
 	return s.publishTx(ctx, fn, nil)
 }
 
-func (s *Store) publishTx(ctx context.Context, fn func(pgx.Tx) error, publishBeforeInvalidation func()) error {
+func (s *Store) publishTx(ctx context.Context, fn func(pgx.Tx) error, afterCommit func() pageChange) error {
 	if err := s.runTx(ctx, fn); err != nil {
 		return err
 	}
-	if publishBeforeInvalidation != nil {
-		publishBeforeInvalidation()
+	change := pageChange{allPages: true}
+	if afterCommit != nil {
+		change = afterCommit()
 	}
-	return s.afterWrite(1, nil)
+	s.invalidate(change)
+	return nil
 }
 
 func (s *Store) txIfChanged(ctx context.Context, fn func(pgx.Tx) (int64, error)) error {
@@ -115,9 +131,36 @@ func (s *Store) txIfChanged(ctx context.Context, fn func(pgx.Tx) (int64, error))
 
 func (s *Store) afterWrite(rows int64, err error) error {
 	if err == nil && rows > 0 {
-		s.changes.Add(1)
+		s.invalidate(pageChange{allPages: true})
 	}
 	return err
+}
+
+func (s *Store) invalidate(change pageChange) {
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
+	next := s.Changes() + 1
+	s.history[next%changeHistorySize] = change
+	s.changes.Store(next)
+}
+
+func (s *Store) PageChanges(since, through uint64) PageChanges {
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
+	if s.Changes()-since > changeHistorySize || through > s.Changes() {
+		return PageChanges{AllPages: true}
+	}
+	changed := make(map[int64]bool)
+	for v := since + 1; v <= through; v++ {
+		change := s.history[v%changeHistorySize]
+		if change.allPages {
+			return PageChanges{AllPages: true}
+		}
+		for _, id := range change.threadIDs {
+			changed[id] = true
+		}
+	}
+	return PageChanges{Threads: changed}
 }
 
 // runTx retries deadlocks. Use it directly only for writes invisible to cached pages.

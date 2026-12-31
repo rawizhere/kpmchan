@@ -129,21 +129,12 @@ func (s *Server) thread(w http.ResponseWriter, r *http.Request, v *visitor) erro
 			return fragment{}, nil, err
 		}
 		content := view.Posts(t, number, size, s.site.Location)
-		f := fragment{thread: t, size: postsSizeHint(t.Posts)}
-		f.thread.Posts = nil
-		if len(t.Posts) > 0 {
-			op := t.Posts[0]
-			f.description = view.Excerpt(op.Body, 200)
-			if len(op.Files) > 0 && op.Files[0].ThumbExt != "" && !op.Files[0].Spoiler {
-				f.image = "/thumb/" + op.Files[0].ThumbName()
-			}
-		}
-		return f, content, nil
+		return threadFragment(t), content, nil
 	})
 	if err != nil {
 		return err
 	}
-	t := posts.thread
+	t := *posts.thread
 	b, err := s.findBoard(v, t.Board)
 	if err != nil {
 		return err
@@ -177,6 +168,19 @@ func (s *Server) thread(w http.ResponseWriter, r *http.Request, v *visitor) erro
 		}
 	}
 	return s.show(w, r, http.StatusOK, view.Thread(p, b, t, watched, view.Pager{Number: number, Total: t.Pages(size)}, posts.html, form, s.Store.Settings().Live))
+}
+
+func threadFragment(t board.Thread) fragment {
+	f := fragment{thread: &t, size: postsSizeHint(t.Posts)}
+	if len(t.Posts) > 0 {
+		op := t.Posts[0]
+		f.description = view.Excerpt(op.Body, 200)
+		if len(op.Files) > 0 && op.Files[0].ThumbExt != "" && !op.Files[0].Spoiler {
+			f.image = "/thumb/" + op.Files[0].ThumbName()
+		}
+	}
+	t.Posts = nil
+	return f
 }
 
 // findPost sends links to single posts to the page that shows them now.

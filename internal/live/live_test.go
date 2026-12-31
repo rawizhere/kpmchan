@@ -104,3 +104,50 @@ func BenchmarkPosted(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkAudience(b *testing.B) {
+	for _, n := range []int{1, 500, 3000} {
+		b.Run(strconv.Itoa(n), func(b *testing.B) {
+			h := newHub()
+			defer h.Close()
+			for i := range n {
+				h.Subscribe(1, strconv.Itoa(i), "ru")
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				if a := h.Audience(1, "0"); !a.Watching || a.Viewers != n {
+					b.Fatal(a)
+				}
+			}
+		})
+	}
+}
+
+func TestAudienceTracksTabsAndSlowReaders(t *testing.T) {
+	h := newHub()
+	_, stop := h.Subscribe(1, "a", "ru")
+	_, second := h.Subscribe(1, "a", "en")
+	_, other := h.Subscribe(2, "a", "ru")
+	defer other()
+	_, slow := h.Subscribe(1, "b", "ru")
+	check := func(id int64, visitor string, count int, watching bool) {
+		t.Helper()
+		if a := h.Audience(id, visitor); a.Viewers != count || a.Watching != watching {
+			t.Fatalf("thread %d visitor %s: %+v", id, visitor, a)
+		}
+	}
+	check(1, "a", 2, true)
+	stop()
+	stop()
+	check(1, "a", 2, true)
+	second()
+	check(1, "a", 1, false)
+	for range buffer + 1 {
+		h.RoomChanged(1)
+	}
+	check(1, "b", 0, false)
+	slow()
+	check(2, "a", 1, true)
+	h.Close()
+	check(2, "a", 0, false)
+}

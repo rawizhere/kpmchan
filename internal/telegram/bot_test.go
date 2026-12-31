@@ -177,7 +177,7 @@ func (f *fakeAPI) setRefuse(fn func(string, map[string]any) string) {
 }
 
 type world struct {
-	t     *testing.T
+	t     testing.TB
 	api   *fakeAPI
 	store *store.Store
 	posts *posting.Service
@@ -188,7 +188,7 @@ type world struct {
 	shared int64
 }
 
-func newWorld(t *testing.T) *world {
+func newWorld(t testing.TB) *world {
 	db := storetest.New(t, storetest.Relaxed())
 	storetest.Board(t, db, "kpop", nil)
 	lib, err := media.Open(t.TempDir())
@@ -1472,4 +1472,58 @@ func TestForwardedMessages(t *testing.T) {
 	if p := w.published(hidden); p.Body != "[Forwarded from Hidden Fan]\nhidden" {
 		t.Errorf("hidden user forward: %q", p.Body)
 	}
+}
+
+func BenchmarkBridge(b *testing.B) {
+	ctx := b.Context()
+	setup := func(b *testing.B) (*world, *Bot) {
+		w := newWorld(b)
+		w.link()
+		bot := w.bot()
+		if err := bot.connect(ctx); err != nil {
+			b.Fatal(err)
+		}
+		return w, bot
+	}
+	b.Run("ChatToBoard", func(b *testing.B) {
+		w, bot := setup(b)
+		var offset int64
+		for b.Loop() {
+			id := w.api.say(5, map[string]any{"text": "Привет из чата"})
+			next, err := bot.fetch(ctx, offset)
+			if err != nil || next != id+1 {
+				b.Fatal(next, err)
+			}
+			offset = next
+			groups, err := w.store.DueUpdates(ctx)
+			if err != nil || len(groups) != 1 || len(groups[0]) != 1 {
+				b.Fatal(groups, err)
+			}
+			if ok, err := bot.publish(ctx, groups[0], []int64{id}); !ok || err != nil {
+				b.Fatal(ok, err)
+			}
+		}
+	})
+	b.Run("BoardToChat", func(b *testing.B) {
+		w, bot := setup(b)
+		for b.Loop() {
+			_, err := w.posts.Create(ctx, store.NewPost{Board: "kpop", ThreadID: w.shared, Body: "**Привет** с сайта", Actor: []byte("a"), Poster: []byte("a")}, nil)
+			if err != nil {
+				b.Fatal(err)
+			}
+			due, err := w.store.DueDeliveries(ctx)
+			if err != nil || len(due) != 1 {
+				b.Fatal(due, err)
+			}
+			if err := bot.send(ctx, due[0]); err != nil {
+				b.Fatal(err)
+			}
+			if err := w.store.FinishDelivery(ctx, due[0].ID); err != nil {
+				b.Fatal(err)
+			}
+		}
+		if n := len(w.api.requests()); n != b.N {
+			b.Fatalf("sent %d messages, want %d", n, b.N)
+		}
+	})
 }

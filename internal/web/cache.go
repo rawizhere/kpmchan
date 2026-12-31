@@ -10,6 +10,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/rawizhere/pabochan/internal/board"
+	"github.com/rawizhere/pabochan/internal/store"
 	"github.com/rawizhere/pabochan/internal/web/view"
 )
 
@@ -21,7 +22,7 @@ const (
 // fragment is the part of a page that is the same for every visitor.
 type fragment struct {
 	html        templ.Component
-	thread      board.Thread
+	thread      *board.Thread
 	description string
 	image       string
 	pages       int
@@ -40,14 +41,14 @@ func postsSizeHint(posts []board.Post) int {
 	return size
 }
 
-// fragments keeps rendered HTML until Store.Changes grows. Readers of a busy thread share one query.
 type fragments struct {
-	builds  *gate
-	mu      sync.Mutex
-	version uint64
-	size    int
-	byKey   map[string]fragment
-	loading *singleflight.Group
+	pageChanges func(uint64, uint64) store.PageChanges
+	builds      *gate
+	mu          sync.Mutex
+	version     uint64
+	size        int
+	byKey       map[string]fragment
+	loading     *singleflight.Group
 }
 
 // get calls build at most once per key and version. The caller reads the version before it calls get.
@@ -60,7 +61,8 @@ func (c *fragments) get(ctx context.Context, key string, now uint64, build func(
 	}
 	if c.version != now || c.byKey == nil {
 		// A new group keeps readers of the new version away from queries that started before the change.
-		c.version, c.size, c.byKey, c.loading = now, 0, map[string]fragment{}, &singleflight.Group{}
+		c.invalidate(now)
+		c.version, c.loading = now, &singleflight.Group{}
 	}
 	found, ok := c.byKey[key]
 	loading := c.loading
@@ -98,6 +100,23 @@ func (c *fragments) get(ctx context.Context, key string, now uint64, build func(
 	return f, err
 }
 
+func (c *fragments) invalidate(now uint64) {
+	changed := store.PageChanges{AllPages: true}
+	if c.pageChanges != nil && len(c.byKey) > 0 {
+		changed = c.pageChanges(c.version, now)
+	}
+	if changed.AllPages {
+		c.size, c.byKey = 0, map[string]fragment{}
+		return
+	}
+	for key, f := range c.byKey {
+		if f.thread == nil || changed.Threads[f.thread.ID] {
+			c.size -= f.size
+			delete(c.byKey, key)
+		}
+	}
+}
+
 func (c *fragments) find(key string, now uint64) (fragment, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -111,13 +130,21 @@ func (c *fragments) put(key string, built uint64, f fragment) {
 	if c.version != built || f.size > maxCachedHTML {
 		return
 	}
-	// shortcut: clear all cached HTML above 64 MB, switch to LRU if hit rate drops
 	if c.size+f.size > maxCachedHTML {
-		clear(c.byKey)
-		c.size = 0
+		c.evictInMapOrder(f.size)
 	}
 	c.byKey[key] = f
 	c.size += f.size
+}
+
+func (c *fragments) evictInMapOrder(size int) {
+	for key, old := range c.byKey {
+		delete(c.byKey, key)
+		c.size -= old.size
+		if c.size+size <= maxCachedHTML {
+			break
+		}
+	}
 }
 
 func (s *Server) fragment(ctx context.Context, key string, build func(context.Context) (fragment, templ.Component, error)) (fragment, error) {
