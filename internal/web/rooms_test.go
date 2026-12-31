@@ -59,6 +59,18 @@ func TestRoomsAreHiddenUntilTurnedOn(t *testing.T) {
 	}
 }
 
+func TestRoomsAreListedWithBoards(t *testing.T) {
+	b := roomSite(t).browser()
+	for path, want := range map[string]string{
+		"/":       `<b class="slug">/rooms/</b>`,
+		"/rooms/": `aria-label="/rooms/ `,
+	} {
+		if !strings.Contains(b.get(path).body, want) {
+			t.Errorf("%s has no %s", path, want)
+		}
+	}
+}
+
 func TestRoomPlaylistHostOnlyEndpoint(t *testing.T) {
 	s := roomSite(t)
 	host, guest := s.browser(), s.browser()

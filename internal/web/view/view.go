@@ -69,6 +69,17 @@ func (p Page) visibleBoards() []board.Board {
 	return slices.DeleteFunc(slices.Clone(p.Boards), func(b board.Board) bool { return !p.Staff.CanView(b) })
 }
 
+// sections adds the rooms, which are not in Boards because staff cannot edit them there.
+func (p Page) sections(ctx context.Context) []board.Board {
+	boards := p.visibleBoards()
+	if p.Rooms {
+		rooms := board.RoomsBoard
+		rooms.Title, rooms.Description = tr(ctx, rooms.Title), tr(ctx, rooms.Description)
+		boards = append(boards, rooms)
+	}
+	return boards
+}
+
 func (p Page) accentClass() string {
 	if p.Accent == "" {
 		return "accent-rose"
