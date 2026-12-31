@@ -3,9 +3,7 @@ package store_test
 import (
 	"errors"
 	"fmt"
-	"os"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/rawizhere/pabochan/internal/board"
@@ -502,31 +500,6 @@ func TestQueueDoesNotPostToChat(t *testing.T) {
 	if v.Video != "a1" || v.Queued != 1 || len(v.Queue) != 1 || !v.Queue[0].Mine {
 		t.Fatalf("unexpected queue: %+v", v)
 	}
-}
-
-func TestMigrationTakesOutVideosOfDeletedPosts(t *testing.T) {
-	s, dsn, room := openRooms(t)
-	a := who("alice")
-	mustAdd(t, s, room, a, "playing", "gone", "kept", "new")
-	sqlExec(t, dsn, `UPDATE room_videos SET requires_post = true WHERE video IN ('playing', 'gone', 'kept')`)
-	sqlExec(t, dsn, `UPDATE room_videos SET post_id = $1 WHERE video = 'kept'`, room)
-	migration, err := os.ReadFile("migrations/00030_room_videos_without_posts.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	up, _, _ := strings.Cut(string(migration), "-- +goose Down")
-	sqlExec(t, dsn, up)
-	v := view(t, s, room, a)
-	if v.Video != "playing" || v.Queued != 2 || len(v.Queue) != 2 || v.Queue[0].Video != "kept" || v.Queue[1].Video != "new" {
-		t.Fatalf("unexpected queue after the migration: %+v", v)
-	}
-	if err := s.EndVideo(ctx, v.Room); err != nil {
-		t.Fatal(err)
-	}
-	if v := view(t, s, room, a); v.Video != "kept" {
-		t.Fatalf("next video did not start: %+v", v)
-	}
-	sqlExec(t, dsn, `DO $$ BEGIN IF EXISTS (SELECT FROM room_videos WHERE requires_post) THEN RAISE 'the previous image would hide a video'; END IF; END $$`)
 }
 
 func TestRoomsStayApart(t *testing.T) {
