@@ -23,7 +23,7 @@ A server-rendered imageboard. Go standard library HTTP, templ, pgx, plain CSS an
 
 ## Rules
 
-- Writes that change what a page shows must go through `Store.tx`, or through `Store.publishTx` with every changed thread listed. Never raise `Store.changes` directly, call `Store.invalidate`. The page cache in `internal/web/cache.go` depends on it.
+- Writes that change what a page shows must go through `Store.threadsTx` or `Store.txIfChanged` with every changed thread listed, linked threads too. `Store.tx` drops every page: use it only when the threads cannot be listed, and add the reason to `rules_test.go`. A new kind of write also goes into `kinds` in `cache_random_test.go`. Never raise `Store.changes` directly, call `Store.invalidate`. The page cache in `internal/web/cache.go` depends on it.
 - Rules about a new post go into `posting.Check`, so the site and Telegram share them. Writes to an open room go through the commands of `rooms.Service`, which update every viewer.
 - The app runs as one instance: the page cache, live updates, captchas and rate limiters are in memory.
 - Never edit a migration that has been deployed. Add a new one.

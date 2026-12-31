@@ -600,19 +600,19 @@ func (s *Store) ArchiveRoom(ctx context.Context, id int64, by RoomActor) error {
 func archiveRooms(which string) string {
 	return `WITH closed AS (UPDATE threads t SET archived_at = now() FROM rooms r
 			WHERE r.id = t.id AND t.archived_at IS NULL AND ` + which + ` RETURNING t.id)
-		UPDATE rooms SET paused_at = coalesce(paused_at, now()), idle = false WHERE id IN (SELECT id FROM closed)`
+		UPDATE rooms SET paused_at = coalesce(paused_at, now()), idle = false WHERE id IN (SELECT id FROM closed) RETURNING id`
 }
 
 func (s *Store) hostTx(ctx context.Context, id int64, by RoomActor, act func(pgx.Tx) error) error {
-	return s.tx(ctx, func(tx pgx.Tx) error {
+	return s.threadsTx(ctx, func(tx pgx.Tx) ([]int64, error) {
 		r, err := lockRoom(ctx, tx, id)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if !by.hosts(r.HostPoster) {
-			return board.ErrForbidden
+			return nil, board.ErrForbidden
 		}
-		return act(tx)
+		return []int64{id}, act(tx)
 	})
 }
 

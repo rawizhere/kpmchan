@@ -35,7 +35,7 @@ func (s *Store) CreateAccount(ctx context.Context, by *board.Staff, name, passwo
 		return err
 	}
 	hash := identity.HashPassword(password)
-	return s.tx(ctx, func(tx pgx.Tx) error {
+	return s.runTx(ctx, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `INSERT INTO accounts (name, password_hash, is_admin) VALUES ($1, $2, $3)`, name, hash, admin)
 		if isUnique(err) {
 			return board.Invalid("This name is already taken.")
@@ -56,7 +56,7 @@ func (s *Store) SetPassword(ctx context.Context, name, password string) error {
 		return err
 	}
 	hash := identity.HashPassword(password)
-	return s.tx(ctx, func(tx pgx.Tx) error {
+	return s.runTx(ctx, func(tx pgx.Tx) error {
 		id, err := value[int64](ctx, tx, `UPDATE accounts SET password_hash = $2 WHERE name = $1 RETURNING id`, name, hash)
 		if err != nil {
 			return err
@@ -129,7 +129,7 @@ func (s *Store) SetRole(ctx context.Context, by *board.Staff, accountID int64, s
 	if _, err := s.Board(ctx, slug); err != nil {
 		return err
 	}
-	return s.tx(ctx, func(tx pgx.Tx) error {
+	return s.runTx(ctx, func(tx pgx.Tx) error {
 		name, err := value[string](ctx, tx, `SELECT name FROM accounts WHERE id = $1`, accountID)
 		if err != nil {
 			return err
@@ -155,7 +155,7 @@ func (s *Store) DeleteAccount(ctx context.Context, by *board.Staff, accountID in
 	if by.ID == accountID {
 		return board.Invalid("You cannot delete your own account.")
 	}
-	return s.tx(ctx, func(tx pgx.Tx) error {
+	return s.runTx(ctx, func(tx pgx.Tx) error {
 		name, err := value[string](ctx, tx, `DELETE FROM accounts WHERE id = $1 RETURNING name`, accountID)
 		if err != nil {
 			return err

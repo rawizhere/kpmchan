@@ -21,16 +21,14 @@ func (s *Store) Reactions(ctx context.Context, id int64) ([]board.Reaction, erro
 }
 
 func (s *Store) withLockedOpenPost(ctx context.Context, id int64, vote func(pgx.Tx) error) error {
-	var threadID int64
-	return s.publishTx(ctx, func(tx pgx.Tx) error {
-		var err error
-		threadID, err = value[int64](ctx, tx, `SELECT p.thread_id FROM posts p JOIN threads t ON t.id=p.thread_id
+	return s.threadsTx(ctx, func(tx pgx.Tx) ([]int64, error) {
+		threadID, err := value[int64](ctx, tx, `SELECT p.thread_id FROM posts p JOIN threads t ON t.id=p.thread_id
    WHERE p.id=$1 AND NOT t.locked AND t.archived_at IS NULL FOR UPDATE OF p`, id)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		return vote(tx)
-	}, func() pageChange { return pageChange{threadIDs: []int64{threadID}} })
+		return []int64{threadID}, vote(tx)
+	})
 }
 
 // React adds a reaction or removes it on the second click.
@@ -80,27 +78,27 @@ func (s *Store) ChatReactions(ctx context.Context, chatID, messageID int64, acto
 	if !s.Settings().Reactions || messageID <= 0 {
 		return post, nil
 	}
-	err := s.publishTx(ctx, func(tx pgx.Tx) error {
+	err := s.threadsTx(ctx, func(tx pgx.Tx) ([]int64, error) {
 		var err error
 		post, err = one[board.Link](ctx, tx, `SELECT p.id AS post_id, p.thread_id, t.board FROM telegram_messages m JOIN posts p ON p.id=m.post_id
    JOIN threads t ON t.id=p.thread_id JOIN telegram_routes b ON b.thread_id=t.id AND b.chat_id=m.chat_id AND b.topic_id=m.topic_id
    WHERE m.chat_id=$1 AND m.message_id=$2 AND b.to_board
    AND ($3 OR t.board <> '`+board.RoomsSlug+`') FOR UPDATE OF p`, chatID, messageID, s.Settings().Rooms)
 		if errors.Is(err, board.ErrNotFound) {
-			return nil
+			return nil, nil
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if _, err = tx.Exec(ctx, `DELETE FROM post_reactions WHERE post_id=$1 AND message_id=$2
     AND (actor=$3 OR length($3::bytea)=0 OR length(actor)=0)`, post.PostID, messageID, actor); err != nil {
-			return err
+			return nil, err
 		}
 		var bot string
 		if len(actor) == 0 {
 			bot, err = value[string](ctx, tx, `SELECT bot_reaction FROM telegram_messages WHERE chat_id=$1 AND message_id=$2`, chatID, messageID)
 			if err != nil {
-				return err
+				return nil, err
 			}
 		}
 		for emoji, n := range counts {
@@ -112,10 +110,10 @@ func (s *Store) ChatReactions(ctx context.Context, chatID, messageID int64, acto
 			}
 			if _, err = tx.Exec(ctx, `INSERT INTO post_reactions(post_id,message_id,actor,emoji,votes)
      VALUES($1,$2,$3,$4,$5)`, post.PostID, messageID, actor, emoji, n); err != nil {
-				return err
+				return nil, err
 			}
 		}
-		return nil
-	}, func() pageChange { return pageChange{threadIDs: []int64{post.ThreadID}} })
+		return []int64{post.ThreadID}, nil
+	})
 	return post, err
 }

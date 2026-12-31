@@ -61,52 +61,46 @@ type TelegramOrigin struct {
 // CreatePost applies every posting rule and saves the post in one transaction. It returns the post number.
 func (s *Store) CreatePost(ctx context.Context, n NewPost) (int64, error) {
 	var id int64
-	var linkedThreads []int64
-	err := s.publishTx(ctx, func(tx pgx.Tx) error {
+	err := s.threadsTx(ctx, func(tx pgx.Tx) ([]int64, error) {
 		b, err := s.admitForm(ctx, tx, n)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		// The number is taken under the thread lock, so numbers in a thread grow in commit order.
 		if id, err = value[int64](ctx, tx, `SELECT nextval('post_number')`); err != nil {
-			return err
+			return nil, err
 		}
-		linkedThreads, err = insertPost(ctx, tx, b, id, n, s.Settings().SimilarBans)
+		changed, err := insertPost(ctx, tx, b, id, n, s.Settings().SimilarBans)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if n.Room != nil {
 			if err := createRoom(ctx, tx, id, n); err != nil {
-				return err
+				return nil, err
 			}
 			if len(n.Videos) > 0 {
 				if _, err := s.enqueueVideos(ctx, tx, id, &id, n, n.Videos, true); err != nil {
-					return err
+					return nil, err
 				}
 			} else if n.Video != nil {
 				if err := s.enqueueVideo(ctx, tx, id, &id, n); err != nil {
-					return err
+					return nil, err
 				}
 			}
 		}
 		if n.Telegram != nil {
 			if n.Telegram.Dedicated {
 				if err := mustAffect(tx.Exec(ctx, `SELECT FROM telegram_routes WHERE thread_id=$1 AND chat_id=$2 AND topic_id=$3 AND dedicated AND to_board`, n.ThreadID, n.Telegram.ChatID, n.Telegram.TopicID)); err != nil {
-					return err
+					return nil, err
 				}
 			}
-			return recordTelegram(ctx, tx, id, n)
+			return changed, recordTelegram(ctx, tx, id, n)
 		}
 		if s.Settings().Telegram == board.TelegramOff {
-			return nil
+			return changed, nil
 		}
 		_, err = tx.Exec(ctx, enqueuePost, id, cmp.Or(n.ThreadID, id))
-		return err
-	}, func() pageChange {
-		if n.ThreadID == 0 {
-			return pageChange{allPages: true}
-		}
-		return pageChange{threadIDs: append(linkedThreads, n.ThreadID)}
+		return changed, err
 	})
 	return id, err
 }
@@ -220,9 +214,8 @@ func lockForReply(ctx context.Context, tx pgx.Tx, b board.Board, n NewPost) erro
 	return nil
 }
 
-type linkedThreadIDs []int64
-
-func insertPost(ctx context.Context, tx pgx.Tx, b board.Board, id int64, n NewPost, similar bool) (linkedThreadIDs, error) {
+// insertPost returns its own thread, the threads it quotes and the threads it pushed into the archive.
+func insertPost(ctx context.Context, tx pgx.Tx, b board.Board, id int64, n NewPost, similar bool) (threadIDs []int64, err error) {
 	threadID, source, capcode := n.ThreadID, board.SourceWeb, ""
 	if n.Telegram != nil {
 		source = board.SourceTelegram
@@ -239,7 +232,7 @@ func insertPost(ctx context.Context, tx pgx.Tx, b board.Board, id int64, n NewPo
 		}
 	}
 	nodes := markup.Parse(n.Body)
-	_, err := tx.Exec(ctx, `INSERT INTO posts
+	_, err = tx.Exec(ctx, `INSERT INTO posts
 		(id, thread_id, body, rolls, sage, capcode, author, tripcode, icon, sticker_id, source, actor, poster, by_op)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
 			coalesce((SELECT poster = $13 FROM posts WHERE id = $2), false))`,
@@ -260,19 +253,19 @@ func insertPost(ctx context.Context, tx pgx.Tx, b board.Board, id int64, n NewPo
 		}
 	}
 	if n.ThreadID == 0 {
-		return nil, archiveOverflow(ctx, tx, b)
+		archived, err := archiveOverflow(ctx, tx, b)
+		return append(append(linked, archived...), threadID), err
 	}
 	_, err = tx.Exec(ctx, `UPDATE threads t SET post_count = post_count + 1, file_count = file_count + $2,
 		bumped_at = CASE WHEN $3 OR (post_count >= $4 AND board <> '`+board.RoomsSlug+`' AND NOT `+linkedToChat+`) THEN bumped_at ELSE now() END WHERE id = $1`,
 		threadID, len(n.Files), n.Sage, b.BumpLimit)
-	return linked, err
+	return append(linked, threadID), err
 }
 
-func archiveOverflow(ctx context.Context, tx pgx.Tx, b board.Board) error {
-	_, err := tx.Exec(ctx, `UPDATE threads SET archived_at = now() WHERE id IN (
+func archiveOverflow(ctx context.Context, tx pgx.Tx, b board.Board) (threadIDs []int64, err error) {
+	return column[int64](ctx, tx, `UPDATE threads SET archived_at = now() WHERE id IN (
 		SELECT t.id FROM threads t WHERE t.board = $1 AND t.archived_at IS NULL AND NOT t.sticky AND NOT `+linkedToChat+`
-		ORDER BY t.bumped_at DESC, t.id DESC OFFSET $2)`, b.Slug, b.ThreadLimit)
-	return err
+		ORDER BY t.bumped_at DESC, t.id DESC OFFSET $2) RETURNING id`, b.Slug, b.ThreadLimit)
 }
 
 // GrantPass refills the credits of a browser after a solved captcha.
@@ -326,7 +319,7 @@ func attachFiles(ctx context.Context, tx pgx.Tx, id int64, files []Attachment, s
 	return err
 }
 
-func writeLinks(ctx context.Context, tx pgx.Tx, id int64, slug string, nodes []markup.Node) (linkedThreadIDs, error) {
+func writeLinks(ctx context.Context, tx pgx.Tx, id int64, slug string, nodes []markup.Node) (threadIDs []int64, err error) {
 	refs := markup.Refs(nodes)
 	if len(refs) == 0 {
 		return nil, nil

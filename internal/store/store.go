@@ -103,35 +103,38 @@ func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
 // Changes grows after every write that can alter a page. Caches of pages compare it.
 func (s *Store) Changes() uint64 { return s.changes.Load() }
 
-// tx invalidates page fragments after a successful commit.
+// tx drops every cached page after a commit. Prefer threadsTx when the changed threads are known.
 func (s *Store) tx(ctx context.Context, fn func(pgx.Tx) error) error {
-	return s.publishTx(ctx, fn, nil)
+	return s.publishTx(ctx, fn, func() {})
 }
 
-func (s *Store) publishTx(ctx context.Context, fn func(pgx.Tx) error, afterCommit func() pageChange) error {
+func (s *Store) publishTx(ctx context.Context, fn func(pgx.Tx) error, publishBeforeInvalidation func()) error {
 	if err := s.runTx(ctx, fn); err != nil {
 		return err
 	}
-	change := pageChange{allPages: true}
-	if afterCommit != nil {
-		change = afterCommit()
-	}
-	s.invalidate(change)
+	publishBeforeInvalidation()
+	s.invalidate(pageChange{allPages: true})
 	return nil
 }
 
-func (s *Store) txIfChanged(ctx context.Context, fn func(pgx.Tx) (int64, error)) error {
-	var changed int64
-	err := s.runTx(ctx, func(tx pgx.Tx) (err error) {
-		changed, err = fn(tx)
-		return err
+// threadsTx refreshes the pages of the returned threads and the pages that list threads.
+func (s *Store) threadsTx(ctx context.Context, fn func(pgx.Tx) (threadIDs []int64, err error)) error {
+	return s.txIfChanged(ctx, func(tx pgx.Tx) (bool, []int64, error) {
+		threadIDs, err := fn(tx)
+		return true, threadIDs, err
 	})
-	return s.afterWrite(changed, err)
 }
 
-func (s *Store) afterWrite(rows int64, err error) error {
-	if err == nil && rows > 0 {
-		s.invalidate(pageChange{allPages: true})
+// txIfChanged is threadsTx for writes that often change nothing.
+func (s *Store) txIfChanged(ctx context.Context, fn func(pgx.Tx) (changed bool, threadIDs []int64, err error)) error {
+	var changed bool
+	var threadIDs []int64
+	err := s.runTx(ctx, func(tx pgx.Tx) (err error) {
+		changed, threadIDs, err = fn(tx)
+		return err
+	})
+	if err == nil && changed {
+		s.invalidate(pageChange{threadIDs: threadIDs})
 	}
 	return err
 }

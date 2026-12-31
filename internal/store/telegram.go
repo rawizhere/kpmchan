@@ -100,12 +100,12 @@ func (s *Store) BridgeByChat(ctx context.Context, chatID, topicID int64) (Bridge
 // NewLinkCode returns a one-time code for the /link command. A nil threadID means that linking starts a thread.
 func (s *Store) NewLinkCode(ctx context.Context, by *board.Staff, slug string, threadID *int64) (string, error) {
 	code := identity.NewToken()[:16]
-	err := s.tx(ctx, func(tx pgx.Tx) error {
+	err := s.txIfChanged(ctx, func(tx pgx.Tx) (bool, []int64, error) {
 		if err := mustAffect(tx.Exec(ctx, `SELECT FROM boards WHERE slug=$1 AND NOT staff_only FOR SHARE`, slug)); err != nil {
-			return err
+			return false, nil, err
 		}
 		if err := pinChatThread(ctx, tx, slug, threadID); err != nil {
-			return err
+			return false, nil, err
 		}
 		tag, err := tx.Exec(ctx, `INSERT INTO telegram_bridges (board, link_code, code_expires_at, thread_id)
 			VALUES ($1, $2, now() + $3::interval, $4)
@@ -113,12 +113,16 @@ func (s *Store) NewLinkCode(ctx context.Context, by *board.Staff, slug string, t
 				thread_id = excluded.thread_id WHERE telegram_bridges.chat_id IS NULL`,
 			slug, identity.TokenHash(code), linkCodeLifetime, threadID)
 		if err != nil {
-			return err
+			return false, nil, err
 		}
 		if tag.RowsAffected() == 0 {
-			return board.Invalid("Unlink the previous chat first.")
+			return false, nil, board.Invalid("Unlink the previous chat first.")
 		}
-		return logAction(ctx, tx, by, "Telegram code", &slug, nil, "")
+		var pinned []int64
+		if threadID != nil {
+			pinned = []int64{*threadID}
+		}
+		return threadID != nil, pinned, logAction(ctx, tx, by, "Telegram code", &slug, nil, "")
 	})
 	return code, err
 }
@@ -145,7 +149,7 @@ func (s *Store) LinkChat(ctx context.Context, code string, chatID, topicID int64
 		if err != nil {
 			return err
 		}
-		if _, err := chatThread(ctx, tx, slug); err != nil {
+		if _, _, err := chatThread(ctx, tx, slug); err != nil {
 			return err
 		}
 		b, err = getBoard(ctx, tx, slug)
@@ -165,39 +169,39 @@ func (s *Store) ChatThread(ctx context.Context, slug string) (int64, error) {
 		return *current, nil
 	}
 	var id int64
-	err = s.tx(ctx, func(tx pgx.Tx) (err error) {
-		id, err = chatThread(ctx, tx, slug)
-		return err
+	err = s.threadsTx(ctx, func(tx pgx.Tx) (changed []int64, err error) {
+		id, changed, err = chatThread(ctx, tx, slug)
+		return changed, err
 	})
 	return id, err
 }
 
-func chatThread(ctx context.Context, tx pgx.Tx, slug string) (int64, error) {
+func chatThread(ctx context.Context, tx pgx.Tx, slug string) (id int64, changed []int64, err error) {
 	bridge, err := one[Bridge](ctx, tx, `SELECT `+bridgeColumns+` FROM telegram_bridges b WHERE b.board = $1 FOR UPDATE`, slug)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	if bridge.ThreadID != nil {
-		return *bridge.ThreadID, nil
+		return *bridge.ThreadID, nil, nil
 	}
 	b, err := getBoard(ctx, tx, slug)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
-	id, err := value[int64](ctx, tx, `SELECT nextval('post_number')`)
+	id, err = value[int64](ctx, tx, `SELECT nextval('post_number')`)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	title := cmp.Or(board.NormalizeLine(bridge.ChatTitle), "Telegram")
-	_, err = insertPost(ctx, tx, b, id, NewPost{
+	changed, err = insertPost(ctx, tx, b, id, NewPost{
 		Subject: board.CutSubject("Chat: " + title), Sticky: true,
 		Body: "This thread is linked to the Telegram chat “" + title + "”.",
 	}, false)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	_, err = tx.Exec(ctx, `UPDATE telegram_bridges SET thread_id = $2 WHERE board = $1`, slug, id)
-	return id, err
+	return id, changed, err
 }
 
 // pinChatThread checks the chosen thread. A pinned thread never goes to the archive.
@@ -248,7 +252,7 @@ func (s *Store) SetBridgeOptions(ctx context.Context, by *board.Staff, slug stri
 		if err != nil {
 			return err
 		}
-		thread, err := chatThread(ctx, tx, slug)
+		thread, _, err := chatThread(ctx, tx, slug)
 		if err != nil {
 			return err
 		}

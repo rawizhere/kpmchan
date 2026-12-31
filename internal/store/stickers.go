@@ -28,7 +28,7 @@ func (s *Store) Sticker(ctx context.Context, id string) (board.Sticker, error) {
 
 // ReplaceStickers updates the stored metadata for one sticker pack atomically.
 func (s *Store) ReplaceStickers(ctx context.Context, pack string, stickers []board.Sticker) error {
-	return s.tx(ctx, func(tx pgx.Tx) error {
+	return s.runTx(ctx, func(tx pgx.Tx) error {
 		var batch pgx.Batch
 		ids := make([]string, len(stickers))
 		for i, st := range stickers {

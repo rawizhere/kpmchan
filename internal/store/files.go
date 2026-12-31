@@ -18,16 +18,20 @@ func (s *Store) SaveFile(ctx context.Context, f board.File, keep func() error) (
 		return 0, err
 	}
 	var saved fileRecord
-	err = s.txIfChanged(ctx, func(tx pgx.Tx) (int64, error) {
-		var err error
+	err = s.txIfChanged(ctx, func(tx pgx.Tx) (changed bool, threadIDs []int64, err error) {
 		saved, err = recordFile(ctx, tx, ticket, f)
 		if err != nil {
-			return 0, err
+			return false, nil, err
 		}
 		if err := checkFileBan(ctx, tx, []int64{saved.ID}, f.OriginalSHA, s.Settings().SimilarBans); err != nil {
-			return 0, err
+			return false, nil, err
 		}
-		return saved.Changed, keep()
+		if saved.Changed {
+			if threadIDs, err = threadsWithFiles(ctx, tx, []int64{saved.ID}); err != nil {
+				return false, nil, err
+			}
+		}
+		return len(threadIDs) > 0, threadIDs, keep()
 	})
 	return saved.ID, err
 }
@@ -44,7 +48,12 @@ func claimMedia(ctx context.Context, tx pgx.Tx, ticket int64) error {
 
 type fileRecord struct {
 	ID      int64
-	Changed int64
+	Changed bool
+}
+
+// threadsWithFiles is exact only while the files are locked, because attachFiles waits for the same locks.
+func threadsWithFiles(ctx context.Context, tx pgx.Tx, ids []int64) (threadIDs []int64, err error) {
+	return column[int64](ctx, tx, `SELECT DISTINCT p.thread_id FROM post_files pf JOIN posts p ON p.id = pf.post_id WHERE pf.file_id = ANY($1)`, ids)
 }
 
 func recordFile(ctx context.Context, tx pgx.Tx, ticket int64, f board.File) (fileRecord, error) {
@@ -61,7 +70,7 @@ func recordFile(ctx context.Context, tx pgx.Tx, ticket int64, f board.File) (fil
 		RETURNING id, (old.id IS NOT NULL AND
 			(old.width,old.height,old.thumb_ext,old.thumb_width,old.thumb_height,old.duration_ms,old.codec,old.has_audio)
 			IS DISTINCT FROM
-			(new.width,new.height,new.thumb_ext,new.thumb_width,new.thumb_height,new.duration_ms,new.codec,new.has_audio))::int AS changed`,
+			(new.width,new.height,new.thumb_ext,new.thumb_width,new.thumb_height,new.duration_ms,new.codec,new.has_audio)) AS changed`,
 		f.SHA256, f.Kind, f.Ext, f.Size, f.Width, f.Height, f.ThumbExt, f.ThumbWidth, f.ThumbHeight, f.DurationMS, f.Fingerprint, f.Codec, f.HasAudio)
 }
 

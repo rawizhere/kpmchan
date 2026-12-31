@@ -73,46 +73,49 @@ func (s *Store) cleanFile(ctx context.Context, lib *media.Library, old board.Fil
 	if err != nil {
 		return err
 	}
-	return s.tx(ctx, func(tx pgx.Tx) error {
+	return s.txIfChanged(ctx, func(tx pgx.Tx) (changed bool, threadIDs []int64, err error) {
 		tag, err := tx.Exec(ctx, `SELECT FROM files WHERE id=$1 AND clean_after IS NOT NULL FOR UPDATE`, old.ID)
 		if err != nil || tag.RowsAffected() == 0 {
-			return err
+			return false, nil, err
 		}
 		f := staged.File
 		saved, err := recordFile(ctx, tx, ticket, f)
 		if err != nil {
-			return err
+			return false, nil, err
 		}
 		id := saved.ID
+		if threadIDs, err = threadsWithFiles(ctx, tx, []int64{old.ID, id}); err != nil {
+			return false, nil, err
+		}
 		if id != old.ID {
 			if _, err = tx.Exec(ctx, `UPDATE post_files SET file_id=$1 WHERE file_id=$2`, id, old.ID); err != nil {
-				return err
+				return false, nil, err
 			}
 			if _, err = tx.Exec(ctx, `UPDATE media_aliases SET file_id=$1 WHERE file_id=$2`, id, old.ID); err != nil {
-				return err
+				return false, nil, err
 			}
 			if _, err = tx.Exec(ctx, `INSERT INTO media_aliases(original,thumbnail,file_id) VALUES ($1,nullif($2,''),$3)
 				ON CONFLICT (original) DO UPDATE SET file_id=excluded.file_id, thumbnail=excluded.thumbnail`, old.SourceName(), old.ThumbName(), id); err != nil {
-				return err
+				return false, nil, err
 			}
 			// Only the next collector can see the retired row after this transaction commits.
 			if _, err = tx.Exec(ctx, `UPDATE files SET clean_after=NULL,touched_at='-infinity' WHERE id=$1`, old.ID); err != nil {
-				return err
+				return false, nil, err
 			}
 		}
 		banned, err := tx.Exec(ctx, `INSERT INTO banned_files (sha256, created_by, fingerprint)
 			SELECT $1, created_by, $3 FROM banned_files WHERE sha256 IN ($1, $2) LIMIT 1
 			ON CONFLICT (sha256) DO UPDATE SET fingerprint = excluded.fingerprint`, f.SHA256, old.SHA256, f.Fingerprint)
 		if err != nil {
-			return err
+			return false, nil, err
 		}
 		if banned.RowsAffected() > 0 {
-			if err = detachFiles(ctx, tx, []int64{id}); err != nil {
-				return err
+			if _, err = detachFiles(ctx, tx, []int64{id}); err != nil {
+				return false, nil, err
 			}
 			_, err = tx.Exec(ctx, `UPDATE files SET touched_at='-infinity' WHERE id=$1`, id)
-			return err
+			return len(threadIDs) > 0, threadIDs, err
 		}
-		return staged.Keep()
+		return len(threadIDs) > 0, threadIDs, staged.Keep()
 	})
 }

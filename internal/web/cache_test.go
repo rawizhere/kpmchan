@@ -163,7 +163,7 @@ func TestThreadInvalidation(t *testing.T) {
 	check(0, a, c)
 	post(0, "new thread")
 	post(b, "reply after opening")
-	check(0, a, b, c)
+	check(0, b)
 	for range 65 {
 		post(a, "burst")
 	}

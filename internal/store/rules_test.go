@@ -14,6 +14,13 @@ import (
 // These functions write past tx. Each one says why cached pages stay right.
 var pastTx = map[string]string{
 	"publishTx":          "it is the rule itself",
+	"CreateAccount":      "accounts are not on cached pages",
+	"SetPassword":        "accounts are not on cached pages",
+	"SetRole":            "accounts are not on cached pages",
+	"DeleteAccount":      "accounts are not on cached pages",
+	"DismissReports":     "reports are not on cached pages",
+	"Unban":              "bans are not on cached pages",
+	"ReplaceStickers":    "posts keep only the sticker id",
 	"queueUnusedFiles":   "no post has these files",
 	"DropUnusedFiles":    "no post has these files",
 	"CleanMedia":         "it only delays a retry, cleanFile uses tx",
@@ -33,8 +40,7 @@ var pastTx = map[string]string{
 	"SetIcon":            "used by later posts",
 	"GrantPass":          "passes are not on cached pages",
 	"Report":             "reports are not on cached pages",
-	"Expire":             "raises changes itself",
-	"archiveIdleRooms":   "raises changes itself",
+	"Expire":             "it only forgets private data, dropOldThreads uses txIfChanged",
 	"EndVideo":           "the room panel is not cached",
 	"AddVideo":           "the room panel is not cached",
 	"AddPlaylist":        "the room panel is not cached",
@@ -53,12 +59,22 @@ var pastTx = map[string]string{
 	"FinishReleaseCheck": "pages read the status on every view",
 }
 
+// These functions drop every cached page. Each one says why it cannot name the changed threads.
+var dropsAllPages = map[string]string{
+	"tx":               "it is the rule itself",
+	"changeBoards":     "names, access and limits of a board are on all its threads and in the menu",
+	"saveSettings":     "settings change the text and the buttons of every post",
+	"LinkChat":         "every thread of the board may get a topic button",
+	"SetBridgeOptions": "every thread of the board may gain or lose a topic and its button",
+	"Unlink":           "every thread of the board may lose a topic and its button",
+}
+
 func TestWritesReachThePageCache(t *testing.T) {
+	past, all, raises := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	found := map[string]bool{}
 	for _, name := range files {
 		if strings.HasSuffix(name, "_test.go") {
 			continue
@@ -73,21 +89,38 @@ func TestWritesReachThePageCache(t *testing.T) {
 				continue
 			}
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
-				if sel, ok := n.(*ast.SelectorExpr); ok && writesPastTx(sel) {
-					found[fn.Name.Name] = true
+				sel, ok := n.(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				if writesPastTx(sel) {
+					past[fn.Name.Name] = true
+				}
+				if sel.Sel.Name == "tx" || sel.Sel.Name == "publishTx" {
+					all[fn.Name.Name] = true
+				}
+				if changes, ok := sel.X.(*ast.SelectorExpr); ok && changes.Sel.Name == "changes" && sel.Sel.Name != "Load" {
+					raises[fn.Name.Name] = true
 				}
 				return true
 			})
 		}
 	}
+	same(t, "pastTx", past, pastTx)
+	same(t, "dropsAllPages", all, dropsAllPages)
+	same(t, "the only function that raises changes", raises, map[string]string{"invalidate": "it is the rule itself"})
+}
+
+func same(t *testing.T, list string, found map[string]bool, allowed map[string]string) {
+	t.Helper()
 	for _, name := range slices.Sorted(maps.Keys(found)) {
-		if pastTx[name] == "" {
-			t.Errorf("%s writes without Store.tx. Use tx, or add it to pastTx with the reason.", name)
+		if allowed[name] == "" {
+			t.Errorf("%s is not in %s. Use threadsTx, or add it there with the reason.", name, list)
 		}
 	}
-	for name := range pastTx {
+	for name := range allowed {
 		if !found[name] {
-			t.Errorf("%s no longer writes past tx, remove it from pastTx", name)
+			t.Errorf("%s no longer belongs in %s, remove it", name, list)
 		}
 	}
 }
