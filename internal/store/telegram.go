@@ -93,8 +93,12 @@ func (s *Store) Bridge(ctx context.Context, slug string) (Bridge, error) {
 }
 
 func (s *Store) BridgeByChat(ctx context.Context, chatID, topicID int64) (Bridge, error) {
-	return one[Bridge](ctx, s.pool, `SELECT `+bridgeColumns+` FROM telegram_bridges b
+	bridge, err := one[Bridge](ctx, s.pool, `SELECT `+bridgeColumns+` FROM telegram_bridges b
 		WHERE b.chat_id = $1 AND b.topic_id = $2`, chatID, topicID)
+	if errors.Is(err, board.ErrNotFound) && topicID != 0 {
+		return s.topicBridge(ctx, chatID, topicID)
+	}
+	return bridge, err
 }
 
 // NewLinkCode returns a one-time code for the /link command. A nil threadID means that linking starts a thread.

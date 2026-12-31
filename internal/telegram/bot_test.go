@@ -640,6 +640,39 @@ func TestScopes(t *testing.T) {
 	last(4, "теперь идёт")
 }
 
+func TestChatAnswersReachTheirThread(t *testing.T) {
+	w := newWorld(t)
+	w.link()
+	w.run()
+	fromChat := w.api.say(5, map[string]any{"text": "/thread Тема\nтекст", "entities": []any{map[string]any{"type": "bot_command", "offset": 0, "length": 7}}})
+	thread := w.published(fromChat).ThreadID
+	for _, scope := range []store.BridgeScope{store.ScopeAll, store.ScopeCommon, store.ScopeReplies, store.ScopeNone} {
+		w.options(func(o *store.BridgeOptions) { o.ToChat = scope })
+		answer := w.published(w.api.say(6, map[string]any{"text": "ответ", "reply_to_message": map[string]any{"message_id": fromChat}}))
+		if answer.ThreadID != thread {
+			t.Errorf("scope %s: the answer went to thread %d, want %d", scope, answer.ThreadID, thread)
+		}
+	}
+	w.options(func(o *store.BridgeOptions) { o.ToChat = store.ScopeAll })
+	fromSite := w.create(0, "С сайта", "видно в чате")
+	w.sent(2)
+	w.api.mu.Lock()
+	copied := w.api.nextID
+	w.api.mu.Unlock()
+	if got := w.published(copied); got.ID != fromSite.ID {
+		t.Fatalf("message %d is a copy of post %d, want %d", copied, got.ID, fromSite.ID)
+	}
+	for scope, want := range map[store.BridgeScope]int64{
+		store.ScopeAll: fromSite.ThreadID, store.ScopeCommon: w.shared, store.ScopeReplies: w.shared, store.ScopeNone: w.shared,
+	} {
+		w.options(func(o *store.BridgeOptions) { o.ToChat = scope })
+		answer := w.published(w.api.say(6, map[string]any{"text": "ответ", "reply_to_message": map[string]any{"message_id": copied}}))
+		if answer.ThreadID != want {
+			t.Errorf("scope %s: the answer to a site thread went to %d, want %d", scope, answer.ThreadID, want)
+		}
+	}
+}
+
 func TestRepliesBothWays(t *testing.T) {
 	w := newWorld(t)
 	w.link()

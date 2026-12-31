@@ -99,9 +99,6 @@ func (b *Bot) publish(ctx context.Context, group []store.Update, ids []int64) (b
 		return false, nil
 	}
 	bridge, err := b.Store.BridgeByChat(ctx, chatID, first.topic())
-	if errors.Is(err, board.ErrNotFound) && first.topic() != 0 {
-		bridge, err = b.Store.TopicBridge(ctx, chatID, first.topic())
-	}
 	if errors.Is(err, board.ErrNotFound) {
 		return false, nil
 	}
@@ -248,27 +245,23 @@ func (b *Bot) destination(ctx context.Context, chatID int64, bridge store.Bridge
 		}
 		if err == nil && post.Board == bridge.Board {
 			answered = post.PostID
-			if bridge.DedicatedThreadID != 0 {
-				return bridge.DedicatedThreadID, answered, nil
-			}
-			follow, err := b.follows(ctx, bridge, post.ThreadID)
-			if err != nil {
-				return 0, 0, err
-			}
-			if follow {
-				return post.ThreadID, answered, nil
+			if follow, err := b.follows(ctx, bridge, post.ThreadID); err != nil || follow {
+				return post.ThreadID, answered, err
 			}
 		}
 	}
 	if bridge.DedicatedThreadID != 0 {
-		return bridge.DedicatedThreadID, 0, nil
+		return bridge.DedicatedThreadID, answered, nil
 	}
 	threadID, err = b.Store.ChatThread(ctx, bridge.Board)
 	return threadID, answered, err
 }
 
-// follows picks the threads whose new posts the chat also sees. The talk about any other post goes on in the shared thread.
+// follows picks the threads that take answers from the chat. One started from the chat takes them even if its own posts stay on the board.
 func (b *Bot) follows(ctx context.Context, bridge store.Bridge, threadID int64) (bool, error) {
+	if bridge.DedicatedThreadID != 0 {
+		return false, nil
+	}
 	t, err := b.Store.ThreadInfo(ctx, threadID)
 	if err != nil || t.Closed() || t.Topic || bridge.IsCommon(threadID) {
 		return false, err

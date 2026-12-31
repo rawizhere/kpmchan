@@ -79,7 +79,7 @@ func (s *Store) SetTopic(ctx context.Context, by *board.Staff, topic Topic, enab
 	})
 }
 
-func (s *Store) TopicBridge(ctx context.Context, chatID, topicID int64) (Bridge, error) {
+func (s *Store) topicBridge(ctx context.Context, chatID, topicID int64) (Bridge, error) {
 	route, err := one[struct {
 		Bridge
 		Destination string
