@@ -173,7 +173,6 @@ func (s *Store) ChatThread(ctx context.Context, slug string) (int64, error) {
 	var id int64
 	err = s.pagesTx(ctx, func(tx *pageTx) error {
 		id, err = chatThread(ctx, tx, slug)
-		tx.threads(id)
 		return err
 	})
 	return id, err
@@ -185,6 +184,7 @@ func chatThread(ctx context.Context, tx *pageTx, slug string) (id int64, err err
 		return 0, err
 	}
 	if bridge.ThreadID != nil {
+		tx.threads()
 		return *bridge.ThreadID, nil
 	}
 	b, err := getBoard(ctx, tx, slug)
@@ -283,7 +283,6 @@ func (s *Store) SetBridgeOptions(ctx context.Context, by *board.Staff, slug stri
 			return err
 		}
 		bridgePages{old.ThreadID, old.ThreadTopics != o.ThreadTopics, old.RoomTopics != o.RoomTopics}.name(tx, slug)
-		tx.threads(thread)
 		return logAction(ctx, tx, by, "Bridge settings", &slug, &thread, fmt.Sprintf("to chat: %s, to board: %s, threads from chat: %s, names: %s, files: %s, originals: %s, thread topics: %s, room topics: %s, Now watching: %s",
 			o.ToChat, yesNo(o.ToBoard), yesNo(o.NewThreads), yesNo(o.ShowNames), o.Media, yesNo(o.Originals), yesNo(o.ThreadTopics), yesNo(o.RoomTopics), yesNo(o.RoomTopics && o.NowWatching)))
 	})
