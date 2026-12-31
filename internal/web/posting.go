@@ -146,8 +146,8 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, v *visitor, b bo
 	if err := s.Posting.Check(r.Context(), n, uploads); err != nil {
 		return board.Link{}, err
 	}
-	return s.signAndSpendCaptcha(w, r, v, b, &n, func() (board.Link, error) {
-		return s.Posting.Create(r.Context(), n, uploads)
+	return s.signAndSpendCaptcha(w, r, v, b, n, func(signed store.NewPost) (board.Link, error) {
+		return s.Posting.Create(r.Context(), signed, uploads)
 	})
 }
 
@@ -167,7 +167,7 @@ func formUploads(r *http.Request) []posting.Upload {
 	return uploads
 }
 
-func (s *Server) signAndSpendCaptcha(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, n *store.NewPost, write func() (board.Link, error)) (board.Link, error) {
+func (s *Server) signAndSpendCaptcha(w http.ResponseWriter, r *http.Request, v *visitor, b board.Board, n store.NewPost, write func(signed store.NewPost) (board.Link, error)) (board.Link, error) {
 	var err error
 	if n.Author, n.Tripcode, err = s.author(r); err != nil {
 		return board.Link{}, err
@@ -178,7 +178,7 @@ func (s *Server) signAndSpendCaptcha(w http.ResponseWriter, r *http.Request, v *
 		return board.Link{}, err
 	}
 	n.PassOptional, n.Actor, n.Poster = passOptional, v.actor, v.poster
-	link, err := write()
+	link, err := write(n)
 	if err != nil {
 		s.admission.release(attempt)
 	}

@@ -28,75 +28,68 @@ type SubmitResult struct {
 	Added, Total int
 }
 
-// Submission defers the YouTube lookup and write until the form passes admission.
-type Submission func() (SubmitResult, error)
+// Submission is a checked video form. Send looks the link up on YouTube and saves Post once the caller has signed it.
+type Submission struct {
+	Post store.NewPost
+	Send func(signed store.NewPost) (SubmitResult, error)
+}
 
-func (s *Service) Prepare(ctx context.Context, posts *posting.Service, n *store.NewPost, by store.RoomActor, link string, wantPlaylist bool) (Submission, error) {
-	playlist := PlaylistID(link, !wantPlaylist)
+func (s *Service) Prepare(ctx context.Context, posts *posting.Service, n store.NewPost, link string, wantPlaylist bool) (Submission, error) {
+	playlist, videoID := PlaylistID(link, !wantPlaylist), ""
 	var body string
-	var load func() error
 	if wantPlaylist || playlist != "" {
 		if !s.store.Settings().RoomPlaylists {
-			return nil, board.Invalid("Playlist import is disabled.")
+			return Submission{}, board.Invalid("Playlist import is disabled.")
 		}
 		if playlist == "" {
-			return nil, board.Invalid("Paste a link to a YouTube playlist.")
+			return Submission{}, board.Invalid("Paste a link to a YouTube playlist.")
 		}
 		body = "https://www.youtube.com/playlist?list=" + playlist
-		load = func() error {
-			videos, err := s.lookup.Playlist(ctx, playlist)
-			n.Videos = videos
-			return err
-		}
 	} else {
-		videoID := VideoID(link)
-		if videoID == "" {
-			return nil, board.Invalid("Paste a link to a YouTube video.")
+		if videoID = VideoID(link); videoID == "" {
+			return Submission{}, board.Invalid("Paste a link to a YouTube video.")
 		}
 		body = "https://www.youtube.com/watch?v=" + videoID
-		load = func() error {
-			video, err := s.lookup.Video(ctx, videoID)
-			n.Video = &video
-			return err
-		}
 	}
 	if !s.Ready() {
-		return nil, ErrYouTubeDown
+		return Submission{}, ErrYouTubeDown
 	}
-	if n.ThreadID == 0 {
+	if n.ThreadID != 0 {
+		if err := s.store.CheckVideo(ctx, n, videoID); err != nil {
+			return Submission{}, err
+		}
+	} else {
 		if n.Room == nil {
-			return nil, board.ErrNotFound
+			return Submission{}, board.ErrNotFound
 		}
 		n.Body = body
 		if err := CheckOptions(*n.Room); err != nil {
-			return nil, err
+			return Submission{}, err
 		}
-		if err := posts.Check(ctx, *n, nil); err != nil {
-			return nil, err
+		if err := posts.Check(ctx, n, nil); err != nil {
+			return Submission{}, err
 		}
-		return func() (SubmitResult, error) {
-			if err := load(); err != nil {
+	}
+	return Submission{Post: n, Send: func(signed store.NewPost) (SubmitResult, error) {
+		if playlist != "" {
+			videos, err := s.lookup.Playlist(ctx, playlist)
+			if err != nil {
 				return SubmitResult{}, err
 			}
-			link, err := posts.Create(ctx, *n, nil)
-			return SubmitResult{Link: link}, err
-		}, nil
-	}
-	if playlist != "" {
-		room, err := s.View(ctx, n.ThreadID, by, 0)
-		if err != nil {
-			return nil, err
+			signed.Videos = videos
+		} else {
+			video, err := s.lookup.Video(ctx, videoID)
+			if err != nil {
+				return SubmitResult{}, err
+			}
+			signed.Video = &video
 		}
-		if !room.IsHost {
-			return nil, board.Invalid("Only the room host can load playlists.")
+		if signed.ThreadID != 0 {
+			return s.enqueue(ctx, signed)
 		}
-	}
-	return func() (SubmitResult, error) {
-		if err := load(); err != nil {
-			return SubmitResult{}, err
-		}
-		return s.enqueue(ctx, *n)
-	}, nil
+		link, err := posts.Create(ctx, signed, nil)
+		return SubmitResult{Link: link}, err
+	}}, nil
 }
 
 func (s *Service) enqueue(ctx context.Context, n store.NewPost) (SubmitResult, error) {
