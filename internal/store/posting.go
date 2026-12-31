@@ -79,11 +79,11 @@ func (s *Store) CreatePost(ctx context.Context, n NewPost) (int64, error) {
 				return nil, err
 			}
 			if len(n.Videos) > 0 {
-				if _, err := s.enqueueVideos(ctx, tx, id, &id, n, n.Videos, true); err != nil {
+				if _, err := s.enqueueVideos(ctx, tx, id, n, n.Videos, true); err != nil {
 					return nil, err
 				}
 			} else if n.Video != nil {
-				if err := s.enqueueVideo(ctx, tx, id, &id, n); err != nil {
+				if err := s.enqueueVideo(ctx, tx, id, n); err != nil {
 					return nil, err
 				}
 			}

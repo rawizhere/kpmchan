@@ -67,7 +67,6 @@ type Room struct {
 	Ups       int
 	Skips     int
 	PlaysFrom float64
-	Gone      bool
 
 	Viewers int `db:"-"`
 }
