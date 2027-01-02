@@ -178,6 +178,28 @@ func BuildDeck(s SeasonSchema, w WrappedResult, cfg SlidesConfig, lang string) (
 	}, nil
 }
 
+// SlideSpecs lists every slide of a season in the staff order, and after them the ones that staff have not placed yet, switched off.
+func SlideSpecs(s SeasonSchema, cfg SlidesConfig) []SlideSpec {
+	all := defaultSlideSpecs(s)
+	specs := slices.Clone(cfg.Order)
+	if len(specs) == 0 {
+		specs = all
+	} else {
+		for _, d := range all {
+			if !slices.ContainsFunc(specs, func(sp SlideSpec) bool { return sp.ID == d.ID }) {
+				d.Enabled = false
+				specs = append(specs, d)
+			}
+		}
+	}
+	for i := range specs {
+		if on, ok := cfg.Enabled[specs[i].ID]; ok {
+			specs[i].Enabled = on
+		}
+	}
+	return specs
+}
+
 func defaultSlideSpecs(s SeasonSchema) []SlideSpec {
 	specs := []SlideSpec{
 		{ID: "overview", Preset: PresetNumbers, Title: LocalizedText{En: "Year in Numbers", Ru: "Год в цифрах", Ko: "숫자로 보는 한 해"}, Mood: MoodWarm, Enabled: true},

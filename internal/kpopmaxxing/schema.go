@@ -193,9 +193,16 @@ type MusicConfig struct {
 	AudioURL        string   `json:"audio_url,omitempty"`
 }
 
+// OutfitPick names the idol behind a free-text outfit answer and the line shown under it.
+type OutfitPick struct {
+	Idol    string `json:"idol,omitempty"`
+	Caption string `json:"caption,omitempty"`
+}
+
+// CurationConfig adds staff notes to free-text answers. Outfits are keyed by the answer as the voter wrote it.
 type CurationConfig struct {
-	Outfits map[string]map[string]any `json:"outfits,omitempty"`
-	Events  []string                  `json:"events,omitempty"`
+	Outfits map[string]OutfitPick `json:"outfits,omitempty"`
+	Events  []string              `json:"events,omitempty"`
 }
 
 type SeasonSchema struct {

@@ -19,6 +19,7 @@ A server-rendered imageboard. Go standard library HTTP, templ, pgx, plain CSS an
 - `internal/releases`: copies the K-pop release calendar from its source on a schedule.
 - `internal/kpop`: K-pop catalog, search indexes, and background enrichment sync.
 - `internal/kpopmaxxing`: award season schemas, ballots, scoring, layout, Wrapped deck, and snapshots.
+- `internal/awards`: joins the store, the catalog and the scoring: season edits, song matches, results and the 2026 import.
 - `internal/live`: server-sent events.
 - `internal/web`: handlers, `view` templates, `static` assets.
 - `internal/web/static/kpopmaxxing/*`: ballot editor, poster renderer, Wrapped player, details filter, and schema builder.

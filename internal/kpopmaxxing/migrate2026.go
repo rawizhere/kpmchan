@@ -4,9 +4,27 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
+
+// Legacy2026 is season.json as scripts/export-kpop-2026.py writes it. Pictures are file names in the files folder.
+type Legacy2026 struct {
+	MinFill  int                   `json:"min_fill"`
+	Deadline *time.Time            `json:"deadline"`
+	Timezone string                `json:"timezone"`
+	Outfits  map[string]OutfitPick `json:"outfits"`
+	Events   []string              `json:"events"`
+	Forms    []LegacyForm          `json:"forms"`
+	Agencies []LegacyAgency        `json:"agencies"`
+	Artists  []LegacyArtist        `json:"artists"`
+	Idols    []LegacyIdol          `json:"idols"`
+	MVs      []LegacyMV            `json:"mvs"`
+	Songs    []LegacySong          `json:"songs"`
+	Albums   []LegacyAlbum         `json:"albums"`
+}
 
 type LegacyForm struct {
 	ID       string            `json:"id"`
@@ -14,43 +32,98 @@ type LegacyForm struct {
 	Created  float64           `json:"created"`
 	Updated  float64           `json:"updated"`
 	Excluded bool              `json:"excluded"`
-	Images   map[string]string `json:"images,omitempty"`
+	Images   map[string]string `json:"images"`
+	Poster   string            `json:"poster"`
 }
 
-type MigratedBallot struct {
-	LegacyID string
-	PublicID string
-	Ballot   Ballot
+type LegacyAgency struct {
+	Name    string `json:"name"`
+	Holding string `json:"holding"`
+	Logo    string `json:"logo"`
 }
 
-// ConvertLegacyBallots idempotently converts exported 2026 SQLite forms into Ballot records.
-func ConvertLegacyBallots(seasonSlug string, forms []LegacyForm) ([]MigratedBallot, error) {
-	out := make([]MigratedBallot, 0, len(forms))
-	for _, lf := range forms {
-		if strings.TrimSpace(lf.ID) == "" {
-			return nil, fmt.Errorf("legacy form missing id")
-		}
-		var state BallotState
-		if err := json.Unmarshal([]byte(lf.State), &state); err != nil {
-			return nil, fmt.Errorf("legacy form %s invalid state JSON: %w", lf.ID, err)
-		}
-		if state.Texts == nil {
-			state.Texts = make(map[string]string)
-		}
-		sum := sha256.Sum256([]byte(seasonSlug + ":" + lf.ID))
-		publicID := hex.EncodeToString(sum[:8])
-		out = append(out, MigratedBallot{
-			LegacyID: lf.ID,
-			PublicID: publicID,
-			Ballot: Ballot{
-				ID:       publicID,
-				State:    state,
-				Images:   lf.Images,
-				Excluded: lf.Excluded,
-			},
-		})
+type LegacyArtist struct {
+	Slug       string `json:"slug"`
+	Name       string `json:"name"`
+	NameKO     string `json:"name_ko"`
+	Fandom     string `json:"fandom"`
+	Debut      string `json:"debut"`
+	Disbanded  string `json:"disbanded"`
+	Parent     string `json:"parent"`
+	Agency     string `json:"agency"`
+	Popularity *int   `json:"popularity"`
+	Photo      string `json:"photo"`
+}
+
+type LegacyIdol struct {
+	Slug     string   `json:"slug"`
+	Stage    string   `json:"stage"`
+	Artist   string   `json:"artist"`
+	Groups   []string `json:"groups"`
+	Real     string   `json:"real"`
+	RealKO   string   `json:"real_ko"`
+	Birth    string   `json:"birth"`
+	HeightCM float64  `json:"height_cm"`
+	MBTI     string   `json:"mbti"`
+	Debut    string   `json:"debut"`
+	Country  string   `json:"country"`
+	City     string   `json:"city"`
+	Photo    string   `json:"photo"`
+}
+
+type LegacyMV struct {
+	YouTube string   `json:"youtube"`
+	Artist  string   `json:"artist"`
+	Title   string   `json:"title"`
+	Aliases []string `json:"aliases"`
+	Cover   string   `json:"cover"`
+}
+
+type LegacySong struct {
+	Key         string `json:"key"`
+	Artist      string `json:"artist"`
+	Name        string `json:"name"`
+	URI         string `json:"uri"`
+	How         string `json:"how"`
+	TrackID     string `json:"track_id"`
+	Plays       *int64 `json:"plays"`
+	PlaysSource string `json:"plays_source"`
+	PlaysDate   string `json:"plays_date"`
+}
+
+type LegacyAlbum struct {
+	Key    string          `json:"key"`
+	URI    string          `json:"uri"`
+	How    string          `json:"how"`
+	Tracks json.RawMessage `json:"tracks"`
+}
+
+// Ballot converts a form. The public ID depends only on the form, so a second import finds the same ballot.
+func (lf LegacyForm) Ballot(seasonSlug string) (Ballot, error) {
+	if strings.TrimSpace(lf.ID) == "" {
+		return Ballot{}, errors.New("legacy form missing id")
 	}
-	return out, nil
+	var legacy struct {
+		Theme string            `json:"theme"`
+		Texts map[string]string `json:"texts"`
+		Slots map[string]struct {
+			SlotMeta
+			Auto any `json:"auto"` // 1 in the old data
+		} `json:"slots"`
+	}
+	if err := json.Unmarshal([]byte(lf.State), &legacy); err != nil {
+		return Ballot{}, fmt.Errorf("legacy form %s invalid state JSON: %w", lf.ID, err)
+	}
+	state := BallotState{Theme: legacy.Theme, Texts: legacy.Texts, Slots: make(map[string]SlotMeta, len(legacy.Slots))}
+	if state.Texts == nil {
+		state.Texts = make(map[string]string)
+	}
+	for slot, m := range legacy.Slots {
+		m.SlotMeta.Auto = m.Auto == true || m.Auto == 1.0
+		state.Slots[slot] = m.SlotMeta
+	}
+	sum := sha256.Sum256([]byte(seasonSlug + ":" + lf.ID))
+	return Ballot{ID: hex.EncodeToString(sum[:8]), State: state, Images: lf.Images, Excluded: lf.Excluded}, nil
 }
 
 func Build2026Schema() SeasonSchema {

@@ -4,8 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"path"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -33,6 +37,19 @@ type PlaysProvider interface {
 	FetchChart(ctx context.Context) ([]ArtistPlay, error)
 }
 
+// SongPlay is the all-time play count of one song.
+type SongPlay struct {
+	TrackID string
+	Title   string
+	Plays   int64
+	Source  string
+	Date    string
+}
+
+type SongPlaysProvider interface {
+	FetchSongs(ctx context.Context, spotifyArtistID string) ([]SongPlay, error)
+}
+
 type KworbProvider struct {
 	URL     string
 	client  *http.Client
@@ -56,37 +73,51 @@ func NewKworbProvider(chartURL string, client *http.Client) *KworbProvider {
 func (k *KworbProvider) Name() string { return "kworb" }
 
 func (k *KworbProvider) FetchChart(ctx context.Context) ([]ArtistPlay, error) {
-	host := hostOf(k.URL)
-	if err := k.breaker.allow(host); err != nil {
-		return nil, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, k.URL, nil)
+	data, err := getWithBreaker(ctx, k.client, k.breaker, k.URL, "kworb")
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", defaultUserAgent)
-	resp, err := k.client.Do(req)
-	if err != nil {
-		k.breaker.failure(host)
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode == http.StatusTooManyRequests {
-		ra := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
-		k.breaker.openFor(host, ra)
-		return nil, fmt.Errorf("kpop: kworb status 429")
-	}
-	if resp.StatusCode != http.StatusOK {
-		k.breaker.failure(host)
-		return nil, fmt.Errorf("kpop: kworb status %d", resp.StatusCode)
-	}
-	data, err := readLimited(resp.Body, maxResponseBytes)
-	if err != nil {
-		k.breaker.failure(host)
-		return nil, err
-	}
-	k.breaker.success(host)
 	return ParseKworbHTML(data)
+}
+
+// FetchSongs reads the page that kworb keeps for every artist next to its chart.
+func (k *KworbProvider) FetchSongs(ctx context.Context, spotifyArtistID string) ([]SongPlay, error) {
+	page, err := url.JoinPath(k.URL, "..", "artist", spotifyArtistID+"_songs.html")
+	if err != nil {
+		return nil, err
+	}
+	data, err := getWithBreaker(ctx, k.client, k.breaker, page, "kworb")
+	if err != nil {
+		return nil, err
+	}
+	return ParseKworbSongs(data)
+}
+
+var kworbUpdated = regexp.MustCompile(`Last updated:\s*(\d{4})/(\d{2})/(\d{2})`)
+
+func ParseKworbSongs(data []byte) ([]SongPlay, error) {
+	doc, err := goquery.NewDocumentFromReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	date := time.Now().UTC().Format(time.DateOnly)
+	if m := kworbUpdated.FindSubmatch(data); m != nil {
+		date = fmt.Sprintf("%s-%s-%s", m[1], m[2], m[3])
+	}
+	var out []SongPlay
+	doc.Find("tr").Each(func(_ int, tr *goquery.Selection) {
+		link := tr.Find(`a[href*="open.spotify.com/track/"]`).First()
+		plays := parseCommaInt(tr.Find("td").Eq(1).Text())
+		if link.Length() == 0 || plays <= 0 {
+			return
+		}
+		out = append(out, SongPlay{TrackID: path.Base(link.AttrOr("href", "")), Title: strings.TrimSpace(link.Text()), Plays: plays, Source: "kworb.net", Date: date})
+	})
+	// Kworb has no empty artist pages, so this means that the layout changed.
+	if len(out) == 0 {
+		return nil, errors.New("kpop: kworb page has no songs")
+	}
+	return out, nil
 }
 
 func ParseKworbHTML(data []byte) ([]ArtistPlay, error) {

@@ -2,29 +2,35 @@ package web
 
 import (
 	"bytes"
+	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
-	"regexp"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/rawizhere/pabochan/internal/awards"
 	"github.com/rawizhere/pabochan/internal/board"
+	"github.com/rawizhere/pabochan/internal/kpop"
 	"github.com/rawizhere/pabochan/internal/kpopmaxxing"
 	"github.com/rawizhere/pabochan/internal/store"
 	"github.com/rawizhere/pabochan/internal/web/view"
 )
 
-var kpopSlugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
-
-func (s *Server) staffKpopSettings(w http.ResponseWriter, r *http.Request, v *visitor) error {
+func (s *Server) showKpopSettings(w http.ResponseWriter, r *http.Request, v *visitor, status int, k board.KpopSettings, message string) error {
 	runs, err := s.Store.SyncRuns(r.Context())
 	if err != nil {
 		return err
 	}
-	return s.show(w, r, http.StatusOK, view.StaffKpopSettings(s.page(v, "Kpopmaxxing"), s.Store.Settings().KpopSettings, runs, ""))
+	return s.show(w, r, status, view.StaffKpopSettings(s.page(v, "Kpopmaxxing"), k, runs, s.Kpop.Running(), message))
+}
+
+func (s *Server) staffKpopSettings(w http.ResponseWriter, r *http.Request, v *visitor) error {
+	return s.showKpopSettings(w, r, v, http.StatusOK, s.Store.Settings().KpopSettings, "")
 }
 
 func (s *Server) staffSaveKpopSettings(w http.ResponseWriter, r *http.Request, v *visitor) error {
@@ -33,110 +39,132 @@ func (s *Server) staffSaveKpopSettings(w http.ResponseWriter, r *http.Request, v
 	}
 	var next board.KpopSettings
 	board.ReadForm(r.PostForm.Get, &next)
-	if err := s.Store.SaveKpopSettings(r.Context(), v.staff, next); err != nil {
-		runs, _ := s.Store.SyncRuns(r.Context())
-		return s.show(w, r, http.StatusUnprocessableEntity, view.StaffKpopSettings(s.page(v, "Kpopmaxxing"), next, runs, err.Error()))
+	err := s.Store.SaveKpopSettings(r.Context(), v.staff, next)
+	if invalid, ok := errors.AsType[board.Invalid](err); ok {
+		return s.showKpopSettings(w, r, v, http.StatusUnprocessableEntity, next, invalid.Error())
+	}
+	if err != nil {
+		return err
 	}
 	return seeOther(w, r, "/staff/kpopmaxxing")
 }
+
+const kpopQueueFull = board.Invalid("Other jobs are waiting. Try again when they finish.")
 
 func (s *Server) staffKpopSync(w http.ResponseWriter, r *http.Request, _ *visitor) error {
-	if s.Kpop != nil {
-		if err := s.Kpop.Reload(r.Context()); err != nil {
-			return err
-		}
+	if !s.Kpop.SyncNow() {
+		return kpopQueueFull
 	}
 	return seeOther(w, r, "/staff/kpopmaxxing")
 }
 
-func (s *Server) staffKpopSeasons(w http.ResponseWriter, r *http.Request, v *visitor) error {
+// staffKpopPosters lists the ballots without a poster. The settings page draws and uploads them one by one.
+func (s *Server) staffKpopPosters(w http.ResponseWriter, r *http.Request, _ *visitor) error {
+	type poster struct {
+		Upload  string                  `json:"upload"`
+		Layout  string                  `json:"layout"`
+		Version int                     `json:"version"`
+		State   kpopmaxxing.BallotState `json:"state"`
+		Images  map[string]string       `json:"images"`
+	}
 	seasons, err := s.Store.ListSeasons(r.Context())
 	if err != nil {
 		return err
 	}
-	return s.show(w, r, http.StatusOK, view.StaffKpopSeasons(s.page(v, "Kpopmaxxing seasons"), seasons, ""))
-}
-
-func parseDeadline(raw, tz string) (*time.Time, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return nil, nil
-	}
-	if t, err := time.Parse(time.RFC3339, raw); err == nil {
-		u := t.UTC()
-		return &u, nil
-	}
-	loc, err := time.LoadLocation(tz)
-	if err != nil {
-		loc = time.UTC
-	}
-	for _, layout := range []string{"2006-01-02T15:04", "2006-01-02 15:04", "2006-01-02"} {
-		if t, err := time.ParseInLocation(layout, raw, loc); err == nil {
-			u := t.UTC()
-			return &u, nil
+	list := []poster{}
+	for _, se := range seasons {
+		in, err := s.Store.SeasonInputs(r.Context(), se.ID)
+		if err != nil {
+			return err
+		}
+		sc := decodeSeasonSchema(se)
+		for _, b := range in.Ballots {
+			if b.PosterFileID != nil {
+				continue
+			}
+			p := poster{
+				Upload:  "/kpopmaxxing/" + se.Slug + "/edit/" + b.PublicID + "/poster",
+				Layout:  fmt.Sprintf("/kpopmaxxing/%s/layout.json?v=%d&lang=en", se.Slug, se.SchemaRev),
+				Version: b.Version, State: decodeBallotState(b.State),
+			}
+			p.Images, _ = s.slotImages(sc, p.State, in.Files[b.ID])
+			list = append(list, p)
 		}
 	}
-	return nil, board.Invalid("Invalid deadline date format.")
+	writeJSON(w, r, http.StatusOK, list)
+	return nil
+}
+
+func (s *Server) staffKpopSeasons(w http.ResponseWriter, r *http.Request, v *visitor) error {
+	form := awards.SeasonForm{Timezone: "UTC", MinFill: 85, AvatarOpenUntilPublish: true}
+	return s.showKpopSeasons(w, r, v, http.StatusOK, "", "", form, "")
+}
+
+func (s *Server) showKpopSeasons(w http.ResponseWriter, r *http.Request, v *visitor, status int, slug, cloneFrom string, f awards.SeasonForm, message string) error {
+	seasons, err := s.Store.ListSeasons(r.Context())
+	if err != nil {
+		return err
+	}
+	return s.show(w, r, status, view.StaffKpopSeasons(s.page(v, "Kpopmaxxing seasons"), seasons, slug, cloneFrom, f, message))
+}
+
+func readSeasonForm(r *http.Request) (awards.SeasonForm, error) {
+	if err := r.ParseForm(); err != nil {
+		return awards.SeasonForm{}, err
+	}
+	get := r.PostForm.Get
+	minFill, err := strconv.Atoi(get("min_fill"))
+	if err != nil {
+		minFill = -1
+	}
+	return awards.SeasonForm{
+		Title:    kpopmaxxing.LocalizedText{En: get("title_en"), Ru: get("title_ru"), Ko: get("title_ko")},
+		Timezone: get("timezone"), Opens: get("opens_at"), Deadline: get("deadline_at"),
+		MinFill: minFill, AvatarOpenUntilPublish: checked(r.PostForm, "avatar_open_until_publish"),
+	}, nil
 }
 
 func (s *Server) staffKpopCreateSeason(w http.ResponseWriter, r *http.Request, v *visitor) error {
-	if err := r.ParseForm(); err != nil {
-		return err
-	}
-	slug := strings.TrimSpace(r.PostForm.Get("slug"))
-	if !kpopSlugPattern.MatchString(slug) {
-		return board.Invalid("Season slug must be 1-32 lowercase letters, digits, or hyphens.")
-	}
-	title := kpopmaxxing.LocalizedText{
-		En: strings.TrimSpace(r.PostForm.Get("title_en")),
-		Ru: strings.TrimSpace(r.PostForm.Get("title_ru")),
-		Ko: strings.TrimSpace(r.PostForm.Get("title_ko")),
-	}
-	if title.En == "" {
-		title.En = slug
-	}
-	titleRaw, _ := json.Marshal(title)
-	tz := strings.TrimSpace(r.PostForm.Get("timezone"))
-	if tz == "" {
-		tz = "UTC"
-	}
-	deadline, err := parseDeadline(r.PostForm.Get("deadline_at"), tz)
+	form, err := readSeasonForm(r)
 	if err != nil {
 		return err
 	}
-	minFill, _ := strconv.Atoi(r.PostForm.Get("min_fill"))
-	if minFill <= 0 {
-		minFill = 85
+	slug, cloneFrom := r.PostForm.Get("slug"), r.PostForm.Get("clone_from")
+	se, err := awards.CreateSeason(r.Context(), s.Store, slug, cloneFrom, form)
+	if invalid, ok := errors.AsType[board.Invalid](err); ok {
+		return s.showKpopSeasons(w, r, v, http.StatusUnprocessableEntity, slug, cloneFrom, form, invalid.Error())
 	}
-	avatarOpenUntilPub := checked(r.PostForm, "avatar_open_until_publish")
-	var sc kpopmaxxing.SeasonSchema
-	if cloneFrom := strings.TrimSpace(r.PostForm.Get("clone_from")); cloneFrom != "" {
-		src, err := s.Store.SeasonBySlug(r.Context(), cloneFrom)
-		if err != nil {
-			return board.Invalid("Source season to clone was not found.")
-		}
-		sc = kpopmaxxing.CloneSchema(decodeSeasonSchema(src), slug)
-		sc.Title = title
-		sc.MinFill = minFill
-	} else {
-		sc = kpopmaxxing.SeasonSchema{Slug: slug, Title: title, Rev: 1, MinFill: minFill}
-	}
-	schemaRaw, _ := json.Marshal(sc)
-	_, err = s.Store.CreateSeason(r.Context(), store.KpopSeason{
-		Slug:               slug,
-		Title:              titleRaw,
-		Status:             "draft",
-		DeadlineAt:         deadline,
-		Timezone:           tz,
-		MinFill:            minFill,
-		AvatarOpenUntilPub: avatarOpenUntilPub,
-		Schema:             schemaRaw,
-	})
 	if err != nil {
-		seasons, _ := s.Store.ListSeasons(r.Context())
-		return s.show(w, r, http.StatusUnprocessableEntity, view.StaffKpopSeasons(s.page(v, "Kpopmaxxing seasons"), seasons, err.Error()))
+		return err
 	}
-	return seeOther(w, r, "/staff/kpopmaxxing/seasons")
+	return seeOther(w, r, "/staff/kpopmaxxing/builder?season="+se.Slug)
+}
+
+func (s *Server) staffKpopSeason(w http.ResponseWriter, r *http.Request, v *visitor) error {
+	se, err := s.Store.SeasonBySlug(r.Context(), r.PathValue("slug"))
+	if err != nil {
+		return err
+	}
+	return s.show(w, r, http.StatusOK, view.StaffKpopSeason(s.page(v, "Kpopmaxxing seasons"), se, awards.FormOf(se), ""))
+}
+
+func (s *Server) staffKpopEditSeason(w http.ResponseWriter, r *http.Request, v *visitor) error {
+	se, err := s.Store.SeasonBySlug(r.Context(), r.PathValue("slug"))
+	if err != nil {
+		return err
+	}
+	form, err := readSeasonForm(r)
+	if err != nil {
+		return err
+	}
+	err = awards.EditSeason(r.Context(), s.Store, se, form)
+	if invalid, ok := errors.AsType[board.Invalid](err); ok {
+		return s.show(w, r, http.StatusUnprocessableEntity, view.StaffKpopSeason(s.page(v, "Kpopmaxxing seasons"), se, form, invalid.Error()))
+	}
+	if err != nil {
+		return err
+	}
+	return seeOther(w, r, "/staff/kpopmaxxing/seasons/"+se.Slug)
 }
 
 func (s *Server) staffKpopSeasonStatus(w http.ResponseWriter, r *http.Request, _ *visitor) error {
@@ -144,11 +172,9 @@ func (s *Server) staffKpopSeasonStatus(w http.ResponseWriter, r *http.Request, _
 	if err != nil {
 		return err
 	}
-	status := strings.TrimSpace(r.PostFormValue("status"))
-	if err := s.Store.SetSeasonStatus(r.Context(), se.ID, status); err != nil {
+	if err := s.Store.SetSeasonStatus(r.Context(), se.ID, strings.TrimSpace(r.PostFormValue("status"))); err != nil {
 		return err
 	}
-
 	return seeOther(w, r, "/staff/kpopmaxxing/seasons")
 }
 
@@ -158,13 +184,11 @@ func (s *Server) staffKpopFreezeSeason(w http.ResponseWriter, r *http.Request, _
 		return err
 	}
 	if r.PostFormValue("action") == "unfreeze" {
-		if err := s.Store.DeleteSeasonSnapshot(r.Context(), se.ID); err != nil {
-			return err
-		}
-
-		return seeOther(w, r, "/staff/kpopmaxxing/seasons")
+		err = s.Store.DeleteSeasonSnapshot(r.Context(), se.ID)
+	} else {
+		_, err = awards.Save(r.Context(), s.Store, s.Kpop, se, false)
 	}
-	if _, err := awards.Save(r.Context(), s.Store, s.Kpop, se, false); err != nil {
+	if err != nil {
 		return err
 	}
 	return seeOther(w, r, "/staff/kpopmaxxing/seasons")
@@ -267,11 +291,68 @@ func (s *Server) staffKpopBallots(w http.ResponseWriter, r *http.Request, v *vis
 	if err != nil {
 		return err
 	}
-	ballots, err := s.Store.ListSeasonBallots(r.Context(), se.ID, true)
+	return s.showKpopBallots(w, r, v, http.StatusOK, se, prettyJSON(se.Curations), "")
+}
+
+func (s *Server) showKpopBallots(w http.ResponseWriter, r *http.Request, v *visitor, status int, se store.KpopSeason, curations, message string) error {
+	rows, err := s.Store.ListSeasonBallots(r.Context(), se.ID, true)
 	if err != nil {
 		return err
 	}
-	return s.show(w, r, http.StatusOK, view.StaffKpopBallots(s.page(v, "Kpopmaxxing ballots"), se, ballots, prettyJSON(se.Curations), ""))
+	songs, err := awards.Songs(r.Context(), s.Store, s.Kpop, se)
+	if err != nil {
+		return err
+	}
+	sc := decodeSeasonSchema(se)
+	d := view.KpopBallotsData{Season: se, Songs: songs, Curations: curations, Message: message, Running: s.Kpop.Running() == kpop.JobSongs}
+	for _, b := range rows {
+		d.Ballots = append(d.Ballots, view.KpopStaffBallot{KpopBallot: b, Fill: kpopmaxxing.ComputeFillPercent(sc, decodeBallotState(b.State))})
+	}
+	return s.show(w, r, status, view.StaffKpopBallots(s.page(v, "Kpopmaxxing ballots"), d))
+}
+
+func (s *Server) staffKpopMatchSongs(w http.ResponseWriter, r *http.Request, _ *visitor) error {
+	se, err := s.staffSeasonFromQuery(r)
+	if err != nil {
+		return err
+	}
+	if _, err := s.Kpop.Spotify(); err != nil {
+		return err
+	}
+	if !s.Kpop.Queue(kpop.JobSongs, func(ctx context.Context) (int, error) { return awards.MatchSongs(ctx, s.Store, s.Kpop, se) }) {
+		return kpopQueueFull
+	}
+	return seeOther(w, r, "/staff/kpopmaxxing/ballots?season="+se.Slug+"#songs")
+}
+
+func (s *Server) staffKpopSetMatch(w http.ResponseWriter, r *http.Request, _ *visitor) error {
+	se, err := s.staffSeasonFromQuery(r)
+	if err != nil {
+		return err
+	}
+	if err := awards.SetMatch(r.Context(), s.Store, s.Kpop, se, r.PostFormValue("kind"), r.PostFormValue("key"), r.PostFormValue("link")); err != nil {
+		return err
+	}
+	return seeOther(w, r, "/staff/kpopmaxxing/ballots?season="+se.Slug+"#songs")
+}
+
+func (s *Server) staffKpopPlaylist(w http.ResponseWriter, r *http.Request, _ *visitor) error {
+	se, err := s.staffSeasonFromQuery(r)
+	if err != nil {
+		return err
+	}
+	if r.PostFormValue("action") == "fill" {
+		if se.PlaylistID == "" {
+			return board.Invalid("Save a link to the playlist first.")
+		}
+		_, err = awards.FillPlaylist(r.Context(), s.Store, s.Kpop, se)
+	} else {
+		err = awards.SetPlaylist(r.Context(), s.Store, se, r.PostFormValue("playlist"))
+	}
+	if err != nil {
+		return err
+	}
+	return seeOther(w, r, "/staff/kpopmaxxing/ballots?season="+se.Slug+"#songs")
 }
 
 func (s *Server) staffKpopBallotAction(w http.ResponseWriter, r *http.Request, v *visitor) error {
@@ -296,20 +377,37 @@ func (s *Server) staffKpopBallotAction(w http.ResponseWriter, r *http.Request, v
 	return seeOther(w, r, "/staff/kpopmaxxing/ballots?season="+season)
 }
 
-func (s *Server) staffKpopSaveCurations(w http.ResponseWriter, r *http.Request, _ *visitor) error {
+func (s *Server) staffKpopSaveCurations(w http.ResponseWriter, r *http.Request, v *visitor) error {
 	se, err := s.staffSeasonFromQuery(r)
 	if err != nil {
 		return err
 	}
-	raw := []byte(r.PostFormValue("curations"))
-	if !json.Valid(raw) {
-		return board.Invalid("Curations must be valid JSON.")
+	raw := r.PostFormValue("curations")
+	err = awards.SetCurations(r.Context(), s.Store, se, []byte(raw))
+	if invalid, ok := errors.AsType[board.Invalid](err); ok {
+		return s.showKpopBallots(w, r, v, http.StatusUnprocessableEntity, se, raw, invalid.Error())
 	}
-	if err := s.Store.UpdateSeasonCurations(r.Context(), se.ID, raw); err != nil {
+	if err != nil {
 		return err
 	}
-
 	return seeOther(w, r, "/staff/kpopmaxxing/ballots?season="+se.Slug)
+}
+
+func decodeSlides(raw json.RawMessage) kpopmaxxing.SlidesConfig {
+	var c kpopmaxxing.SlidesConfig
+	_ = json.Unmarshal(raw, &c)
+	return c
+}
+
+func (s *Server) showKpopWrapped(w http.ResponseWriter, r *http.Request, v *visitor, status int, se store.KpopSeason, slides, message string) error {
+	_, err := s.Store.SeasonSnapshot(r.Context(), se.ID)
+	if err != nil && !errors.Is(err, board.ErrNotFound) {
+		return err
+	}
+	return s.show(w, r, status, view.StaffKpopWrapped(s.page(v, "Kpopmaxxing wrapped"), view.KpopWrappedData{
+		Season: se, Slides: kpopmaxxing.SlideSpecs(decodeSeasonSchema(se), decodeSlides(se.SlidesConfig)),
+		SlidesJSON: slides, Frozen: err == nil, Message: message,
+	}))
 }
 
 func (s *Server) staffKpopWrapped(w http.ResponseWriter, r *http.Request, v *visitor) error {
@@ -317,24 +415,59 @@ func (s *Server) staffKpopWrapped(w http.ResponseWriter, r *http.Request, v *vis
 	if err != nil {
 		return err
 	}
-	_, err = s.Store.SeasonSnapshot(r.Context(), se.ID)
-	hasSnap := err == nil
-	return s.show(w, r, http.StatusOK, view.StaffKpopWrapped(s.page(v, "Kpopmaxxing wrapped"), se, prettyJSON(se.SlidesConfig), hasSnap, ""))
+	return s.showKpopWrapped(w, r, v, http.StatusOK, se, prettyJSON(se.SlidesConfig), "")
 }
 
-func (s *Server) staffKpopSaveWrapped(w http.ResponseWriter, r *http.Request, _ *visitor) error {
+// readSlides applies the table of slides to the stored ones, which keep what the table does not show.
+func readSlides(se store.KpopSeason, form url.Values) (json.RawMessage, error) {
+	c := decodeSlides(se.SlidesConfig)
+	c.Order, c.Enabled = kpopmaxxing.SlideSpecs(decodeSeasonSchema(se), c), nil
+	place := make(map[string]int, len(c.Order))
+	for i := range c.Order {
+		sp := &c.Order[i]
+		n, err := strconv.Atoi(form.Get("place-" + sp.ID))
+		if err != nil {
+			return nil, board.Invalid("Enter a place for every slide.")
+		}
+		place[sp.ID] = n
+		sp.Enabled = checked(form, "on-"+sp.ID)
+		if preset := form.Get("preset-" + sp.ID); kpopmaxxing.IsBuiltinPreset(preset) {
+			sp.Preset = preset
+		}
+		seconds, err := strconv.ParseFloat(cmp.Or(form.Get("seconds-"+sp.ID), "0"), 64)
+		if err != nil || seconds < 0 || seconds > 120 {
+			return nil, board.Invalid("A slide lasts from 0 to 120 seconds.")
+		}
+		sp.DurationMS = int(seconds * 1000)
+	}
+	slices.SortStableFunc(c.Order, func(a, b kpopmaxxing.SlideSpec) int { return place[a.ID] - place[b.ID] })
+	return json.Marshal(c)
+}
+
+func (s *Server) staffKpopSaveWrapped(w http.ResponseWriter, r *http.Request, v *visitor) error {
 	se, err := s.staffSeasonFromQuery(r)
 	if err != nil {
 		return err
 	}
-	raw := []byte(r.PostFormValue("slides_config"))
-	if !json.Valid(raw) {
-		return board.Invalid("Slides configuration must be valid JSON.")
-	}
-	if err := s.Store.UpdateSeasonSlides(r.Context(), se.ID, raw); err != nil {
+	if err := r.ParseForm(); err != nil {
 		return err
 	}
-
+	raw := json.RawMessage(r.PostForm.Get("slides_config"))
+	switch r.PostForm.Get("action") {
+	case "table":
+		raw, err = readSlides(se, r.PostForm)
+	case "reset":
+		raw = json.RawMessage(`{}`)
+	}
+	if err == nil {
+		err = awards.SetSlides(r.Context(), s.Store, se, raw)
+	}
+	if invalid, ok := errors.AsType[board.Invalid](err); ok {
+		return s.showKpopWrapped(w, r, v, http.StatusUnprocessableEntity, se, cmp.Or(string(raw), prettyJSON(se.SlidesConfig)), invalid.Error())
+	}
+	if err != nil {
+		return err
+	}
 	return seeOther(w, r, "/staff/kpopmaxxing/wrapped?season="+se.Slug)
 }
 
@@ -379,13 +512,12 @@ func (s *Server) staffKpopUploadAudio(w http.ResponseWriter, r *http.Request, _ 
 	if err != nil {
 		return err
 	}
-	musicCfg := make(map[string]any)
-	if len(se.MusicConfig) > 0 {
-		_ = json.Unmarshal(se.MusicConfig, &musicCfg)
+	var music kpopmaxxing.MusicConfig
+	if err := json.Unmarshal(se.MusicConfig, &music); err != nil {
+		return err
 	}
-	musicCfg["audio_file_id"] = fileID
-	musicCfg["audio_url"] = "/media/" + staged.File.SourceName()
-	raw, err := json.Marshal(musicCfg)
+	music.AudioFileID, music.AudioURL = fileID, "/media/"+staged.File.SourceName()
+	raw, err := json.Marshal(music)
 	if err != nil {
 		return err
 	}
@@ -394,53 +526,6 @@ func (s *Server) staffKpopUploadAudio(w http.ResponseWriter, r *http.Request, _ 
 	}
 
 	return seeOther(w, r, "/staff/kpopmaxxing/wrapped?season="+se.Slug)
-}
-
-func (s *Server) staffKpopCatalog(w http.ResponseWriter, r *http.Request, v *visitor) error {
-	artists, err := s.Store.ListKpopArtists(r.Context())
-	if err != nil {
-		return err
-	}
-	mvs, err := s.Store.ListKpopMVs(r.Context())
-	if err != nil {
-		return err
-	}
-	tracks, err := s.Store.ListKpopTracks(r.Context())
-	if err != nil {
-		return err
-	}
-	return s.show(w, r, http.StatusOK, view.StaffKpopCatalog(s.page(v, "Kpopmaxxing catalog"), artists, mvs, tracks, ""))
-}
-
-func (s *Server) staffKpopEnrichArtist(w http.ResponseWriter, r *http.Request, _ *visitor) error {
-	id, err := strconv.ParseInt(r.PostFormValue("artist_id"), 10, 64)
-	if err != nil || id <= 0 {
-		return board.Invalid("Invalid artist ID.")
-	}
-	if s.Kpop != nil {
-		s.Kpop.ForceEnrichArtist(id)
-	}
-	return seeOther(w, r, "/staff/kpopmaxxing/catalog")
-}
-
-func (s *Server) staffKpopOverridePlays(w http.ResponseWriter, r *http.Request, _ *visitor) error {
-	key := strings.TrimSpace(r.PostFormValue("song_key"))
-	plays, err := strconv.ParseInt(strings.TrimSpace(r.PostFormValue("plays")), 10, 64)
-	if key == "" || err != nil || plays < 0 {
-		return board.Invalid("Enter a valid play count.")
-	}
-	today := time.Now().UTC().Format(time.DateOnly)
-	if err := s.Store.UpdateTrackPlays(r.Context(), store.TrackPlaysUpdate{
-		SongKey:        key,
-		Plays:          &plays,
-		Status:         "ok",
-		Source:         "manual",
-		Date:           today,
-		ManualOverride: true,
-	}); err != nil {
-		return err
-	}
-	return seeOther(w, r, "/staff/kpopmaxxing/catalog")
 }
 
 func prettyJSON(raw json.RawMessage) string {

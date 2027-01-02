@@ -3,7 +3,6 @@ package kpop_test
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -33,7 +32,7 @@ func TestStoreAdapterKeepsCatalogFacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	adapter := kpop.NewStoreAdapter(db)
+	adapter := kpop.NewStoreAdapter(db, nil)
 	if err := adapter.SaveEnrichResults(ctx, []kpop.EnrichResult{{
 		ArtistID: parent, NameKO: "엔시티", DebutDate: "2016-04-09", DisbandedDate: "2099-01-01",
 		Fandom: "NCTzen", SpotifyID: "sp", YouTubeID: "yt",
@@ -69,7 +68,7 @@ func TestStoreAdapterKeepsCatalogFacts(t *testing.T) {
 	if err := adapter.SaveIdols(ctx, []kpop.Idol{{Slug: "idol", StageName: "Stage", ArtistID: unit, Source: kpop.SourceKastden, IdolProfile: kpop.IdolProfile{RealName: "Test Name", RealNameKO: "테스트", HeightCM: 170, Country: "KR", MBTI: "ENTP", BirthDate: "2000-05-04"}}}); err != nil {
 		t.Fatal(err)
 	}
-	svc := kpop.NewService(adapter, nil, kpop.ServiceOptions{Plays: []kpop.PlaysProvider{
+	svc := kpop.NewService(adapter, kpop.ServiceOptions{Plays: []kpop.PlaysProvider{
 		chart{rows: []kpop.ArtistPlay{{ArtistName: "nct", MonthlyPlays: 900}, {ArtistName: "NCT Dream", MonthlyPlays: 100}, {ArtistName: "Stranger", MonthlyPlays: 5}}},
 	}})
 	if n, err := svc.RefreshPlays(ctx); err != nil || n != 2 {
@@ -102,21 +101,10 @@ func TestStoreAdapterKeepsCatalogFacts(t *testing.T) {
 	}
 
 	for _, bad := range []chart{{err: errors.New("down")}, {rows: []kpop.ArtistPlay{{ArtistName: "unknown", TotalPlays: 2}}}, {}} {
-		failing := kpop.NewService(adapter, nil, kpop.ServiceOptions{Plays: []kpop.PlaysProvider{bad}})
+		failing := kpop.NewService(adapter, kpop.ServiceOptions{Plays: []kpop.PlaysProvider{bad}})
 		if _, err := failing.RefreshPlays(ctx); err == nil {
 			t.Fatalf("chart %+v: want error", bad)
 		}
-	}
-	runs, err := db.SyncRuns(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	recorded := false
-	for _, r := range runs {
-		recorded = recorded || r.Job == "kpop_plays" && strings.Contains(r.Error, "no rows")
-	}
-	if !recorded {
-		t.Fatalf("sync runs = %+v", runs)
 	}
 	if got, err := db.KpopArtistPopularity(ctx); err != nil || got[parent] != 100 {
 		t.Fatalf("a failed refresh must keep stored charts: %v, %v", got, err)

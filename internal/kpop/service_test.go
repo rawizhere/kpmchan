@@ -4,7 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"strings"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,6 +16,9 @@ type memStore struct {
 	artists map[int64]Artist
 	idols   []Idol
 	saved   []EnrichResult
+	plays   map[string]int64
+	runs    map[string]SyncRun
+	started []string
 }
 
 func (m *memStore) LoadCatalog(context.Context) (Snapshot, error) {
@@ -65,16 +68,20 @@ func (m *memStore) SaveIdols(_ context.Context, idols []Idol) error {
 	return nil
 }
 func (m *memStore) SaveArtistPlays(context.Context, []ArtistPlay) error { return nil }
-func (m *memStore) RecordSyncRun(context.Context, SyncRun) error        { return nil }
 
-type fakeCovers struct {
-	saved []byte
-}
+func (m *memStore) SaveIdolPhoto(context.Context, int64, []byte) error { return nil }
 
-func (f *fakeCovers) SaveCover(_ context.Context, src []byte) (string, error) {
-	f.saved = append([]byte(nil), src...)
-	return "abc123.jpg", nil
+func (m *memStore) SaveTrackPlays(_ context.Context, key string, p SongPlay) error {
+	m.plays[key] = p.Plays
+	return nil
 }
+func (m *memStore) UnenrichedArtistIDs(context.Context) ([]int64, error) { return nil, nil }
+func (m *memStore) SyncRuns(context.Context) (map[string]SyncRun, error) { return m.runs, nil }
+func (m *memStore) StartSyncRun(_ context.Context, job string) error {
+	m.started = append(m.started, job)
+	return nil
+}
+func (m *memStore) FinishSyncRun(context.Context, string, int, error) error { return nil }
 
 func TestCoalescedEnrichArtist(t *testing.T) {
 	var sparqlCalls atomic.Int32
@@ -94,7 +101,7 @@ func TestCoalescedEnrichArtist(t *testing.T) {
 		3: {ID: 3, Name: "Manual", WikidataID: "Q3", ManualOverride: true, Fandom: "StaffSet"},
 	}}
 	now := time.Now()
-	svc := NewService(st, nil, ServiceOptions{
+	svc := NewService(st, ServiceOptions{
 		Wikidata:    NewWikidataClient(srv.URL, "test", srv.Client()),
 		MissBackoff: time.Hour,
 		Now:         func() time.Time { return now },
@@ -130,27 +137,43 @@ func TestCoalescedEnrichArtist(t *testing.T) {
 	}
 }
 
-func TestDownloadYouTubeThumbFallback(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "maxresdefault.jpg") {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		if strings.HasSuffix(r.URL.Path, "hqdefault.jpg") {
-			_, _ = w.Write([]byte("fake-hq-jpeg"))
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	defer srv.Close()
+func TestScheduleSurvivesRestart(t *testing.T) {
+	now := time.Now()
+	enabled := true
+	st := &memStore{runs: map[string]SyncRun{
+		JobCatalog: {StartedAt: now.Add(-2 * time.Hour)},
+		JobPlays:   {StartedAt: now.Add(-2 * time.Hour), Error: "down"},
+	}}
+	svc := NewService(st, ServiceOptions{Enabled: func() bool { return enabled }, Now: func() time.Time { return now }})
+	svc.runDue(t.Context())
+	if !slices.Equal(st.started, []string{JobPlays}) {
+		t.Fatalf("started %v, want only the failed job to be retried", st.started)
+	}
+	enabled, st.runs = false, nil
+	svc.runDue(t.Context())
+	if len(st.started) != 1 {
+		t.Fatalf("a switched off sync started %v", st.started)
+	}
+	if !svc.SyncNow() || len(svc.jobs) != 2 {
+		t.Fatal("staff must be able to sync with the schedule off")
+	}
+}
 
-	covers := &fakeCovers{}
-	svc := NewService(&memStore{artists: map[int64]Artist{}}, covers, ServiceOptions{
-		ThumbBaseURL: srv.URL,
-		HTTPClient:   srv.Client(),
-	})
-	name, err := svc.DownloadYouTubeThumb(context.Background(), "dQw4w9WgXcQ")
-	if err != nil || name != "abc123.jpg" || string(covers.saved) != "fake-hq-jpeg" {
-		t.Fatalf("unexpected thumb fallback result: name=%q saved=%q err=%v", name, string(covers.saved), err)
+type songPages map[string][]SongPlay
+
+func (p songPages) FetchSongs(_ context.Context, id string) ([]SongPlay, error) { return p[id], nil }
+
+func TestSongPlays(t *testing.T) {
+	st := &memStore{plays: map[string]int64{}}
+	svc := NewService(st, ServiceOptions{SongPlays: songPages{"a": {
+		{TrackID: "other", Title: "Drama", Plays: 5}, {TrackID: "t1", Title: "Drama", Plays: 3}, {TrackID: "x", Title: "Whiplash", Plays: 7},
+	}}})
+	svc.catalog.Store(NewCatalog(Snapshot{Tracks: []Track{
+		{SongKey: "by id", SpotifyID: "t1", Title: "Drama", ArtistIDs: []string{"a"}},
+		{SongKey: "by title", Title: "WHIPLASH", ArtistIDs: []string{"a"}},
+		{SongKey: "by staff", SpotifyID: "x", Title: "Whiplash", ArtistIDs: []string{"a"}, ManualOverride: true},
+	}}))
+	if n, err := svc.refreshSongPlays(t.Context()); err != nil || n != 2 || st.plays["by id"] != 3 || st.plays["by title"] != 7 {
+		t.Fatalf("updated %d, %v: %v", n, err, st.plays)
 	}
 }

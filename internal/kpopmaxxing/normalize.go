@@ -15,7 +15,10 @@ var (
 	guestSplit  = regexp.MustCompile(`(?i)\s*(?:,|&| x | and )\s*`)
 	commaSplit  = regexp.MustCompile(`\s*,\s*`)
 	regionTagRE = regexp.MustCompile(`(?i)\s*\((?:JP|KR|CN|EN|JPN)\)\s*$`)
-	versionRE   = regexp.MustCompile(`(?i)\s*[(\[](?:inst|instrumental|ver\.?|version|remix|edit|sped[ -]up|slowed|acoustic|a ?cap+ella|live)[^)\]]*[)\]]`)
+	bracketTail = regexp.MustCompile(`^(.*?)\s*(?:\(([^()\[\]]*)\)|\[([^()\[\]]*)\])\s*$`)
+	dashTail    = regexp.MustCompile(`^(.*)\s+[-–—]\s+([^()\[\]]*?)\s*$`)
+	versionRE   = regexp.MustCompile(`(?i)^(?:(?:.*[^\pL\pN_])?(?:inst|instrumental|ver|version|remix|edit|sped[ -]up|slowed|acoustic|a ?cap+ella)\.?|live|(?:sped[ -]up|slowed|live (?:at|from|in|on))(?:[^\pL\pN_].*)?)$`)
+	soloRE      = regexp.MustCompile(`(?i)(?:^|[^\pL\pN_])solo(?:$|[^\pL\pN_])`)
 	agencyTail  = []string{"entertainment", "corporation", "corp", "records", "music", "label", "media", "group", "company", "inc", "ltd", "ent"}
 	folder      = cases.Fold()
 )
@@ -137,21 +140,36 @@ func SplitSong(artist, name string, cat CatalogLookup) (key, who, title string) 
 	return mainKey + "|" + Squash(title), who, title
 }
 
-// CanonicalOriginal collapses alternate version tags (remix, inst, ver) into a base song key.
+// CanonicalOriginal gives "Song (Inst.)" and "Song - English Ver." the key of "Song". A member's solo is a song of its own.
 func CanonicalOriginal(songKey, name string) string {
 	idx := strings.IndexByte(songKey, '|')
 	if idx < 0 {
 		return songKey
 	}
-	lower := strings.ToLower(name)
-	if strings.Contains(lower, "solo") {
+	title := name
+	for {
+		rest, ok := cutVersion(title)
+		if !ok {
+			break
+		}
+		title = rest
+	}
+	if title = Squash(title); title == "" {
 		return songKey
 	}
-	cleaned := strings.TrimSpace(versionRE.ReplaceAllString(name, ""))
-	if cleaned == "" {
-		return songKey
+	return songKey[:idx+1] + title
+}
+
+func cutVersion(title string) (string, bool) {
+	rest, tail := "", ""
+	if m := bracketTail.FindStringSubmatch(title); m != nil {
+		rest, tail = m[1], m[2]+m[3]
+	} else if m := dashTail.FindStringSubmatch(title); m != nil {
+		rest, tail = m[1], m[2]
+	} else {
+		return title, false
 	}
-	return songKey[:idx+1] + Squash(cleaned)
+	return rest, versionRE.MatchString(tail) && !soloRE.MatchString(tail)
 }
 
 // PlacePoints scores a 0-based rank in a list of n slots from 100 down to 30.

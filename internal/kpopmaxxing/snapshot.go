@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"sync/atomic"
 )
 
 type GzipArtifact struct {
@@ -87,17 +86,4 @@ func makeGzipArtifact(v any) (GzipArtifact, error) {
 		Gzip: buf.Bytes(),
 		ETag: `"` + hex.EncodeToString(sum[:8]) + `"`,
 	}, nil
-}
-
-type SnapshotCache struct {
-	ptr atomic.Pointer[FrozenSnapshot]
-}
-
-// Load returns the currently cached snapshot, or nil if unset.
-func (c *SnapshotCache) Load() *FrozenSnapshot {
-	return c.ptr.Load()
-}
-
-func (c *SnapshotCache) Store(snap *FrozenSnapshot) {
-	c.ptr.Store(snap)
 }

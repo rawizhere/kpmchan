@@ -1,12 +1,92 @@
 package view
 
 import (
+	"encoding/json"
 	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/rawizhere/pabochan/internal/awards"
 	"github.com/rawizhere/pabochan/internal/board"
+	"github.com/rawizhere/pabochan/internal/kpop"
 	"github.com/rawizhere/pabochan/internal/kpopmaxxing"
 	"github.com/rawizhere/pabochan/internal/store"
-	"strings"
 )
+
+// KpopStaffBallot is a ballot with its fill percent.
+type KpopStaffBallot struct {
+	store.KpopBallot
+	Fill int
+}
+
+type KpopBallotsData struct {
+	Season    store.KpopSeason
+	Ballots   []KpopStaffBallot
+	Songs     []awards.SongRow
+	Curations string
+	Message   string
+	Running   bool
+}
+
+type KpopWrappedData struct {
+	Season     store.KpopSeason
+	Slides     []kpopmaxxing.SlideSpec
+	SlidesJSON string
+	Frozen     bool
+	Message    string
+}
+
+type CatalogRow struct {
+	Link, ID, Name, Detail string
+	Manual                 bool
+}
+
+type KpopCatalogData struct {
+	Kind, Query string
+	Rows        []CatalogRow
+	Total       int
+}
+
+type CatalogField struct {
+	Name, Label, Value, Type string
+	Options                  []string
+	Required                 bool
+}
+
+type KpopCatalogEntry struct {
+	Kind, Link, Name, Picture, Message string
+	Fields                             []CatalogField
+	Manual                             bool
+}
+
+// syncState explains a job. The stored error "interrupted" also covers a job that runs now.
+func syncState(run store.SyncRun, running string) string {
+	if run.Job == running {
+		return "running"
+	}
+	if run.Error != "" {
+		return run.Error
+	}
+	var summary struct {
+		Items *int `json:"items"`
+	}
+	if json.Unmarshal(run.Summary, &summary) == nil && summary.Items != nil {
+		return fmt.Sprintf("ok, %d updated", *summary.Items)
+	}
+	return "ok"
+}
+
+func syncName(job string) string {
+	switch job {
+	case kpop.JobCatalog:
+		return "Artists, members and photos"
+	case kpop.JobPlays:
+		return "Play counts"
+	case kpop.JobSongs:
+		return "Song matches"
+	}
+	return job
+}
 
 templ kpopStaffTabs(active, season string) {
 	<nav class="tabs" aria-label="Kpopmaxxing">
@@ -26,7 +106,7 @@ func seasonQuery(slug string) string {
 	return "?season=" + slug
 }
 
-templ StaffKpopSettings(p Page, s board.KpopSettings, runs []store.SyncRun, message string) {
+templ StaffKpopSettings(p Page, s board.KpopSettings, runs []store.SyncRun, running, message string) {
 	@staffPage(p, "Kpopmaxxing") {
 		@kpopStaffTabs("settings", "")
 		<form class="narrow" method="post" action="/staff/kpopmaxxing">
@@ -40,80 +120,93 @@ templ StaffKpopSettings(p Page, s board.KpopSettings, runs []store.SyncRun, mess
 			<button type="submit">Save</button>
 		</form>
 		<section class="narrow">
-			<h2>Sync runs</h2>
+			<h2>Background jobs</h2>
 			<form method="post" action="/staff/kpopmaxxing/sync">
-				<button type="submit">Reload catalog now</button>
+				<button type="submit">Sync catalog and plays now</button>
 			</form>
-			if len(runs) == 0 {
-				<p class="empty">No sync runs recorded yet.</p>
-			} else {
+			<div class="scroll">
 				<table class="data">
 					<thead>
-						<tr><th>Job</th><th>Started</th><th>Finished</th><th>Error</th></tr>
+						<tr><th>Job</th><th>Started</th><th>Last finished</th><th>Result</th></tr>
 					</thead>
 					<tbody>
 						for _, run := range runs {
-							<tr>
-								<td>{ run.Job }</td>
-								<td>
-									if run.StartedAt != nil {
+							if run.StartedAt != nil {
+								<tr>
+									<td>{ syncName(run.Job) }</td>
+									<td>
 										@stamp(*run.StartedAt, p.Location)
-									}
-								</td>
-								<td>
-									if run.FinishedAt != nil {
-										@stamp(*run.FinishedAt, p.Location)
-									}
-								</td>
-								<td>{ run.Error }</td>
-							</tr>
+									</td>
+									<td>
+										if run.FinishedAt != nil {
+											@stamp(*run.FinishedAt, p.Location)
+										}
+									</td>
+									<td>{ syncState(run, running) }</td>
+								</tr>
+							}
 						}
 					</tbody>
 				</table>
-			}
+			</div>
+		</section>
+		<section class="narrow" id="kpop-posters" data-list="/staff/kpopmaxxing/posters">
+			<h2>Posters</h2>
+			<p class="hint">Draws posters in this browser for the ballots that have none. Keep the page open until it finishes.</p>
+			<button type="button">Render missing posters</button>
+			<p class="kpm-status" aria-live="polite"></p>
+			<script type="module" src={ p.KpopScript("posters.js") }></script>
 		</section>
 	}
 }
 
-templ StaffKpopSeasons(p Page, seasons []store.KpopSeason, message string) {
+templ seasonFields(f awards.SeasonForm) {
+	<label>Title (EN) <input name="title_en" required value={ f.Title.En }/></label>
+	<label>Title (RU) <input name="title_ru" value={ f.Title.Ru }/></label>
+	<label>Title (KO) <input name="title_ko" value={ f.Title.Ko }/></label>
+	<label>Timezone <input name="timezone" value={ f.Timezone } placeholder="Asia/Seoul"/></label>
+	<label>Opens, in that timezone (optional) <input type="datetime-local" name="opens_at" value={ f.Opens }/></label>
+	<label>Deadline, in that timezone (optional) <input type="datetime-local" name="deadline_at" value={ f.Deadline }/></label>
+	@amount("min_fill", "Min fill (%)", f.MinFill, 0, 100)
+	@check("avatar_open_until_publish", "Allow avatar edits until publish", f.AvatarOpenUntilPublish)
+}
+
+templ StaffKpopSeason(p Page, se store.KpopSeason, f awards.SeasonForm, message string) {
+	@staffPage(p, "Kpopmaxxing seasons") {
+		@kpopStaffTabs("seasons", se.Slug)
+		<form class="narrow" method="post" action={ templ.SafeURL("/staff/kpopmaxxing/seasons/" + se.Slug) }>
+			<h2>Season { se.Slug } <span class="tag">{ se.Status }</span></h2>
+			<p class="error" role="alert" hidden?={ message == "" }>{ message }</p>
+			if se.PublicResults() {
+				<p class="hint">The results are public, so the season cannot change.</p>
+			}
+			<fieldset disabled?={ se.PublicResults() }>
+				@seasonFields(f)
+				<button type="submit">Save</button>
+			</fieldset>
+		</form>
+	}
+}
+
+templ StaffKpopSeasons(p Page, seasons []store.KpopSeason, slug, cloneFrom string, f awards.SeasonForm, message string) {
 	@staffPage(p, "Kpopmaxxing seasons") {
 		@kpopStaffTabs("seasons", "")
 		<p class="error" role="alert" hidden?={ message == "" }>{ message }</p>
 		<form class="narrow" method="post" action="/staff/kpopmaxxing/seasons">
 			<h2>Create or clone season</h2>
-			<label>
-				Slug
-				<input name="slug" required placeholder="2027"/>
-			</label>
-			<label>
-				Title (EN)
-				<input name="title_en" required placeholder="Kpopmaxxing 2027"/>
-			</label>
-			<label>
-				Title (RU)
-				<input name="title_ru" placeholder="Kpopmaxxing 2027"/>
-			</label>
-			<label>
-				Title (KO)
-				<input name="title_ko" placeholder="Kpopmaxxing 2027"/>
-			</label>
-			<label>
-				Clone from slug (optional)
-				<input name="clone_from" placeholder="2026"/>
-			</label>
-			<label>
-				Timezone
-				<input name="timezone" value="UTC"/>
-			</label>
-			<label>
-				Deadline (optional, YYYY-MM-DDTHH:MM)
-				<input type="datetime-local" name="deadline_at"/>
-			</label>
-			<label>
-				Min fill (%)
-				<input type="number" name="min_fill" value="85" min="0" max="100"/>
-			</label>
-			@check("avatar_open_until_publish", "Allow avatar edits until publish", true)
+			<label>Slug <input name="slug" required value={ slug } pattern="[a-z0-9][a-z0-9\-]{0,31}" placeholder="2027"/></label>
+			if len(seasons) > 0 {
+				<label>
+					Copy nominations, slides and music from
+					<select name="clone_from">
+						@option("", "nothing", cloneFrom)
+						for _, s := range seasons {
+							@option(s.Slug, s.Slug, cloneFrom)
+						}
+					</select>
+				</label>
+			}
+			@seasonFields(f)
 			<button type="submit">Create season</button>
 		</form>
 		<section class="narrow">
@@ -144,6 +237,7 @@ templ StaffKpopSeasons(p Page, seasons []store.KpopSeason, message string) {
 									<button type="submit" name="action" value="unfreeze">Unfreeze</button>
 								}
 							</form>
+							<a href={ templ.SafeURL("/staff/kpopmaxxing/seasons/" + s.Slug) }>[Edit]</a>
 							<a href={ templ.SafeURL("/staff/kpopmaxxing/builder?season=" + s.Slug) }>[Builder]</a>
 							<a href={ templ.SafeURL("/staff/kpopmaxxing/ballots?season=" + s.Slug) }>[Ballots]</a>
 							<a href={ templ.SafeURL("/staff/kpopmaxxing/wrapped?season=" + s.Slug) }>[Wrapped]</a>
@@ -192,150 +286,287 @@ templ StaffKpopBuilder(p Page, season store.KpopSeason, schemaJSON, message stri
 	}
 }
 
-templ StaffKpopBallots(p Page, season store.KpopSeason, ballots []store.KpopBallot, curationsJSON string, message string) {
+templ StaffKpopBallots(p Page, d KpopBallotsData) {
+	{{ query := "?season=" + d.Season.Slug }}
 	@staffPage(p, "Kpopmaxxing ballots") {
-		@kpopStaffTabs("ballots", season.Slug)
-		<p class="error" role="alert" hidden?={ message == "" }>{ message }</p>
+		@kpopStaffTabs("ballots", d.Season.Slug)
+		<p class="error" role="alert" hidden?={ d.Message == "" }>{ d.Message }</p>
 		<section class="narrow">
-			<h2>Curations JSON ({ season.Slug })</h2>
-			<form method="post" action={ templ.SafeURL("/staff/kpopmaxxing/ballots/curations?season=" + season.Slug) }>
-				<textarea name="curations" rows="8">{ curationsJSON }</textarea>
-				<button type="submit">Save curations</button>
-			</form>
-		</section>
-		<section class="narrow">
-			<h2>Ballots ({ fmt.Sprint(len(ballots)) })</h2>
-			if len(ballots) == 0 {
+			<h2>Ballots ({ fmt.Sprint(len(d.Ballots)) })</h2>
+			if len(d.Ballots) == 0 {
 				<p class="empty">No ballots for this season.</p>
 			} else {
-				<ul class="rows">
-					for _, b := range ballots {
-						<li>
-							<div>
-								<strong>{ b.AuthorNick }</strong>
-								<code>{ b.PublicID }</code>
-								<small>v{ fmt.Sprint(b.Version) }</small>
-								if b.Excluded {
-									<span class="tag">excluded</span>
-								}
-								if b.DeletedAt != nil {
-									<span class="tag">deleted</span>
-								}
-							</div>
-							if b.DeletedAt == nil {
-								<form method="post" action={ templ.SafeURL(fmt.Sprintf("/staff/kpopmaxxing/ballots/%d", b.ID)) }>
-									<input type="hidden" name="season" value={ season.Slug }/>
-									if b.Excluded {
-										<button name="action" value="restore">Restore</button>
-									} else {
-										<button name="action" value="exclude">Exclude</button>
-									}
-									<button name="action" value="delete">Delete</button>
-								</form>
+				<div class="scroll">
+					<table class="data">
+						<thead>
+							<tr><th>Voter</th><th>Filled</th><th>Poster</th><th>Updated</th><th></th></tr>
+						</thead>
+						<tbody>
+							for _, b := range d.Ballots {
+								<tr>
+									<td>
+										<strong>{ b.AuthorNick }</strong>
+										if b.Excluded {
+											<span class="tag">excluded</span>
+										}
+										if b.DeletedAt != nil {
+											<span class="tag">deleted</span>
+										}
+									</td>
+									<td>{ fmt.Sprintf("%d%%", b.Fill) }</td>
+									<td>
+										if b.PosterFileID != nil {
+											yes
+										} else {
+											no
+										}
+									</td>
+									<td>
+										@stamp(b.UpdatedAt, p.Location)
+									</td>
+									<td>
+										if b.DeletedAt == nil {
+											<form method="post" action={ templ.SafeURL(fmt.Sprintf("/staff/kpopmaxxing/ballots/%d", b.ID)) }>
+												<input type="hidden" name="season" value={ d.Season.Slug }/>
+												<a href={ templ.SafeURL("/kpopmaxxing/" + d.Season.Slug + "/edit/" + b.PublicID) }>[Edit]</a>
+												if b.Excluded {
+													<button name="action" value="restore">Restore</button>
+												} else {
+													<button name="action" value="exclude">Exclude</button>
+												}
+												<button name="action" value="delete">Delete</button>
+											</form>
+										}
+									</td>
+								</tr>
 							}
-						</li>
-					}
-				</ul>
+						</tbody>
+					</table>
+				</div>
 			}
+		</section>
+		<section class="narrow" id="songs">
+			<h2>Songs and albums on Spotify ({ fmt.Sprint(len(d.Songs)) })</h2>
+			<p class="hint">A match finds the plays of a song and the tracks of an album. Clear a link to remove the match.</p>
+			<form method="post" action={ templ.SafeURL("/staff/kpopmaxxing/ballots/matches" + query) }>
+				<button type="submit" disabled?={ d.Running }>
+					if d.Running {
+						Searching, reload to see new matches
+					} else {
+						Find missing matches
+					}
+				</button>
+			</form>
+			<form method="post" action={ templ.SafeURL("/staff/kpopmaxxing/ballots/playlist" + query) }>
+				<label>Spotify playlist <input name="playlist" value={ d.Season.PlaylistURL } placeholder="https://open.spotify.com/playlist/..."/></label>
+				<button name="action" value="save">Save link</button>
+				if d.Season.PlaylistID != "" {
+					<button name="action" value="fill">Replace its tracks with the results</button>
+				}
+			</form>
+			if len(d.Songs) > 0 {
+				<details>
+					<summary>All matches</summary>
+					<ul class="rows">
+						for _, so := range d.Songs {
+							<li>
+								<span>
+									<strong>{ so.Artist }</strong> - { so.Name }
+									if so.Album {
+										<span class="tag">album</span>
+									}
+									if so.URI == "" {
+										<span class="tag">no match</span>
+									} else {
+										<span class="tag">{ so.How }</span>
+									}
+								</span>
+								<form method="post" action={ templ.SafeURL("/staff/kpopmaxxing/ballots/match" + query) }>
+									<input type="hidden" name="kind" value={ so.Kind() }/>
+									<input type="hidden" name="key" value={ so.Key }/>
+									<input name="link" value={ so.URI } aria-label="Spotify link"/>
+									<button type="submit">Save</button>
+								</form>
+							</li>
+						}
+					</ul>
+				</details>
+			}
+		</section>
+		<section class="narrow">
+			<h2>Curations</h2>
+			<p class="hint">Outfits map an answer as written to an idol and a caption. Events list the year's events.</p>
+			<form method="post" action={ templ.SafeURL("/staff/kpopmaxxing/ballots/curations" + query) }>
+				<textarea name="curations" rows="8" aria-label="Curations JSON" placeholder="{&quot;outfits&quot;: {&quot;answer&quot;: {&quot;idol&quot;: &quot;&quot;, &quot;caption&quot;: &quot;&quot;}}, &quot;events&quot;: []}">{ d.Curations }</textarea>
+				<button type="submit">Save curations</button>
+			</form>
 		</section>
 	}
 }
 
-templ StaffKpopWrapped(p Page, season store.KpopSeason, slidesJSON string, hasSnapshot bool, message string) {
+templ StaffKpopWrapped(p Page, d KpopWrappedData) {
+	{{ query := "?season=" + d.Season.Slug }}
+	{{ public := "/kpopmaxxing/" + d.Season.Slug }}
 	@staffPage(p, "Kpopmaxxing wrapped") {
-		@kpopStaffTabs("wrapped", season.Slug)
-		<p class="error" role="alert" hidden?={ message == "" }>{ message }</p>
+		@kpopStaffTabs("wrapped", d.Season.Slug)
+		<p class="error" role="alert" hidden?={ d.Message == "" }>{ d.Message }</p>
 		<section class="narrow">
-			<h2>Wrapped ({ season.Slug }) <span class="tag">{ season.Status }</span></h2>
+			<h2>Wrapped ({ d.Season.Slug }) <span class="tag">{ d.Season.Status }</span></h2>
 			<p class="links">
-				<a href={ templ.SafeURL("/kpopmaxxing/" + season.Slug + "/wrapped") }>[Open live Wrapped]</a>
-				<a href={ templ.SafeURL("/kpopmaxxing/" + season.Slug + "/cues.json" + kpopVersionQuery(season.SchemaRev, "en")) }>[Download cues.json]</a>
+				<a href={ templ.SafeURL(public + "/wrapped") }>Preview with real ballots</a>
+				<a href={ templ.SafeURL(public + "/wrapped?testdata=1") }>Preview with test data</a>
+				<a href={ templ.SafeURL(public + "/cues.json" + kpopVersionQuery(d.Season.SchemaRev, "en")) } download={ "cues-" + d.Season.Slug + ".json" }>Download cues.json</a>
 			</p>
-			if hasSnapshot {
-				<p class="hint">Frozen snapshot is present.</p>
+			if d.Frozen {
+				<p class="hint">The results are frozen.</p>
 			} else {
-				<p class="hint">No frozen snapshot yet. Freeze before publishing for zero-DB serving.</p>
+				<p class="hint">The results are not frozen and follow the ballots.</p>
 			}
-			<form method="post" action={ templ.SafeURL("/staff/kpopmaxxing/wrapped?season=" + season.Slug) }>
-				<label>
-					Slides configuration JSON
-					<textarea name="slides_config" rows="12">{ slidesJSON }</textarea>
-				</label>
-				<button type="submit">Save slides</button>
-			</form>
-			<form method="post" action={ templ.SafeURL("/staff/kpopmaxxing/wrapped/publish?season=" + season.Slug) }>
+			<form method="post" action={ templ.SafeURL("/staff/kpopmaxxing/wrapped/publish" + query) }>
 				<button type="submit">Freeze and publish</button>
 			</form>
 		</section>
+		<form class="narrow" method="post" action={ templ.SafeURL("/staff/kpopmaxxing/wrapped" + query) }>
+			<h2>Slides</h2>
+			<div class="scroll">
+				<table class="data">
+					<thead>
+						<tr><th>Place</th><th>Show</th><th>Slide</th><th>Look</th><th>Seconds (0 = default)</th></tr>
+					</thead>
+					<tbody>
+						for i, sp := range d.Slides {
+							<tr>
+								<td><input type="number" name={ "place-" + sp.ID } value={ fmt.Sprint((i + 1) * 10) } required aria-label={ "Place of " + sp.ID }/></td>
+								<td><input type="checkbox" name={ "on-" + sp.ID } value="1" checked?={ sp.Enabled } aria-label={ "Show " + sp.ID }/></td>
+								<td>{ sp.Title.Resolve("en") }</td>
+								<td>
+									<select name={ "preset-" + sp.ID } aria-label={ "Look of " + sp.ID }>
+										if !kpopmaxxing.IsBuiltinPreset(sp.Preset) {
+											<option value="" selected>{ sp.Preset } (custom)</option>
+										}
+										for _, name := range kpopmaxxing.PresetNames() {
+											@option(name, name, sp.Preset)
+										}
+									</select>
+								</td>
+								<td><input type="number" name={ "seconds-" + sp.ID } value={ strconv.FormatFloat(float64(sp.DurationMS)/1000, 'f', -1, 64) } min="0" max="120" step="any" aria-label={ "Seconds of " + sp.ID }/></td>
+							</tr>
+						}
+					</tbody>
+				</table>
+			</div>
+			<button name="action" value="table">Save slides</button>
+			<button name="action" value="reset">Back to the default slides</button>
+		</form>
 		<section class="narrow">
-			<h2>Upload soundtrack audio</h2>
-			<form method="post" enctype="multipart/form-data" action={ templ.SafeURL("/staff/kpopmaxxing/wrapped/audio?season=" + season.Slug) }>
-				<input type="file" name="file" accept="audio/mpeg,audio/ogg,audio/mp4" required/>
+			<details open?={ d.Message != "" }>
+				<summary>Slides as JSON, for titles, moods and custom slides</summary>
+				<form method="post" action={ templ.SafeURL("/staff/kpopmaxxing/wrapped" + query) }>
+					<textarea name="slides_config" rows="12" aria-label="Slides JSON">{ d.SlidesJSON }</textarea>
+					<button name="action" value="json">Save JSON</button>
+				</form>
+			</details>
+		</section>
+		<section class="narrow">
+			<h2>Soundtrack</h2>
+			<form method="post" enctype="multipart/form-data" action={ templ.SafeURL("/staff/kpopmaxxing/wrapped/audio" + query) }>
+				<input type="file" name="file" accept="audio/mpeg,audio/ogg,audio/mp4" required aria-label="Audio file"/>
 				<button type="submit">Upload audio</button>
 			</form>
 		</section>
 	}
 }
 
-templ StaffKpopCatalog(p Page, artists []store.KpopArtist, mvs []store.KpopMV, tracks []store.KpopTrack, message string) {
+var catalogKinds = [][2]string{{"artists", "Artists"}, {"agencies", "Agencies"}, {"idols", "Idols"}, {"videos", "MVs"}, {"tracks", "Tracks and plays"}}
+
+templ catalogTabs(kind string) {
+	<nav class="tabs" aria-label="Catalog">
+		for _, k := range catalogKinds {
+			<a href={ templ.SafeURL("/staff/kpopmaxxing/catalog?kind=" + k[0]) } aria-current?={ k[0] == kind }>{ k[1] }</a>
+		}
+	</nav>
+}
+
+templ StaffKpopCatalog(p Page, d KpopCatalogData) {
 	@staffPage(p, "Kpopmaxxing catalog") {
 		@kpopStaffTabs("catalog", "")
-		<p class="error" role="alert" hidden?={ message == "" }>{ message }</p>
+		@catalogTabs(d.Kind)
 		<section class="narrow">
-			<h2>Artists ({ fmt.Sprint(len(artists)) })</h2>
+			<form method="get" action="/staff/kpopmaxxing/catalog">
+				<input type="hidden" name="kind" value={ d.Kind }/>
+				<label>Search <input type="search" name="q" value={ d.Query }/></label>
+				<button type="submit">Search</button>
+			</form>
+			<p class="links"><a href={ templ.SafeURL("/staff/kpopmaxxing/catalog/" + d.Kind + "/0") }>Add</a></p>
+			<p class="hint">
+				Found: { fmt.Sprint(d.Total) }.
+				if d.Total > len(d.Rows) {
+					The first { fmt.Sprint(len(d.Rows)) } are shown.
+				}
+			</p>
 			<ul class="rows">
-				for _, a := range artists {
+				for _, row := range d.Rows {
 					<li>
 						<div>
-							<strong>{ a.Name }</strong>
-							if a.NameKO != "" {
-								<span>({ a.NameKO })</span>
-							}
-							if a.WikidataID != "" {
-								<span class="tag">{ a.WikidataID }</span>
-							}
-							if a.ManualOverride {
+							<a href={ templ.SafeURL(row.Link) }><strong>{ row.Name }</strong></a>
+							<small>{ row.Detail }</small>
+							if row.Manual {
 								<span class="tag">manual</span>
 							}
 						</div>
-						<form method="post" action="/staff/kpopmaxxing/catalog/enrich">
-							<input type="hidden" name="artist_id" value={ fmt.Sprint(a.ID) }/>
-							<button type="submit">Enrich</button>
-						</form>
+						if d.Kind == "artists" && !row.Manual {
+							<form method="post" action="/staff/kpopmaxxing/catalog/enrich">
+								<input type="hidden" name="artist_id" value={ row.ID }/>
+								<input type="hidden" name="q" value={ d.Query }/>
+								<button type="submit">Look up again</button>
+							</form>
+						}
 					</li>
 				}
 			</ul>
 		</section>
-		<section class="narrow">
-			<h2>MVs ({ fmt.Sprint(len(mvs)) })</h2>
-			<ul class="rows">
-				for _, mv := range mvs {
-					<li>
-						<strong>{ mv.Artist }</strong> — { mv.Title }
-						<code>{ mv.YouTube }</code>
-					</li>
-				}
-			</ul>
-		</section>
-		<section class="narrow">
-			<h2>Tracks & play overrides ({ fmt.Sprint(len(tracks)) })</h2>
-			<ul class="rows">
-				for _, t := range tracks {
-					<li>
-						<div>
-							<strong>{ t.Artist }</strong> — { t.Name }
-							if t.Plays != nil {
-								<small>{ fmt.Sprint(*t.Plays) } plays</small>
+	}
+}
+
+templ StaffKpopCatalogEntry(p Page, d KpopCatalogEntry) {
+	@staffPage(p, "Kpopmaxxing catalog") {
+		@kpopStaffTabs("catalog", "")
+		@catalogTabs(d.Kind)
+		<form class="narrow" method="post" enctype="multipart/form-data" action={ templ.SafeURL(d.Link) }>
+			<h2>{ d.Name }</h2>
+			<p class="error" role="alert" hidden?={ d.Message == "" }>{ d.Message }</p>
+			for _, f := range d.Fields {
+				<label>
+					{ f.Label }
+					if len(f.Options) > 0 {
+						<select name={ f.Name }>
+							for _, o := range f.Options {
+								@option(o, o, f.Value)
 							}
-						</div>
-						<form method="post" action="/staff/kpopmaxxing/catalog/plays">
-							<input type="hidden" name="song_key" value={ t.SongKey }/>
-							<input type="number" name="plays" min="0" placeholder="plays"/>
-							<button type="submit">Override</button>
-						</form>
-					</li>
+						</select>
+					} else {
+						<input
+							name={ f.Name }
+							value={ f.Value }
+							required?={ f.Required }
+							if f.Type != "" {
+								type={ f.Type }
+							}
+						/>
+					}
+				</label>
+			}
+			if d.Kind != "tracks" {
+				if d.Picture != "" {
+					<img src={ d.Picture } alt="" width="160" loading="lazy"/>
+					@check("remove_picture", "Remove the picture", false)
 				}
-			</ul>
-		</section>
+				<label>Picture <input type="file" name="picture" accept="image/*"/></label>
+			}
+			if d.Kind != "videos" {
+				@check("manual", "Keep my values when a sync finds others", d.Manual)
+			}
+			<button type="submit">Save</button>
+		</form>
 	}
 }

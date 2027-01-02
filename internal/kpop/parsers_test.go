@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
 func TestParseWikidataArtistsAndSPARQL(t *testing.T) {
@@ -128,11 +127,13 @@ func TestParseKastdenFixtures(t *testing.T) {
 
 func TestParseKprofilesAndPlaysFixtures(t *testing.T) {
 	kpHTML := `<div class="entry-content">
-		<p><img src="https://kprofiles.com/wp-content/uploads/2024/01/karina.jpg" />Stage Name: Karina (카리나)</p>
+		<p><b>KARINA<br /></b><img src="https://kprofiles.com/wp-content/uploads/2024/01/karina.jpg" /><br />
+		<span>Stage Name:</span><span> KARINA (카리나)<br /></span>Birth Name: Yu Ji-min<br /><b>GISELLE<br /></b>
+		<img src="https://kprofiles.com/wp-content/uploads/2024/01/giselle.jpg" /><br /><span>Stage Name:</span> GISELLE (지젤)</p>
 		<strong>Winter</strong><img src="https://kprofiles.com/wp-content/uploads/2024/01/winter.webp" />
 	</div>`
 	photos, err := ParseKprofilesGroupPhotos([]byte(kpHTML))
-	if err != nil || photos["karina"] == "" || photos["winter"] == "" {
+	if err != nil || photos["karina"] == "" || photos["winter"] == "" || !strings.HasSuffix(photos["giselle"], "giselle.jpg") {
 		t.Fatalf("ParseKprofilesGroupPhotos: %+v, err=%v", photos, err)
 	}
 
@@ -145,6 +146,13 @@ func TestParseKprofilesAndPlaysFixtures(t *testing.T) {
 		t.Fatalf("ParseKworbHTML: %+v, err=%v", kw, err)
 	}
 
+	songs, err := ParseKworbSongs([]byte(`Last updated: 2027/01/01<br><table>
+		<tr><td class="text"><div><a href="https://open.spotify.com/track/5XWlyfo0kZ8LF7VSyfS4Ew" target="_blank">Drama</a></div></td><td>531,027,360</td><td>284,577</td></tr>
+	</table>`))
+	if err != nil || len(songs) != 1 || songs[0] != (SongPlay{TrackID: "5XWlyfo0kZ8LF7VSyfS4Ew", Title: "Drama", Plays: 531027360, Source: "kworb.net", Date: "2027-01-01"}) {
+		t.Fatalf("ParseKworbSongs: %+v, err=%v", songs, err)
+	}
+
 	scJSON := `{"artists":[{"name":"aespa","monthly_listeners":12000000,"total_streams":3100000000,"daily_streams":4100000}]}`
 	sc, err := ParseStreamCloutJSON([]byte(scJSON))
 	if err != nil || len(sc) != 1 || sc[0].MonthlyPlays != 12000000 {
@@ -152,17 +160,16 @@ func TestParseKprofilesAndPlaysFixtures(t *testing.T) {
 	}
 }
 
-func TestSpotifyLocalFirstAndPlaylistBatching(t *testing.T) {
+func TestSpotifySearchAndPlaylistBatching(t *testing.T) {
 	var methods []string
 	var batchSizes []int
-	var searchHits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/token":
 			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "tok", "expires_in": 3600})
 		case "/v1/search":
-			searchHits.Add(1)
-			_ = json.NewEncoder(w).Encode(map[string]any{"tracks": map[string]any{"items": []any{}}})
+			kind := r.URL.Query().Get("type")
+			_, _ = w.Write([]byte(`{"` + kind + `s":{"items":[{"id":"s1","name":"Supernova","artists":[{"id":"a1","name":"aespa"},{"id":"a2","name":"nævis"}]}]}}`))
 		case "/v1/playlists/pl1/items":
 			methods = append(methods, r.Method)
 			var body struct {
@@ -184,15 +191,11 @@ func TestSpotifyLocalFirstAndPlaylistBatching(t *testing.T) {
 		HTTPClient:   srv.Client(),
 	})
 
-	cat := NewCatalog(Snapshot{
-		Tracks: []Track{
-			{SpotifyID: "s1", Artist: "aespa", Title: "Supernova"},
-			{SpotifyID: "s2", Artist: "aespa", Title: "Armageddon"},
-		},
-	})
-	tracks, err := sp.SearchTracks(context.Background(), cat, "aespa", 2)
-	if err != nil || len(tracks) != 2 || searchHits.Load() != 0 {
-		t.Fatalf("expected local-first search with 0 remote hits, got tracks=%d hits=%d err=%v", len(tracks), searchHits.Load(), err)
+	for _, search := range []func(context.Context, string) ([]Track, error){sp.SearchTracks, sp.SearchAlbums} {
+		found, err := search(t.Context(), "aespa Supernova")
+		if err != nil || len(found) != 1 || found[0].SpotifyID != "s1" || found[0].Artist != "aespa, nævis" || len(found[0].ArtistIDs) != 2 {
+			t.Fatalf("search = %+v, %v", found, err)
+		}
 	}
 
 	uris := make([]string, 150)
@@ -205,6 +208,4 @@ func TestSpotifyLocalFirstAndPlaylistBatching(t *testing.T) {
 	if len(methods) != 2 || methods[0] != http.MethodPut || methods[1] != http.MethodPost || batchSizes[0] != 100 || batchSizes[1] != 50 {
 		t.Fatalf("unexpected playlist batching: methods=%v sizes=%v", methods, batchSizes)
 	}
-
-	_ = time.Second
 }

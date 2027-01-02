@@ -8,6 +8,7 @@ An anonymous imageboard. One Go binary, PostgreSQL and ffmpeg.
 - A two-way Telegram bridge: a chat and a board share posts, media and replies.
 - [Rooms](#rooms) to watch YouTube together: a shared queue, a player in step for everybody and a chat. Off by default.
 - An optional K-pop release calendar at `/releases/` with filters by artist, month and year. It copies dates, hours and covers from kpopofficial.com, and an admin picks the artists.
+- [Kpopmaxxing](#kpopmaxxing), yearly K-pop awards: visitors fill in a ballot and get a poster, and the site shows the results as slides and tables. Off by default.
 - Optional names with classic 4chan/2ch tripcodes (`#password`) and site-salted secure tripcodes (`##password`, backed by `SECRET`).
 - A captcha without third parties. In the adaptive mode, on by default, only suspicious visitors get it, and everybody does during a distributed attack.
 - Settings for posting, captcha, files, compression and Telegram change in the admin panel without a restart.
@@ -64,12 +65,23 @@ Addresses, cookies and Telegram accounts are stored only as hashes keyed with `S
 | Room vote | address | until the video ends |
 | Reaction | cookie or Telegram account | as long as the reaction |
 | Chat nick | Telegram account | until `/nick -` |
+| Kpopmaxxing ballot | the random secret in its private link | as long as the ballot |
 
 With the adaptive captcha on, the memory of the app also holds hashes of the address, its network (/24 or /48), the cookie and the text of recent posts, for 15 minutes at most. They are gone after a restart.
 
 A chat message waits in the queue with its sender as Telegram sent it. It leaves the queue once it is on the board. A message that failed ten times stays for 30 days so an admin can retry it.
 
 Backups keep all of this until the copy itself is removed.
+
+## Kpopmaxxing
+
+Turn the section on in the admin panel, under Kpopmaxxing. A season starts as a draft: copy an earlier one or build its nominations, open it for ballots, close it, then freeze and publish the results. `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET` turn on song matches, and `SPOTIFY_REFRESH_TOKEN` lets the site fill a playlist.
+
+The 2026 season comes from the older standalone app. Export it there with `scripts/export-kpop-2026.py`, which explains how to run it, then import the folder. A second import adds only what is missing and counts the results again.
+
+```sh
+docker compose run --rm -v /path/to/export:/import:ro app kpop-import-2026 /import/season.json /import/files
+```
 
 ## Rooms
 

@@ -63,7 +63,24 @@ function narrowFitRect(rect, imgW, imgH) {
   return [x + (w - fitW) / 2, y + (h - fitH) / 2, fitW, fitH];
 }
 
-function drawCoverImage(ctx, img, rect, rad, narrow) {
+export function loadImage(url) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = url;
+  });
+}
+
+// A crop has the picture size, the zoom and the offset in poster units. It is stale when the picture has another shape.
+function cropRect(crop, [x, y, w, h], iw, ih) {
+  if (!crop?.iw || !crop.ih || Math.abs((crop.iw * ih) / (crop.ih * iw) - 1) > 0.02) return null;
+  const scale = Math.max(w / crop.iw, h / crop.ih) * (crop.z || 1);
+  return [x + (crop.ox || 0), y + (crop.oy || 0), crop.iw * scale, crop.ih * scale];
+}
+
+function drawCoverImage(ctx, img, rect, rad, narrow, crop) {
   const box = narrow ? narrowFitRect(rect, img.naturalWidth || img.width, img.naturalHeight || img.height) : rect;
   const [x, y, w, h] = box;
   const iw = img.naturalWidth || img.width;
@@ -77,7 +94,9 @@ function drawCoverImage(ctx, img, rect, rad, narrow) {
   ctx.save();
   roundRectPath(ctx, x, y, w, h, rad);
   ctx.clip();
-  ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h);
+  const placed = cropRect(crop, box, iw, ih);
+  if (placed) ctx.drawImage(img, ...placed);
+  else ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h);
   ctx.restore();
 }
 
@@ -140,7 +159,7 @@ function drawTextElement(ctx, el, state, palette) {
   ctx.restore();
 }
 
-export function renderPoster(canvas, plan, state = {}, assets = {}) {
+export function renderPoster(canvas, plan, state = {}, assets = {}, crops = {}) {
   if (!canvas || !plan?.canvas) return;
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
@@ -178,7 +197,7 @@ export function renderPoster(canvas, plan, state = {}, assets = {}) {
       ctx.fill();
       ctx.restore();
       if (img && img.complete !== false) {
-        drawCoverImage(ctx, img, el.r, el.rad, Boolean(el.narrow));
+        drawCoverImage(ctx, img, el.r, el.rad, Boolean(el.narrow), crops?.[el.id]);
       }
     } else if (el.k === 'text') {
       drawTextElement(ctx, el, state, palette);
@@ -186,7 +205,7 @@ export function renderPoster(canvas, plan, state = {}, assets = {}) {
   }
 }
 
-export function exportPosterWebP(plan, state = {}, assets = {}, maxSide = 4096) {
+export function exportPosterWebP(plan, state = {}, assets = {}, crops = {}, maxSide = 4096) {
   return new Promise((resolve, reject) => {
     if (!plan?.canvas) {
       reject(new Error('Missing layout plan'));
@@ -204,7 +223,7 @@ export function exportPosterWebP(plan, state = {}, assets = {}, maxSide = 4096) 
       return;
     }
     const work = document.createElement('canvas');
-    renderPoster(work, plan, state, assets);
+    renderPoster(work, plan, state, assets, crops);
     ctx.drawImage(work, 0, 0, canvas.width, canvas.height);
     canvas.toBlob(
       (blob) => {

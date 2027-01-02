@@ -10,49 +10,45 @@ import (
 	"sync/atomic"
 	"time"
 
-	"golang.org/x/sync/semaphore"
-
+	"github.com/rawizhere/pabochan/internal/board"
 	"github.com/rawizhere/pabochan/internal/kpopmaxxing"
 )
 
 const (
-	maxEnrichBatch       = 50
-	maxEnrichRetries     = 3
-	maxMediaDownloads    = 4
-	defaultMissBackoff   = 6 * time.Hour
-	defaultEnrichWait    = 250 * time.Millisecond
-	defaultSyncInterval  = 24 * time.Hour
-	defaultPlaysInterval = 24 * time.Hour
-	defaultThumbBase     = "https://i.ytimg.com/vi"
-	defaultThumbTimeout  = 10 * time.Second
-	maxThumbBytes        = 5 << 20
+	maxEnrichBatch     = 50
+	maxEnrichRetries   = 3
+	defaultMissBackoff = 6 * time.Hour
+	defaultEnrichWait  = 250 * time.Millisecond
+	pollInterval       = time.Minute
+	retryAfter         = time.Hour
+	maxPhotoGroups     = 60 // groups checked for member photos per sync
+	pageInterval       = time.Second
+
+	// The names of background jobs in sync_runs.
+	JobCatalog = "kpop_catalog"
+	JobPlays   = "kpop_plays"
+	JobSongs   = "kpop_songs"
 )
 
-type unenrichedLister interface {
-	ListUnenrichedArtistIDs(ctx context.Context, limit int) ([]int64, error)
-}
-
 type ServiceOptions struct {
-	Wikidata     *WikidataClient
-	MusicBrainz  *MusicBrainzClient
-	Kastden      *KastdenClient
-	Kprofiles    *KprofilesClient
-	Spotify      *SpotifyClient
-	Plays        []PlaysProvider
-	HTTPClient   *http.Client
-	ThumbBaseURL string
-	MissBackoff  time.Duration
-	EnrichWait   time.Duration
-	SyncInterval time.Duration
-	Enabled      func() bool
-	SyncHours    func() int
-	PlaysHours   func() int
-	Now          func() time.Time
+	Wikidata    *WikidataClient
+	MusicBrainz *MusicBrainzClient
+	Kastden     *KastdenClient
+	Kprofiles   *KprofilesClient
+	Spotify     *SpotifyClient
+	Plays       []PlaysProvider
+	SongPlays   SongPlaysProvider
+	HTTPClient  *http.Client
+	MissBackoff time.Duration
+	EnrichWait  time.Duration
+	Enabled     func() bool
+	SyncHours   func() int
+	PlaysHours  func() int
+	Now         func() time.Time
 }
 
 type Service struct {
 	store   Store
-	covers  CoverStore
 	catalog atomic.Pointer[Catalog]
 
 	wikidata    *WikidataClient
@@ -61,28 +57,32 @@ type Service struct {
 	kprofiles   *KprofilesClient
 	spotify     *SpotifyClient
 	plays       []PlaysProvider
-	httpClient  *http.Client
-	thumbBase   string
+	songPlays   SongPlaysProvider
 
-	missBackoff  time.Duration
-	enrichWait   time.Duration
-	syncInterval time.Duration
-	enabled      func() bool
-	syncHours    func() int
-	playsHours   func() int
-	now          func() time.Time
-
-	mediaSem *semaphore.Weighted
+	missBackoff time.Duration
+	enrichWait  time.Duration
+	enabled     func() bool
+	syncHours   func() int
+	playsHours  func() int
+	now         func() time.Time
 
 	mu      sync.Mutex
 	pending map[int64]struct{}
 	forced  map[int64]struct{}
 	retries map[int64]int
 	misses  map[int64]time.Time
+	noPhoto map[int64]bool // groups whose photos were looked for since the start
 	wake    chan struct{}
+	jobs    chan job
+	running atomic.Pointer[string]
 }
 
-func NewService(store Store, covers CoverStore, opts ServiceOptions) *Service {
+type job struct {
+	name string
+	run  func(context.Context) (int, error)
+}
+
+func NewService(store Store, opts ServiceOptions) *Service {
 	if opts.Wikidata == nil {
 		opts.Wikidata = NewWikidataClient("", defaultUserAgent, opts.HTTPClient)
 	}
@@ -95,48 +95,47 @@ func NewService(store Store, covers CoverStore, opts ServiceOptions) *Service {
 	if opts.Kprofiles == nil {
 		opts.Kprofiles = NewKprofilesClient("", opts.HTTPClient)
 	}
-	if opts.HTTPClient == nil {
-		opts.HTTPClient = &http.Client{Timeout: defaultThumbTimeout}
-	}
-	if opts.ThumbBaseURL == "" {
-		opts.ThumbBaseURL = defaultThumbBase
-	}
 	if opts.MissBackoff <= 0 {
 		opts.MissBackoff = defaultMissBackoff
 	}
 	if opts.EnrichWait <= 0 {
 		opts.EnrichWait = defaultEnrichWait
 	}
-	if opts.SyncInterval <= 0 {
-		opts.SyncInterval = defaultSyncInterval
+	if opts.Enabled == nil {
+		opts.Enabled = func() bool { return true }
+	}
+	daily := func() int { return 24 }
+	if opts.SyncHours == nil {
+		opts.SyncHours = daily
+	}
+	if opts.PlaysHours == nil {
+		opts.PlaysHours = daily
 	}
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
 	s := &Service{
-		store:        store,
-		covers:       covers,
-		wikidata:     opts.Wikidata,
-		musicbrainz:  opts.MusicBrainz,
-		kastden:      opts.Kastden,
-		kprofiles:    opts.Kprofiles,
-		spotify:      opts.Spotify,
-		plays:        opts.Plays,
-		httpClient:   opts.HTTPClient,
-		thumbBase:    opts.ThumbBaseURL,
-		missBackoff:  opts.MissBackoff,
-		enrichWait:   opts.EnrichWait,
-		syncInterval: opts.SyncInterval,
-		enabled:      opts.Enabled,
-		syncHours:    opts.SyncHours,
-		playsHours:   opts.PlaysHours,
-		now:          opts.Now,
-		mediaSem:     semaphore.NewWeighted(maxMediaDownloads),
-		pending:      make(map[int64]struct{}),
-		forced:       make(map[int64]struct{}),
-		retries:      make(map[int64]int),
-		misses:       make(map[int64]time.Time),
-		wake:         make(chan struct{}, 1),
+		store:       store,
+		wikidata:    opts.Wikidata,
+		musicbrainz: opts.MusicBrainz,
+		kastden:     opts.Kastden,
+		kprofiles:   opts.Kprofiles,
+		spotify:     opts.Spotify,
+		plays:       opts.Plays,
+		songPlays:   opts.SongPlays,
+		missBackoff: opts.MissBackoff,
+		enrichWait:  opts.EnrichWait,
+		enabled:     opts.Enabled,
+		syncHours:   opts.SyncHours,
+		playsHours:  opts.PlaysHours,
+		now:         opts.Now,
+		pending:     make(map[int64]struct{}),
+		forced:      make(map[int64]struct{}),
+		retries:     make(map[int64]int),
+		misses:      make(map[int64]time.Time),
+		noPhoto:     make(map[int64]bool),
+		wake:        make(chan struct{}, 1),
+		jobs:        make(chan job, 8),
 	}
 	s.catalog.Store(NewCatalog(Snapshot{}))
 	return s
@@ -163,7 +162,7 @@ func (s *Service) EnrichArtist(artistID int64) bool {
 	if artistID <= 0 {
 		return false
 	}
-	if s.enabled != nil && !s.enabled() {
+	if !s.enabled() {
 		return false
 	}
 	now := s.now()
@@ -204,7 +203,7 @@ func (s *Service) ForceEnrichArtist(artistID int64) bool {
 }
 
 func (s *Service) DrainEnrichBatch(ctx context.Context) ([]EnrichResult, error) {
-	onlyForced := s.enabled != nil && !s.enabled()
+	onlyForced := !s.enabled()
 	ids := s.popPending(maxEnrichBatch, onlyForced)
 	if len(ids) == 0 {
 		return nil, nil
@@ -467,81 +466,6 @@ func (s *Service) markMiss(id int64) {
 	s.mu.Unlock()
 }
 
-func (s *Service) seedUnenriched(ctx context.Context) {
-	lister, ok := s.store.(unenrichedLister)
-	if !ok || s.store == nil {
-		return
-	}
-	ids, err := lister.ListUnenrichedArtistIDs(ctx, maxEnrichBatch)
-	if err != nil {
-		if ctx.Err() == nil {
-			slog.WarnContext(ctx, "kpop: list unenriched artists failed", "err", err)
-		}
-		return
-	}
-	for _, id := range ids {
-		s.EnrichArtist(id)
-	}
-}
-
-// DownloadYouTubeThumb fetches maxresdefault.jpg, falls back to hqdefault.jpg, and saves via CoverStore.
-func (s *Service) DownloadYouTubeThumb(ctx context.Context, videoID string) (string, error) {
-	if s.covers == nil {
-		return "", errors.New("kpop: cover store not configured")
-	}
-	if err := s.mediaSem.Acquire(ctx, 1); err != nil {
-		return "", err
-	}
-	defer s.mediaSem.Release(1)
-	for _, variant := range []string{"maxresdefault.jpg", "hqdefault.jpg"} {
-		url := fmt.Sprintf("%s/%s/%s", s.thumbBase, videoID, variant)
-		data, status, err := s.fetchBytes(ctx, url)
-		if err != nil {
-			continue
-		}
-		if status == http.StatusOK && len(data) > 0 {
-			return s.covers.SaveCover(ctx, data)
-		}
-	}
-	return "", fmt.Errorf("kpop: no thumbnail available for %s", videoID)
-}
-
-func (s *Service) fetchBytes(ctx context.Context, rawURL string) ([]byte, int, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return nil, 0, err
-	}
-	req.Header.Set("User-Agent", defaultUserAgent)
-	resp, err := s.httpClient.Do(req)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, resp.StatusCode, nil
-	}
-	data, err := readLimited(resp.Body, maxThumbBytes)
-	return data, resp.StatusCode, err
-}
-
-func (s *Service) currentSyncInterval() time.Duration {
-	if s.syncHours != nil {
-		if h := s.syncHours(); h > 0 {
-			return time.Duration(h) * time.Hour
-		}
-	}
-	return s.syncInterval
-}
-
-func (s *Service) currentPlaysInterval() time.Duration {
-	if s.playsHours != nil {
-		if h := s.playsHours(); h > 0 {
-			return time.Duration(h) * time.Hour
-		}
-	}
-	return defaultPlaysInterval
-}
-
 func (s *Service) refreshIdols(ctx context.Context) (int, error) {
 	rows, err := s.kastden.FetchIdolList(ctx)
 	if err != nil {
@@ -579,102 +503,205 @@ func (s *Service) refreshIdols(ctx context.Context) (int, error) {
 	return len(idols), nil
 }
 
-func (s *Service) syncCatalog(ctx context.Context) {
-	started := s.now()
-	s.seedUnenriched(ctx)
-	items := 0
-	var runErr error
-	for s.hasPending() {
-		if ctx.Err() != nil {
-			return
+// syncCatalog fills in artists that were never looked up, then members and their photos. A forced run works with the sync switched off.
+func (s *Service) syncCatalog(ctx context.Context, force bool) (int, error) {
+	ids, err := s.store.UnenrichedArtistIDs(ctx)
+	if err != nil {
+		return 0, err
+	}
+	for _, id := range ids {
+		if force {
+			s.ForceEnrichArtist(id)
+		} else {
+			s.EnrichArtist(id)
 		}
-		if s.enabled != nil && !s.enabled() && !s.hasForced() {
-			break
+	}
+	items, err := s.drain(ctx)
+	if len(s.Catalog().artists) == 0 {
+		return items, err
+	}
+	n, idolErr := s.refreshIdols(ctx)
+	err = errors.Join(err, idolErr, s.Reload(ctx))
+	photos, photoErr := s.fetchPhotos(ctx)
+	if photos > 0 {
+		photoErr = errors.Join(photoErr, s.Reload(ctx))
+	}
+	return items + n + photos, errors.Join(err, photoErr)
+}
+
+func (s *Service) drain(ctx context.Context) (int, error) {
+	items := 0
+	for s.hasPending() && (s.enabled() || s.hasForced()) {
+		if err := ctx.Err(); err != nil {
+			return items, err
 		}
 		res, err := s.DrainEnrichBatch(ctx)
 		items += len(res)
 		if err != nil {
-			runErr = err
-			if ctx.Err() == nil {
-				slog.WarnContext(ctx, "kpop: enrich batch failed", "err", err)
+			return items, err
+		}
+	}
+	return items, nil
+}
+
+// fetchPhotos looks for photos of members who have none, a few groups at a time.
+func (s *Service) fetchPhotos(ctx context.Context) (int, error) {
+	cat := s.Catalog()
+	missing := make(map[int64][]*Idol)
+	var groups []int64
+	for i := range cat.idols {
+		id := &cat.idols[i]
+		if id.Photo != "" || id.ArtistID == 0 || s.noPhoto[id.ArtistID] {
+			continue
+		}
+		if missing[id.ArtistID] == nil {
+			groups = append(groups, id.ArtistID)
+		}
+		missing[id.ArtistID] = append(missing[id.ArtistID], id)
+	}
+	saved := 0
+	for _, gid := range groups[:min(len(groups), maxPhotoGroups)] {
+		group, ok := cat.ArtistByID(gid)
+		if !ok {
+			continue
+		}
+		photos, err := s.kprofiles.FetchGroupPhotos(ctx, group.Name)
+		if errors.Is(err, ErrCircuitOpen) || ctx.Err() != nil {
+			return saved, err
+		}
+		s.noPhoto[gid] = true
+		for _, id := range missing[gid] {
+			src := photos[Normalize(id.StageName)]
+			if src == "" {
+				continue
 			}
-			break
+			data, err := s.kprofiles.FetchPhoto(ctx, src)
+			if err == nil {
+				err = s.store.SaveIdolPhoto(ctx, id.ID, data)
+			}
+			if err != nil {
+				slog.WarnContext(ctx, "kpop: idol photo", "idol", id.Slug, "err", err)
+				continue
+			}
+			saved++
+		}
+		if err := pause(ctx, pageInterval); err != nil {
+			return saved, err
 		}
 	}
-	if s.store != nil && (s.enabled == nil || s.enabled()) && len(s.Catalog().artists) > 0 {
-		n, err := s.refreshIdols(ctx)
-		items += n
-		runErr = errors.Join(runErr, err)
-	}
-	if err := s.Reload(ctx); err != nil {
-		if runErr == nil {
-			runErr = err
-		}
-		if ctx.Err() == nil {
-			slog.WarnContext(ctx, "kpop: catalog reload failed", "err", err)
-		}
-	}
-	if s.store != nil {
-		fin := s.now()
-		status, errStr := "ok", ""
-		if runErr != nil {
-			status, errStr = "error", runErr.Error()
-		}
-		if err := s.store.RecordSyncRun(ctx, SyncRun{
-			Source:     "kpop_catalog",
-			StartedAt:  started,
-			FinishedAt: &fin,
-			Status:     status,
-			Items:      items,
-			Error:      errStr,
-		}); err != nil && ctx.Err() == nil {
-			slog.WarnContext(ctx, "kpop: record catalog sync failed", "err", err)
-		}
+	return saved, nil
+}
+
+func pause(ctx context.Context, d time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+		return nil
 	}
 }
 
+// RefreshPlays updates artist popularity and the play counts of known songs.
 func (s *Service) RefreshPlays(ctx context.Context) (int, error) {
-	if len(s.plays) == 0 || s.store == nil {
-		return 0, nil
+	if err := s.Reload(ctx); err != nil {
+		return 0, err
 	}
-	started := s.now()
 	total := 0
 	var errs []error
-	if err := s.Reload(ctx); err != nil {
-		errs = append(errs, err)
-	} else {
-		for _, p := range s.plays {
-			if p == nil {
-				continue
-			}
-			n, err := s.refreshChart(ctx, p)
-			total += n
-			if err != nil {
-				errs = append(errs, fmt.Errorf("%s: %w", p.Name(), err))
-				if ctx.Err() == nil {
-					slog.WarnContext(ctx, "kpop: plays provider failed", "provider", p.Name(), "err", err)
+	for _, p := range s.plays {
+		n, err := s.refreshChart(ctx, p)
+		total += n
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", p.Name(), err))
+		}
+	}
+	n, err := s.refreshSongPlays(ctx)
+	total += n
+	errs = append(errs, err)
+	if total > 0 {
+		errs = append(errs, s.Reload(ctx))
+	}
+	return total, errors.Join(errs...)
+}
+
+// refreshSongPlays reads the song page of every artist whose tracks are in the catalog.
+func (s *Service) refreshSongPlays(ctx context.Context) (int, error) {
+	if s.songPlays == nil {
+		return 0, nil
+	}
+	cat := s.Catalog()
+	byArtist := make(map[string][]*Track)
+	var pages []string
+	for i := range cat.tracks {
+		tr := &cat.tracks[i]
+		if tr.ManualOverride {
+			continue
+		}
+		ids := tr.ArtistIDs
+		if len(ids) == 0 {
+			for _, a := range ResolveGroupsIn(cat, tr.Artist) {
+				if a.SpotifyID != "" {
+					ids = append(ids, a.SpotifyID)
 				}
 			}
 		}
-		if total > 0 {
-			errs = append(errs, s.Reload(ctx))
+		for _, id := range ids {
+			if byArtist[id] == nil {
+				pages = append(pages, id)
+			}
+			byArtist[id] = append(byArtist[id], tr)
 		}
 	}
-	runErr := errors.Join(errs...)
-	fin := s.now()
-	status, errStr := "ok", ""
-	if runErr != nil {
-		status, errStr = "error", runErr.Error()
+	updated := make(map[string]bool)
+	for i, artist := range pages {
+		if i > 0 {
+			if err := pause(ctx, pageInterval); err != nil {
+				return len(updated), err
+			}
+		}
+		songs, err := s.songPlays.FetchSongs(ctx, artist)
+		if errors.Is(err, ErrCircuitOpen) || ctx.Err() != nil {
+			return len(updated), err
+		}
+		if err != nil {
+			slog.WarnContext(ctx, "kpop: song plays", "artist", artist, "err", err)
+			continue
+		}
+		for _, tr := range byArtist[artist] {
+			found, ok := findSong(songs, tr)
+			if !ok || updated[tr.SongKey] {
+				continue
+			}
+			if err := s.store.SaveTrackPlays(ctx, tr.SongKey, found); err != nil {
+				return len(updated), err
+			}
+			updated[tr.SongKey] = true
+		}
 	}
-	err := s.store.RecordSyncRun(ctx, SyncRun{
-		Source:     "kpop_plays",
-		StartedAt:  started,
-		FinishedAt: &fin,
-		Status:     status,
-		Items:      total,
-		Error:      errStr,
-	})
-	return total, errors.Join(runErr, err)
+	return len(updated), nil
+}
+
+func findSong(songs []SongPlay, tr *Track) (SongPlay, bool) {
+	var best SongPlay
+	for _, so := range songs {
+		if so.TrackID == tr.SpotifyID && tr.SpotifyID != "" {
+			return so, true
+		}
+		if Normalize(so.Title) == Normalize(tr.Title) && so.Plays > best.Plays {
+			best = so
+		}
+	}
+	return best, best.Plays > 0
+}
+
+// ErrNoSpotify is what staff see when a job needs Spotify and the server has no keys for it.
+var ErrNoSpotify = board.Invalid("Spotify is not configured on this server.")
+
+func (s *Service) Spotify() (*SpotifyClient, error) {
+	if s.spotify == nil {
+		return nil, ErrNoSpotify
+	}
+	return s.spotify, nil
 }
 
 func (s *Service) refreshChart(ctx context.Context, p PlaysProvider) (int, error) {
@@ -707,70 +734,97 @@ func (s *Service) refreshChart(ctx context.Context, p PlaysProvider) (int, error
 	return len(matched), nil
 }
 
+// Queue runs a job in the background after the ones already waiting. It reports false when too many wait.
+func (s *Service) Queue(name string, run func(context.Context) (int, error)) bool {
+	select {
+	case s.jobs <- job{name, run}:
+		return true
+	default:
+		return false
+	}
+}
+
+// SyncNow starts the catalog and play checks even when the scheduled sync is off.
+func (s *Service) SyncNow() bool {
+	return s.Queue(JobCatalog, func(ctx context.Context) (int, error) { return s.syncCatalog(ctx, true) }) &&
+		s.Queue(JobPlays, s.RefreshPlays)
+}
+
+// Running names the job at work, or returns an empty string.
+func (s *Service) Running() string {
+	if name := s.running.Load(); name != nil {
+		return *name
+	}
+	return ""
+}
+
+func (s *Service) record(ctx context.Context, j job) {
+	s.running.Store(&j.name)
+	defer s.running.Store(nil)
+	if err := s.store.StartSyncRun(ctx, j.name); err != nil {
+		slog.WarnContext(ctx, "kpop: record job", "job", j.name, "err", err)
+	}
+	items, err := j.run(ctx)
+	if ctx.Err() != nil {
+		return // the run stays marked as interrupted
+	}
+	if err != nil {
+		slog.WarnContext(ctx, "kpop: job failed", "job", j.name, "err", err)
+	}
+	if err := s.store.FinishSyncRun(ctx, j.name, items, err); err != nil {
+		slog.WarnContext(ctx, "kpop: record job", "job", j.name, "err", err)
+	}
+}
+
+// runDue starts scheduled jobs by the time of their last run in the database, so a restart does not reset the schedule.
+func (s *Service) runDue(ctx context.Context) {
+	if !s.enabled() {
+		return
+	}
+	last, err := s.store.SyncRuns(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.WarnContext(ctx, "kpop: list jobs", "err", err)
+		}
+		return
+	}
+	due := func(name string, hours int) bool {
+		run := last[name]
+		wait := time.Duration(hours) * time.Hour
+		if run.Error != "" {
+			wait = min(wait, retryAfter)
+		}
+		return s.now().Sub(run.StartedAt) >= wait
+	}
+	if due(JobCatalog, s.syncHours()) {
+		s.record(ctx, job{JobCatalog, func(ctx context.Context) (int, error) { return s.syncCatalog(ctx, false) }})
+	}
+	if due(JobPlays, s.playsHours()) {
+		s.record(ctx, job{JobPlays, s.RefreshPlays})
+	}
+}
+
 func (s *Service) Run(ctx context.Context) {
 	if err := s.Reload(ctx); err != nil && ctx.Err() == nil {
 		slog.WarnContext(ctx, "kpop: initial catalog load failed", "err", err)
 	}
-	if s.enabled == nil || s.enabled() {
-		s.seedUnenriched(ctx)
-	}
-	syncInterval := s.currentSyncInterval()
-	syncTicker := time.NewTicker(syncInterval)
-	defer syncTicker.Stop()
-	playsInterval := s.currentPlaysInterval()
-	playsTicker := time.NewTicker(playsInterval)
-	defer playsTicker.Stop()
+	ticker := time.NewTicker(pollInterval)
+	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case j := <-s.jobs:
+			s.record(ctx, j)
 		case <-s.wake:
-			timer := time.NewTimer(s.enrichWait)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
+			if pause(ctx, s.enrichWait) != nil {
 				return
-			case <-timer.C:
 			}
-			if s.enabled != nil && !s.enabled() && !s.hasForced() {
-				continue
+			if _, err := s.drain(ctx); err != nil && ctx.Err() == nil {
+				slog.WarnContext(ctx, "kpop: enrich batch failed", "err", err)
 			}
-			for s.hasPending() {
-				if ctx.Err() != nil {
-					return
-				}
-				if s.enabled != nil && !s.enabled() && !s.hasForced() {
-					break
-				}
-				if _, err := s.DrainEnrichBatch(ctx); err != nil {
-					if ctx.Err() == nil {
-						slog.WarnContext(ctx, "kpop: enrich batch failed", "err", err)
-					}
-					break
-				}
-			}
-		case <-syncTicker.C:
-			if next := s.currentSyncInterval(); next != syncInterval {
-				syncInterval = next
-				syncTicker.Reset(syncInterval)
-			}
-			if s.enabled != nil && !s.enabled() {
-				continue
-			}
-			s.syncCatalog(ctx)
-		case <-playsTicker.C:
-			if next := s.currentPlaysInterval(); next != playsInterval {
-				playsInterval = next
-				playsTicker.Reset(playsInterval)
-			}
-			if s.enabled != nil && !s.enabled() {
-				continue
-			}
-			if len(s.plays) > 0 {
-				if _, err := s.RefreshPlays(ctx); err != nil && ctx.Err() == nil {
-					slog.WarnContext(ctx, "kpop: plays refresh failed", "err", err)
-				}
-			}
+		case <-ticker.C:
+			s.runDue(ctx)
 		}
 	}
 }

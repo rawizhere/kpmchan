@@ -811,6 +811,7 @@ func (w *cacheWriter) kinds() map[string]func(context.Context) error {
 			if err := db.UpdateSeason(ctx, se); err != nil {
 				return err
 			}
+			se.SchemaRev++
 			if err := db.SetSeasonStatus(ctx, id, "closed"); err != nil {
 				return err
 			}

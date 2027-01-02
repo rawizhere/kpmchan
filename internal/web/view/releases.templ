@@ -164,7 +164,7 @@ templ release(r board.Release) {
 				}
 				<a href={ templ.URL(r.SourceURL) } rel="nofollow noopener">{ tr(ctx, "Source") }</a>
 				if KpopmaxxingOf(ctx) {
-					<a href={ templ.SafeURL("/kpopmaxxing?artist=" + url.QueryEscape(r.Artist) + "&title=" + url.QueryEscape(r.Title)) }>[{ tr(ctx, "Kpopmaxxing") }]</a>
+					<a href={ templ.SafeURL("/kpopmaxxing?artist=" + url.QueryEscape(r.Artist) + "&title=" + url.QueryEscape(r.Title)) }>[{ tr(ctx, "Add to Kpopmaxxing") }]</a>
 				}
 			</span>
 		</div>

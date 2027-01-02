@@ -27,7 +27,6 @@ type KpopSeason struct {
 	MinFill            int             `db:"min_fill"`
 	AvatarOpenUntilPub bool            `db:"avatar_open_until_publish"`
 	Schema             json.RawMessage `db:"schema"`
-	LayoutConfig       json.RawMessage `db:"layout_config"`
 	SlidesConfig       json.RawMessage `db:"slides_config"`
 	MusicConfig        json.RawMessage `db:"music_config"`
 	Curations          json.RawMessage `db:"curations"`
@@ -40,7 +39,7 @@ type KpopSeason struct {
 }
 
 const kpopSeasonColumns = `id, slug, title, status, opens_at, deadline_at, timezone, min_fill, avatar_open_until_publish,
-	schema, layout_config, slides_config, music_config, curations, playlist_id, playlist_url, schema_rev, published_at, created_at, updated_at`
+	schema, slides_config, music_config, curations, playlist_id, playlist_url, schema_rev, published_at, created_at, updated_at`
 
 func seasonDefaults(s *KpopSeason) {
 	if len(s.Title) == 0 {
@@ -52,13 +51,10 @@ func seasonDefaults(s *KpopSeason) {
 	if s.Timezone == "" {
 		s.Timezone = "UTC"
 	}
-	if s.MinFill < 0 {
-		s.MinFill = 85
-	}
 	if s.SchemaRev == 0 {
 		s.SchemaRev = 1
 	}
-	for _, p := range []*json.RawMessage{&s.Schema, &s.LayoutConfig, &s.SlidesConfig, &s.MusicConfig, &s.Curations} {
+	for _, p := range []*json.RawMessage{&s.Schema, &s.SlidesConfig, &s.MusicConfig, &s.Curations} {
 		if len(*p) == 0 {
 			*p = json.RawMessage(`{}`)
 		}
@@ -75,7 +71,7 @@ func (s *Store) ListSeasonSummaries(ctx context.Context, includeDrafts bool, lim
 		limit = 50
 	}
 	return list[KpopSeasonSummaryRow](ctx, s.pool, `SELECT s.id, s.slug, s.title, s.status, s.opens_at, s.deadline_at, s.timezone, s.min_fill,
-		s.avatar_open_until_publish, s.schema, s.layout_config, s.slides_config, s.music_config, s.curations,
+		s.avatar_open_until_publish, s.schema, s.slides_config, s.music_config, s.curations,
 		s.playlist_id, s.playlist_url, s.schema_rev, s.published_at, s.created_at, s.updated_at,
 		COUNT(b.id)::int AS ballot_count
 		FROM kpop_seasons s
@@ -108,26 +104,30 @@ func (s *Store) CreateSeason(ctx context.Context, season KpopSeason) (int64, err
 		var err error
 		id, err = value[int64](ctx, tx, `INSERT INTO kpop_seasons (
 			slug, title, status, opens_at, deadline_at, timezone, min_fill, avatar_open_until_publish,
-			schema, layout_config, slides_config, music_config, curations, playlist_id, playlist_url, schema_rev, published_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING id`,
+			schema, slides_config, music_config, curations, playlist_id, playlist_url, schema_rev, published_at
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING id`,
 			season.Slug, season.Title, season.Status, season.OpensAt, season.DeadlineAt, season.Timezone, season.MinFill, season.AvatarOpenUntilPub,
-			season.Schema, season.LayoutConfig, season.SlidesConfig, season.MusicConfig, season.Curations, season.PlaylistID, season.PlaylistURL, season.SchemaRev, season.PublishedAt)
+			season.Schema, season.SlidesConfig, season.MusicConfig, season.Curations, season.PlaylistID, season.PlaylistURL, season.SchemaRev, season.PublishedAt)
 		return err
 	})
 	return id, err
 }
 
+// UpdateSeason saves the dates, rules and names of a season without public results.
 func (s *Store) UpdateSeason(ctx context.Context, season KpopSeason) error {
-	seasonDefaults(&season)
 	return s.seasonTx(ctx, func(tx *pageTx) error {
 		return mustAffect(tx.Exec(ctx, `UPDATE kpop_seasons SET
-			slug = $2, title = $3, status = $4, opens_at = $5, deadline_at = $6, timezone = $7, min_fill = $8,
-			avatar_open_until_publish = $9, schema = $10, layout_config = $11, slides_config = $12, music_config = $13,
-			curations = $14, playlist_id = $15, playlist_url = $16, schema_rev = $17, published_at = $18, updated_at = now()
-			WHERE id = $1 AND status=$4 AND status NOT IN ('published','archived')`,
-			season.ID, season.Slug, season.Title, season.Status, season.OpensAt, season.DeadlineAt, season.Timezone, season.MinFill,
-			season.AvatarOpenUntilPub, season.Schema, season.LayoutConfig, season.SlidesConfig, season.MusicConfig,
-			season.Curations, season.PlaylistID, season.PlaylistURL, season.SchemaRev, season.PublishedAt))
+			title = $2, schema = jsonb_set(schema, '{title}', $2), opens_at = $3, deadline_at = $4, timezone = $5, min_fill = $6,
+			avatar_open_until_publish = $7, schema_rev = schema_rev + 1, updated_at = now()
+			WHERE id = $1 AND status NOT IN ('published', 'archived')`,
+			season.ID, season.Title, season.OpensAt, season.DeadlineAt, season.Timezone, season.MinFill, season.AvatarOpenUntilPub))
+	})
+}
+
+// SetSeasonPlaylist works after publishing too, because the playlist is filled from the results.
+func (s *Store) SetSeasonPlaylist(ctx context.Context, id int64, playlistID, link string) error {
+	return s.seasonTx(ctx, func(tx *pageTx) error {
+		return mustAffect(tx.Exec(ctx, `UPDATE kpop_seasons SET playlist_id = $2, playlist_url = $3, updated_at = now() WHERE id = $1`, id, playlistID, link))
 	})
 }
 
@@ -350,9 +350,16 @@ func (s *Store) CreateBallot(ctx context.Context, b KpopBallot) (KpopBallot, err
 	if b.Version <= 0 {
 		b.Version = 1
 	}
-	return one[KpopBallot](ctx, s.pool, `INSERT INTO kpop_ballots (season_id, public_id, edit_secret_hash, legacy_id, author_nick, version, state, state_hash, excluded)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING `+kpopBallotColumns,
-		b.SeasonID, b.PublicID, b.EditSecretHash, b.LegacyID, b.AuthorNick, b.Version, b.State, b.StateHash, b.Excluded)
+	return one[KpopBallot](ctx, s.pool, `INSERT INTO kpop_ballots (season_id, public_id, edit_secret_hash, legacy_id, author_nick, version, state, state_hash, excluded, created_at, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,COALESCE($10,now()),COALESCE($11,now())) RETURNING `+kpopBallotColumns,
+		b.SeasonID, b.PublicID, b.EditSecretHash, b.LegacyID, b.AuthorNick, b.Version, b.State, b.StateHash, b.Excluded, orNull(b.CreatedAt), orNull(b.UpdatedAt))
+}
+
+func orNull(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	return &t
 }
 
 func (s *Store) BallotByPublicID(ctx context.Context, publicID string) (KpopBallot, error) {
@@ -376,6 +383,8 @@ func (s *Store) ListSeasonBallots(ctx context.Context, seasonID int64, includeDe
 type BallotWrite struct {
 	ID    int64
 	Actor []byte
+	// By is set when staff change a ballot that is not theirs.
+	By *board.Staff
 	// Allow rejects the write by the season as it is now.
 	Allow func(KpopSeason) error
 	// Version, when set, must match the stored one.
@@ -441,10 +450,16 @@ func (s *Store) WriteBallot(ctx context.Context, w BallotWrite) (out BallotWritt
 				return err
 			}
 		}
+		stateChanged := w.State != nil && !bytes.Equal(cur.StateHash, w.StateHash)
+		if w.By != nil && (stateChanged || len(w.Put)+len(w.Delete) > 0) {
+			if err := logBallotEdit(ctx, tx, w.By, w.ID); err != nil {
+				return err
+			}
+		}
 		if w.State == nil {
 			return nil
 		}
-		out.Changed = len(w.Put) > 0 || !bytes.Equal(cur.StateHash, w.StateHash)
+		out.Changed = len(w.Put) > 0 || stateChanged
 		if !out.Changed {
 			return nil
 		}
@@ -457,6 +472,18 @@ func (s *Store) WriteBallot(ctx context.Context, w BallotWrite) (out BallotWritt
 		return BallotWritten{}, err
 	}
 	return out, nil
+}
+
+// logBallotEdit writes one line an hour, because the editor saves after every pause in typing.
+func logBallotEdit(ctx context.Context, tx pgx.Tx, by *board.Staff, id int64) error {
+	const action = "Ballot edited"
+	detail := fmt.Sprintf("ballot: %d", id)
+	recent, err := value[bool](ctx, tx, `SELECT EXISTS (SELECT FROM mod_log
+		WHERE created_at > now() - interval '1 hour' AND staff = $1 AND action = $2 AND detail = $3)`, by.Name, action, detail)
+	if err != nil || recent {
+		return err
+	}
+	return logAction(ctx, tx, by, action, nil, nil, detail)
 }
 
 func (s *Store) SetBallotExcluded(ctx context.Context, by *board.Staff, id int64, excluded bool) error {
@@ -492,11 +519,6 @@ type KpopBallotFile struct {
 	Slot     string `db:"slot"`
 	FileID   int64  `db:"file_id"`
 	SrcURL   string `db:"src_url"`
-}
-
-// PutBallotFile is for the importer. Visitor writes go through WriteBallot.
-func (s *Store) PutBallotFile(ctx context.Context, ballotID int64, slot string, fileID int64, srcURL string) error {
-	return putBallotFile(ctx, s.pool, ballotID, slot, fileID, srcURL)
 }
 
 func putBallotFile(ctx context.Context, q querier, ballotID int64, slot string, fileID int64, srcURL string) error {

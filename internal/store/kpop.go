@@ -65,6 +65,7 @@ func (s *Store) UpsertKpopAgency(ctx context.Context, a KpopAgency) (int64, erro
 			holding_id = COALESCE(excluded.holding_id, kpop_agencies.holding_id),
 			logo_file_id = COALESCE(excluded.logo_file_id, kpop_agencies.logo_file_id),
 			aliases = CASE WHEN cardinality(excluded.aliases) > 0 THEN excluded.aliases ELSE kpop_agencies.aliases END,
+			manual_override = excluded.manual_override,
 			updated_at = now()
 		WHERE NOT kpop_agencies.manual_override OR excluded.manual_override
 		RETURNING id`, a.Slug, a.Name, a.HoldingID, a.LogoFileID, a.Aliases, a.ManualOverride)
@@ -112,6 +113,7 @@ func (s *Store) UpsertKpopIdol(ctx context.Context, i KpopIdol) (int64, error) {
 			birth_year = COALESCE(excluded.birth_year, kpop_idols.birth_year),
 			wikidata_id = COALESCE(NULLIF(excluded.wikidata_id, ''), kpop_idols.wikidata_id),
 			source = COALESCE(NULLIF(excluded.source, ''), kpop_idols.source),
+			manual_override = excluded.manual_override,
 			updated_at = now()
 		WHERE NOT kpop_idols.manual_override OR excluded.manual_override
 		RETURNING id`, i.Slug, i.Stage, i.MainArtistID, i.ArtistIDs, i.PhotoFileID, i.BirthYear, i.WikidataID, i.Source, i.ManualOverride, i.Profile)
@@ -197,6 +199,9 @@ func (s *Store) UpdateTrackPlays(ctx context.Context, u TrackPlaysUpdate) error 
 	return err
 }
 
+// KpopArtistKinds are the values of release_artists.kind.
+var KpopArtistKinds = []string{"group", "subunit", "solo"}
+
 type KpopArtist struct {
 	ID             int64      `db:"id"`
 	Name           string     `db:"name"`
@@ -271,7 +276,8 @@ func (s *Store) UpsertKpopArtist(ctx context.Context, a KpopArtist) (int64, erro
 			if existing != 0 {
 				a.ID = existing
 			} else {
-				next, err := value[int64](ctx, tx, `SELECT COALESCE(MAX(id), 0) + 1 FROM release_artists`)
+				// Lower ids belong to the release calendar's source.
+				next, err := value[int64](ctx, tx, `SELECT GREATEST(MAX(id), 1000000000) + 1 FROM release_artists`)
 				if err != nil {
 					return err
 				}
@@ -304,6 +310,9 @@ func (s *Store) UpsertKpopArtist(ctx context.Context, a KpopArtist) (int64, erro
 			photo_file_id = COALESCE(excluded.photo_file_id, release_artists.photo_file_id),
 			mbid = CASE WHEN excluded.mbid <> '' THEN excluded.mbid ELSE release_artists.mbid END,
 			wikidata_id = CASE WHEN excluded.wikidata_id <> '' THEN excluded.wikidata_id ELSE release_artists.wikidata_id END,
+			spotify_pop = COALESCE(excluded.spotify_pop, release_artists.spotify_pop),
+			spotify_pop_at = COALESCE(excluded.spotify_pop_at, release_artists.spotify_pop_at),
+			manual_override = excluded.manual_override,
 			source = COALESCE(NULLIF($28, ''), release_artists.source)
 		WHERE NOT release_artists.manual_override OR excluded.manual_override
 		RETURNING id`,
@@ -371,11 +380,14 @@ func (s *Store) UpdateKpopArtistEnrichment(ctx context.Context, e KpopArtistEnri
 	return err
 }
 
-func (s *Store) ListUnenrichedArtistIDs(ctx context.Context, limit int) ([]int64, error) {
-	if limit <= 0 {
-		limit = 50
-	}
-	return column[int64](ctx, s.pool, `SELECT id FROM release_artists WHERE enriched_at IS NULL ORDER BY id LIMIT $1`, limit)
+func (s *Store) UnenrichedArtistIDs(ctx context.Context) ([]int64, error) {
+	return column[int64](ctx, s.pool, `SELECT id FROM release_artists WHERE enriched_at IS NULL AND NOT manual_override ORDER BY id`)
+}
+
+// SetMissingIdolPhoto never replaces a photo.
+func (s *Store) SetMissingIdolPhoto(ctx context.Context, idolID, fileID int64) error {
+	_, err := s.pool.Exec(ctx, `UPDATE kpop_idols SET photo_file_id = $2, updated_at = now() WHERE id = $1 AND photo_file_id IS NULL AND NOT manual_override`, idolID, fileID)
+	return err
 }
 
 type KpopMV struct {
@@ -396,9 +408,12 @@ type KpopMV struct {
 	InPlaylist    bool       `db:"in_playlist"`
 }
 
+// ListKpopMVs prefers a catalog row to the calendar rows of the same video, which a calendar check rewrites.
 func (s *Store) ListKpopMVs(ctx context.Context) ([]KpopMV, error) {
 	return list[KpopMV](ctx, s.pool, `SELECT id, post_id, position, day, at, artist, artist_id, kind, title, track, youtube, spotify, mv_cover_file_id, mv_aliases, in_playlist
-		FROM releases WHERE youtube <> '' ORDER BY day DESC, at DESC NULLS LAST, id DESC`)
+		FROM releases r WHERE youtube <> '' AND (post_id IS NULL OR NOT EXISTS (
+			SELECT FROM releases mv WHERE mv.youtube = r.youtube AND mv.post_id IS NULL))
+		ORDER BY day DESC, at DESC NULLS LAST, id DESC`)
 }
 
 func (s *Store) UpsertKpopMV(ctx context.Context, mv KpopMV) (int64, error) {
@@ -428,21 +443,23 @@ func (s *Store) UpsertKpopMV(ctx context.Context, mv KpopMV) (int64, error) {
 	return id, err
 }
 
-// FileNamesByIDs maps file IDs to their stored media filenames (sha256.ext).
-func (s *Store) FileNamesByIDs(ctx context.Context, ids []int64) (map[int64]string, error) {
-	out := make(map[int64]string, len(ids))
+// FilesByIDs returns files with only the fields that make up their names.
+func (s *Store) FilesByIDs(ctx context.Context, ids []int64) (map[int64]board.File, error) {
+	out := make(map[int64]board.File, len(ids))
 	if len(ids) == 0 {
 		return out, nil
 	}
 	rows, err := list[struct {
-		ID   int64  `db:"id"`
-		Name string `db:"name"`
-	}](ctx, s.pool, `SELECT id, sha256 || '.' || ext AS name FROM files WHERE id = ANY($1)`, ids)
+		ID       int64  `db:"id"`
+		SHA256   string `db:"sha256"`
+		Ext      string `db:"ext"`
+		ThumbExt string `db:"thumb_ext"`
+	}](ctx, s.pool, `SELECT id, sha256, ext, thumb_ext FROM files WHERE id = ANY($1)`, ids)
 	if err != nil {
 		return nil, err
 	}
 	for _, r := range rows {
-		out[r.ID] = r.Name
+		out[r.ID] = board.File{SHA256: r.SHA256, Ext: r.Ext, ThumbExt: r.ThumbExt}
 	}
 	return out, nil
 }
@@ -498,4 +515,42 @@ func (s *Store) KpopArtistPopularity(ctx context.Context) (map[int64]int, error)
 		out[r.ID] = r.Score
 	}
 	return out, nil
+}
+
+// The Edit functions save every field that staff see, so unlike the upserts they can also clear one.
+
+func (s *Store) EditKpopArtist(ctx context.Context, a KpopArtist) error {
+	return s.editCatalog(ctx, `UPDATE release_artists SET name = $2, slug = $3, name_ko = $4, kind = $5, parent_artist_id = $6,
+		debut_date = $7, debut_year = substring($7 from '^[0-9]{4}')::int, disbanded_date = $8, generation = $9, company_raw = $10, agency_ids = $11, aliases = $12,
+		fandom = $13, spotify_id = $14, youtube_channel_id = $15, wikidata_id = $16, photo_file_id = $17, manual_override = $18 WHERE id = $1`,
+		a.ID, a.Name, a.Slug, a.NameKO, a.Kind, a.ParentArtistID, a.DebutDate, a.DisbandedDate, a.Generation, a.CompanyRaw, a.AgencyIDs, a.Aliases,
+		a.Fandom, a.SpotifyID, a.YouTubeID, a.WikidataID, a.PhotoFileID, a.ManualOverride)
+}
+
+func (s *Store) EditKpopAgency(ctx context.Context, a KpopAgency) error {
+	return s.editCatalog(ctx, `UPDATE kpop_agencies SET slug = $2, name = $3, holding_id = $4, logo_file_id = $5, aliases = $6, manual_override = $7, updated_at = now() WHERE id = $1`,
+		a.ID, a.Slug, a.Name, a.HoldingID, a.LogoFileID, a.Aliases, a.ManualOverride)
+}
+
+func (s *Store) EditKpopIdol(ctx context.Context, i KpopIdol) error {
+	return s.editCatalog(ctx, `UPDATE kpop_idols SET slug = $2, stage = $3, profile = $4, main_artist_id = $5, artist_ids = $6, photo_file_id = $7,
+		birth_year = $8, wikidata_id = $9, manual_override = $10, updated_at = now() WHERE id = $1`,
+		i.ID, i.Slug, i.Stage, i.Profile, i.MainArtistID, i.ArtistIDs, i.PhotoFileID, i.BirthYear, i.WikidataID, i.ManualOverride)
+}
+
+func (s *Store) EditKpopTrack(ctx context.Context, t KpopTrack) error {
+	return s.editCatalog(ctx, `UPDATE kpop_tracks SET artist = $2, name = $3, uri = $4, track_id = $5, plays = $6, plays_source = $7, plays_date = $8,
+		plays_status = CASE WHEN $6::bigint IS NULL THEN '' ELSE 'ok' END, plays_error = '', manual_override = $9, updated_at = now() WHERE song_key = $1`,
+		t.SongKey, t.Artist, t.Name, t.URI, t.TrackID, t.Plays, t.PlaysSource, t.PlaysDate, t.ManualOverride)
+}
+
+func (s *Store) editCatalog(ctx context.Context, query string, args ...any) error {
+	err := s.pagesTx(ctx, func(tx *pageTx) error {
+		tx.lists()
+		return mustAffect(tx.Exec(ctx, query, args...))
+	})
+	if isUnique(err) {
+		return board.Invalid("This slug is taken.")
+	}
+	return err
 }

@@ -11,6 +11,8 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -161,6 +163,11 @@ func isAdmin(v *visitor) bool {
 	return v.staff != nil && v.staff.IsAdmin
 }
 
+// seasonOpen tells whether visitors can vote now.
+func seasonOpen(se store.KpopSeason, now time.Time) bool {
+	return se.Status == "open" && (se.OpensAt == nil || !now.Before(*se.OpensAt)) && !seasonPastDeadline(se, now)
+}
+
 func seasonPastDeadline(se store.KpopSeason, now time.Time) bool {
 	return se.DeadlineAt != nil && !now.Before(*se.DeadlineAt)
 }
@@ -169,7 +176,7 @@ func canEditBallotFields(se store.KpopSeason, v *visitor, now time.Time) bool {
 	if isAdmin(v) {
 		return true
 	}
-	return se.Status == "open" && !seasonPastDeadline(se, now)
+	return seasonOpen(se, now)
 }
 
 func canEditAvatarOnly(se store.KpopSeason, v *visitor, now time.Time) bool {
@@ -206,19 +213,19 @@ func (s *Server) kpopHomeCard(ctx context.Context) (templ.Component, error) {
 		if se.Status == "draft" || se.Status == "archived" {
 			continue
 		}
-		items = append(items, view.KpopSeasonSummary{
-			Slug:        se.Slug,
-			Title:       resolveSeasonTitle(se.KpopSeason, lang),
-			Status:      se.Status,
-			BallotCount: se.BallotCount,
-			MinFill:     se.MinFill,
-			Rev:         se.SchemaRev,
-		})
+		items = append(items, seasonSummary(se.KpopSeason, lang, se.BallotCount))
 	}
 	if len(items) == 0 {
 		return nil, nil
 	}
 	return view.KpopHomeCard(items), nil
+}
+
+func seasonSummary(se store.KpopSeason, lang string, ballots int) view.KpopSeasonSummary {
+	return view.KpopSeasonSummary{
+		Slug: se.Slug, Title: resolveSeasonTitle(se, lang), Status: se.Status, BallotCount: ballots, MinFill: se.MinFill, Rev: se.SchemaRev,
+		Open: seasonOpen(se, time.Now()), OpensAt: se.OpensAt, DeadlineAt: se.DeadlineAt, Playlist: se.PlaylistURL,
+	}
 }
 
 func resolveSeasonTitle(se store.KpopSeason, lang string) string {
@@ -267,10 +274,11 @@ func (s *Server) setBallotCookie(w http.ResponseWriter, season, publicID, secret
 	})
 }
 
-func (s *Server) canEditBallot(r *http.Request, v *visitor, b store.KpopBallot) bool {
-	if isAdmin(v) {
-		return true
-	}
+func canEditBallot(r *http.Request, v *visitor, b store.KpopBallot) bool {
+	return isAdmin(v) || ownsBallot(r, b)
+}
+
+func ownsBallot(r *http.Request, b store.KpopBallot) bool {
 	c, err := r.Cookie(kpopCookiePrefix + b.PublicID)
 	if err != nil || c.Value == "" {
 		return false
@@ -287,31 +295,81 @@ func (s *Server) loadEditableBallot(r *http.Request, v *visitor) (store.KpopSeas
 	if err != nil || b.SeasonID != se.ID {
 		return store.KpopSeason{}, store.KpopBallot{}, board.ErrNotFound
 	}
-	if !s.canEditBallot(r, v, b) {
+	if !canEditBallot(r, v, b) {
 		return store.KpopSeason{}, store.KpopBallot{}, board.ErrForbidden
 	}
 	return se, b, nil
 }
 
+const (
+	kpopBookmarkCookie = "kpop_bookmarks"
+	maxBookmarks       = 10
+)
+
+// readBookmarks returns the releases that the visitor wants in a ballot, the newest first.
+func readBookmarks(r *http.Request) []view.KpopBookmark {
+	c, err := r.Cookie(kpopBookmarkCookie)
+	if err != nil {
+		return nil
+	}
+	q, err := url.ParseQuery(c.Value)
+	if err != nil || len(q["a"]) != len(q["t"]) {
+		return nil
+	}
+	var out []view.KpopBookmark
+	for i := range min(len(q["a"]), maxBookmarks) {
+		out = append(out, view.KpopBookmark{Artist: q["a"][i], Title: q["t"][i]})
+	}
+	return out
+}
+
+func (s *Server) addBookmark(w http.ResponseWriter, r *http.Request, b view.KpopBookmark) []view.KpopBookmark {
+	list := slices.DeleteFunc(readBookmarks(r), func(old view.KpopBookmark) bool { return old == b })
+	list = append([]view.KpopBookmark{b}, list...)
+	list = list[:min(len(list), maxBookmarks)]
+	q := url.Values{}
+	for _, b := range list {
+		q.Add("a", b.Artist)
+		q.Add("t", b.Title)
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: kpopBookmarkCookie, Value: q.Encode(), Path: "/kpopmaxxing", MaxAge: int((365 * 24 * time.Hour).Seconds()),
+		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: s.Config.BaseURL.Scheme == "https",
+	})
+	return list
+}
+
+// bookmarksFor leaves out the releases that are in the ballot already and lists the free places for the rest.
+func bookmarksFor(list []view.KpopBookmark, sc kpopmaxxing.SeasonSchema, st kpopmaxxing.BallotState) []view.KpopBookmark {
+	placed := make(map[view.KpopBookmark]bool)
+	for _, c := range sc.Categories {
+		for _, n := range c.Nominations {
+			for _, key := range kpopmaxxing.AnswerKeys(n) {
+				placed[view.KpopBookmark{Artist: st.Texts[key+"-artist"], Title: st.Texts[key+"-name"]}] = true
+			}
+		}
+	}
+	return slices.DeleteFunc(list, func(b view.KpopBookmark) bool { return placed[b] })
+}
+
 func (s *Server) kpopSeasons(w http.ResponseWriter, r *http.Request, v *visitor) error {
+	var bookmarks []view.KpopBookmark
+	q := r.URL.Query()
+	artist, title := truncateRunes(board.NormalizeLine(q.Get("artist")), 100), truncateRunes(board.NormalizeLine(q.Get("title")), 100)
+	if artist != "" && title != "" {
+		bookmarks = s.addBookmark(w, r, view.KpopBookmark{Artist: artist, Title: title})
+	}
 	seasons, err := s.Store.ListSeasonSummaries(r.Context(), isAdmin(v), 0)
 	if err != nil {
 		return err
 	}
 	items := make([]view.KpopSeasonSummary, 0, len(seasons))
 	for _, se := range seasons {
-		items = append(items, view.KpopSeasonSummary{
-			Slug:        se.Slug,
-			Title:       resolveSeasonTitle(se.KpopSeason, v.lang),
-			Status:      se.Status,
-			BallotCount: se.BallotCount,
-			MinFill:     se.MinFill,
-			Rev:         se.SchemaRev,
-		})
+		items = append(items, seasonSummary(se.KpopSeason, v.lang, se.BallotCount))
 	}
 	p := s.page(v, view.Translate(v.lang, "Kpopmaxxing"))
 	p.Current = "kpopmaxxing"
-	return s.show(w, r, http.StatusOK, view.KpopSeasons(p, items))
+	return s.show(w, r, http.StatusOK, view.KpopSeasons(p, items, bookmarks))
 }
 
 func (s *Server) kpopSeason(w http.ResponseWriter, r *http.Request, v *visitor) error {
@@ -323,44 +381,44 @@ func (s *Server) kpopSeason(w http.ResponseWriter, r *http.Request, v *visitor) 
 		return board.ErrNotFound
 	}
 	sc := decodeSeasonSchema(se)
-	rows, err := s.Store.ListSeasonBallots(r.Context(), se.ID, false)
+	in, err := s.Store.SeasonInputs(r.Context(), se.ID)
 	if err != nil {
 		return err
 	}
-	var posterIDs []int64
-	for _, row := range rows {
-		if row.PosterFileID != nil && *row.PosterFileID > 0 {
-			posterIDs = append(posterIDs, *row.PosterFileID)
+	ballots, err := awards.Ballots(in)
+	if err != nil {
+		return err
+	}
+	var posters []int64
+	for _, row := range in.Ballots {
+		if row.PosterFileID != nil {
+			posters = append(posters, *row.PosterFileID)
 		}
 	}
-	fileNames, _ := s.Store.FileNamesByIDs(r.Context(), posterIDs)
-	summaries := make([]view.KpopBallotSummary, 0, len(rows))
-	for _, row := range rows {
-		st := decodeBallotState(row.State)
-		var posterPath string
-		if row.PosterFileID != nil {
-			if name := fileNames[*row.PosterFileID]; name != "" {
-				posterPath = "/media/" + name
+	files, err := s.Store.FilesByIDs(r.Context(), posters)
+	if err != nil {
+		return err
+	}
+	rows := make([]view.KpopBallotSummary, 0, len(ballots))
+	for i, b := range ballots {
+		counted := kpopmaxxing.IsCounted(sc, b)
+		if !counted && !isAdmin(v) {
+			continue
+		}
+		row := view.KpopBallotSummary{
+			PublicID: b.ID, AuthorNick: in.Ballots[i].AuthorNick, FillPercent: kpopmaxxing.ComputeFillPercent(sc, b.State),
+			Excluded: b.Excluded, Uncounted: !counted && !b.Excluded,
+		}
+		if id := in.Ballots[i].PosterFileID; id != nil {
+			if f, ok := files[*id]; ok {
+				row.PosterPath, row.PosterThumb = "/media/"+f.SourceName(), "/thumb/"+f.ThumbName()
 			}
 		}
-		summaries = append(summaries, view.KpopBallotSummary{
-			PublicID:    row.PublicID,
-			AuthorNick:  row.AuthorNick,
-			FillPercent: kpopmaxxing.ComputeFillPercent(sc, st),
-			PosterPath:  posterPath,
-			Excluded:    row.Excluded,
-		})
+		rows = append(rows, row)
 	}
 	p := s.page(v, resolveSeasonTitle(se, v.lang))
 	p.Current = "kpopmaxxing"
-	return s.show(w, r, http.StatusOK, view.KpopSeasonPage(p, view.KpopSeasonSummary{
-		Slug:        se.Slug,
-		Title:       resolveSeasonTitle(se, v.lang),
-		Status:      se.Status,
-		BallotCount: len(rows),
-		MinFill:     se.MinFill,
-		Rev:         se.SchemaRev,
-	}, summaries, ""))
+	return s.show(w, r, http.StatusOK, view.KpopSeasonPage(p, seasonSummary(se, v.lang, len(rows)), rows))
 }
 
 func truncateRunes(s string, maxLen int) string {
@@ -378,7 +436,7 @@ func (s *Server) kpopCreateBallot(w http.ResponseWriter, r *http.Request, v *vis
 	if err != nil {
 		return err
 	}
-	if se.Status != "open" || seasonPastDeadline(se, time.Now().UTC()) {
+	if !seasonOpen(se, time.Now()) {
 		return board.Invalid("This season is not open for new ballots.")
 	}
 	if err := r.ParseForm(); err != nil {
@@ -442,24 +500,18 @@ func (s *Server) kpopRecoverBallot(w http.ResponseWriter, r *http.Request, _ *vi
 	return seeOther(w, r, "/kpopmaxxing/"+se.Slug+"/edit/"+b.PublicID)
 }
 
-func (s *Server) buildEditorData(ctx context.Context, se store.KpopSeason, b store.KpopBallot, v *visitor, recoveryURL, errMsg string) view.KpopEditorData {
+func (s *Server) buildEditorData(ctx context.Context, se store.KpopSeason, b store.KpopBallot, v *visitor, bookmarks []view.KpopBookmark, recoveryURL, errMsg string) view.KpopEditorData {
 	now := time.Now().UTC()
 	sc := decodeSeasonSchema(se)
 	loc := kpopmaxxing.ResolveLocale(sc, v.lang)
 	st := decodeBallotState(b.State)
-	slotFiles := make(map[string]string)
-	if rows, err := s.Store.ListBallotFiles(ctx, b.ID); err == nil {
-		for _, f := range rows {
-			if f.SrcURL != "" {
-				slotFiles[f.Slot] = f.SrcURL
-			}
-		}
-	}
+	files, _ := s.Store.ListBallotFiles(ctx, b.ID)
+	slotFiles, autoSlots := s.slotImages(sc, st, files)
 	var posterPath string
 	if b.PosterFileID != nil && *b.PosterFileID > 0 {
-		if names, err := s.Store.FileNamesByIDs(ctx, []int64{*b.PosterFileID}); err == nil {
-			if name := names[*b.PosterFileID]; name != "" {
-				posterPath = "/media/" + name
+		if files, err := s.Store.FilesByIDs(ctx, []int64{*b.PosterFileID}); err == nil {
+			if f, ok := files[*b.PosterFileID]; ok {
+				posterPath = "/media/" + f.SourceName()
 			}
 		}
 	}
@@ -477,6 +529,9 @@ func (s *Server) buildEditorData(ctx context.Context, se store.KpopSeason, b sto
 		Theme:        st.Theme,
 		Texts:        st.Texts,
 		SlotFiles:    slotFiles,
+		AutoSlots:    autoSlots,
+		Crops:        st.Slots,
+		Bookmarks:    bookmarksFor(bookmarks, sc, st),
 		Themes:       sc.Themes,
 		Categories:   loc.Categories,
 		RecoveryURL:  recoveryURL,
@@ -491,6 +546,49 @@ func (s *Server) buildEditorData(ctx context.Context, se store.KpopSeason, b sto
 	}
 }
 
+// slotImages maps slots to pictures: the uploaded ones, and for other answers the catalog's own, which auto marks.
+func (s *Server) slotImages(sc kpopmaxxing.SeasonSchema, st kpopmaxxing.BallotState, files []store.KpopBallotFile) (images map[string]string, auto map[string]bool) {
+	images, auto = make(map[string]string), make(map[string]bool)
+	for _, f := range files {
+		if f.SrcURL != "" {
+			images[strings.TrimSuffix(f.Slot, "-img")] = f.SrcURL
+		}
+	}
+	cat := s.Kpop.Catalog()
+	look := kpop.NewCatalogAdapter(cat)
+	for _, c := range sc.Categories {
+		for _, n := range c.Nominations {
+			if !n.Enabled {
+				continue
+			}
+			for _, key := range kpopmaxxing.AnswerKeys(n) {
+				if images[key] != "" {
+					continue
+				}
+				photo, name := "", st.Texts[key+"-cap"]
+				switch n.AnswerType {
+				case kpopmaxxing.AnswerTypeIdol:
+					if id, ok := kpop.MatchIdol(cat, name, st.Texts[key+"-group"]); ok {
+						photo = id.Photo
+					}
+				case kpopmaxxing.AnswerTypeArtist:
+					photo = look.PhotoFor(name)
+				case kpopmaxxing.AnswerTypeAgency:
+					photo = look.AgencyLogo(name)
+				case kpopmaxxing.AnswerTypeRelease:
+					if mv, ok := kpop.MatchSong(cat, st.Texts[key+"-artist"], st.Texts[key+"-name"]); ok {
+						photo = mv.Thumb
+					}
+				}
+				if photo != "" {
+					images[key], auto[key] = photo, true
+				}
+			}
+		}
+	}
+	return images, auto
+}
+
 func (s *Server) kpopEditBallot(w http.ResponseWriter, r *http.Request, v *visitor) error {
 	w.Header().Set("Cache-Control", "private, no-store")
 	se, b, err := s.loadEditableBallot(r, v)
@@ -503,7 +601,7 @@ func (s *Server) kpopEditBallot(w http.ResponseWriter, r *http.Request, v *visit
 	}
 	p := s.page(v, resolveSeasonTitle(se, v.lang))
 	p.Current = "kpopmaxxing"
-	d := s.buildEditorData(r.Context(), se, b, v, recoveryURL, "")
+	d := s.buildEditorData(r.Context(), se, b, v, readBookmarks(r), recoveryURL, "")
 	return s.show(w, r, http.StatusOK, view.KpopEditor(p, d))
 }
 
@@ -528,6 +626,7 @@ type ballotIntake struct {
 	se     store.KpopSeason
 	ballot store.KpopBallot
 	allow  func(store.KpopSeason) error
+	by     *board.Staff // set when staff edit someone's ballot
 }
 
 func (s *Server) openBallot(r *http.Request, v *visitor) (ballotIntake, error) {
@@ -545,7 +644,11 @@ func (s *Server) openBallot(r *http.Request, v *visitor) (ballotIntake, error) {
 		}
 		return nil
 	}
-	return ballotIntake{se, b, allow}, allow(se)
+	in := ballotIntake{se: se, ballot: b, allow: allow}
+	if !ownsBallot(r, b) {
+		in.by = v.staff
+	}
+	return in, allow(se)
 }
 
 func (in ballotIntake) slotAllow(v *visitor, slot string) func(store.KpopSeason) error {
@@ -624,6 +727,9 @@ func (s *Server) readBallotEdit(w http.ResponseWriter, r *http.Request) (ballotE
 		}
 	}
 	edit.version, _ = strconv.Atoi(edit.fields["version"])
+	if slot := edit.fields["bookmark-slot"]; slot != "" {
+		edit.fields[slot+"-artist"], edit.fields[slot+"-name"] = edit.fields["bookmark-artist"], edit.fields["bookmark-title"]
+	}
 	return edit, nil
 }
 
@@ -678,7 +784,7 @@ func (s *Server) kpopSaveBallot(w http.ResponseWriter, r *http.Request, v *visit
 		}
 		p := s.page(v, resolveSeasonTitle(in.se, v.lang))
 		p.Current = "kpopmaxxing"
-		d := s.buildEditorData(r.Context(), in.se, latest, v, "", msg)
+		d := s.buildEditorData(r.Context(), in.se, latest, v, readBookmarks(r), "", msg)
 		return s.show(w, r, http.StatusConflict, view.KpopEditor(p, d))
 	}
 	if err != nil {
@@ -728,7 +834,7 @@ func (s *Server) applyBallotEdit(ctx context.Context, v *visitor, in ballotIntak
 		staged[slot] = st
 	}
 	write := store.BallotWrite{
-		ID: in.ballot.ID, Actor: v.actor, Version: &edit.version,
+		ID: in.ballot.ID, Actor: v.actor, By: in.by, Version: &edit.version,
 		State: raw, StateHash: kpopmaxxing.StateHash(state), Nick: nick,
 		Allow: func(se store.KpopSeason) error {
 			if se.SchemaRev != in.se.SchemaRev {
@@ -793,7 +899,7 @@ func (s *Server) kpopUploadPoster(w http.ResponseWriter, r *http.Request, v *vis
 		return err
 	}
 	written, err := s.Store.WriteBallot(r.Context(), store.BallotWrite{
-		ID: in.ballot.ID, Actor: v.actor, Allow: in.allow, Version: version, Poster: &file.FileID,
+		ID: in.ballot.ID, Actor: v.actor, By: in.by, Allow: in.allow, Version: version, Poster: &file.FileID,
 	})
 	if errors.Is(err, store.ErrBallotConflict) {
 		writeJSON(w, r, http.StatusConflict, map[string]string{"error": view.Translate(v.lang, kpopConflictErrMsg)})
@@ -838,7 +944,7 @@ func (s *Server) kpopUploadSlotFile(w http.ResponseWriter, r *http.Request, v *v
 	if err != nil {
 		return err
 	}
-	if _, err := s.Store.WriteBallot(r.Context(), store.BallotWrite{ID: in.ballot.ID, Actor: v.actor, Allow: allow, Put: []store.KpopBallotFile{file}}); err != nil {
+	if _, err := s.Store.WriteBallot(r.Context(), store.BallotWrite{ID: in.ballot.ID, Actor: v.actor, By: in.by, Allow: allow, Put: []store.KpopBallotFile{file}}); err != nil {
 		return err
 	}
 	writeJSON(w, r, http.StatusOK, map[string]any{"slot": slot, "file_id": file.FileID, "url": file.SrcURL})
@@ -851,7 +957,7 @@ func (s *Server) kpopDeleteSlotFile(w http.ResponseWriter, r *http.Request, v *v
 		return err
 	}
 	slot := strings.TrimSpace(r.PathValue("slot"))
-	if _, err := s.Store.WriteBallot(r.Context(), store.BallotWrite{ID: in.ballot.ID, Actor: v.actor, Allow: in.slotAllow(v, slot), Delete: []string{slot}}); err != nil {
+	if _, err := s.Store.WriteBallot(r.Context(), store.BallotWrite{ID: in.ballot.ID, Actor: v.actor, By: in.by, Allow: in.slotAllow(v, slot), Delete: []string{slot}}); err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -868,7 +974,12 @@ func (s *Server) kpopWrapped(w http.ResponseWriter, r *http.Request, v *visitor)
 	}
 	p := s.page(v, resolveSeasonTitle(se, v.lang))
 	p.Current = "kpopmaxxing"
-	return s.show(w, r, http.StatusOK, view.KpopWrappedPage(p, se.Slug, resolveSeasonTitle(se, v.lang), se.SchemaRev))
+	return s.show(w, r, http.StatusOK, view.KpopWrappedPage(p, se.Slug, resolveSeasonTitle(se, v.lang), se.SchemaRev, wantsTestData(r, v)))
+}
+
+// wantsTestData lets admins see a season with made-up ballots.
+func wantsTestData(r *http.Request, v *visitor) bool {
+	return isAdmin(v) && r.URL.Query().Has("testdata")
 }
 
 func kpopLangParam(raw, fallback string) string {
@@ -890,6 +1001,18 @@ func (s *Server) kpopArtifact(kind string) handler {
 		rawLang := q.Get("lang")
 		lang := kpopLangParam(rawLang, v.lang)
 		immutable := q.Get("v") != "" && (rawLang == "en" || rawLang == "ru" || rawLang == "ko")
+		if wantsTestData(r, v) {
+			se, err := s.Store.SeasonBySlug(r.Context(), slug)
+			if err != nil {
+				return err
+			}
+			snap, err := awards.Preview(se, lang)
+			if err != nil {
+				return err
+			}
+			serveGzipArtifact(w, r, pickArtifact(snap, kind), false)
+			return nil
+		}
 		epoch := s.Store.SeasonEpoch()
 		if snap := s.kpopCache.get(slug, lang, epoch); snap != nil {
 			serveGzipArtifact(w, r, pickArtifact(snap, kind), immutable && q.Get("v") == strconv.Itoa(snap.Rev))
@@ -907,12 +1030,7 @@ func (s *Server) kpopArtifact(kind string) handler {
 		if allowOpenLayout {
 			sc := decodeSeasonSchema(se)
 			loc := kpopmaxxing.ResolveLocale(sc, lang)
-			var plan kpopmaxxing.LayoutPlan
-			if s.KpopLayouts != nil {
-				plan, err = s.KpopLayouts.GetOrBuild(loc, kpopmaxxing.LayoutOptions{Strategy: sc.Layout.Strategy})
-			} else {
-				plan, err = kpopmaxxing.BuildLayout(loc, kpopmaxxing.LayoutOptions{Strategy: sc.Layout.Strategy})
-			}
+			plan, err := s.KpopLayouts.GetOrBuild(loc, kpopmaxxing.LayoutOptions{Strategy: sc.Layout.Strategy})
 			if err != nil {
 				return err
 			}
@@ -1096,10 +1214,6 @@ func filterDetails(d kpopmaxxing.DetailsView, f view.KpopDetailsFilter) kpopmaxx
 }
 
 func (s *Server) kpopSearch(w http.ResponseWriter, r *http.Request, _ *visitor) error {
-	if s.Kpop == nil {
-		writeJSON(w, r, http.StatusOK, []kpop.SearchHit{})
-		return nil
-	}
 	cat := s.Kpop.Catalog()
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	kind := r.URL.Query().Get("kind")
@@ -1169,9 +1283,6 @@ func (s *Server) kpopQueueMVs(w http.ResponseWriter, r *http.Request, v *visitor
 	}
 	if err := json.Unmarshal(snap.Wrapped.Raw, &wrapped); err != nil {
 		return err
-	}
-	if s.Kpop == nil {
-		return board.ErrNotFound
 	}
 	catalog := s.Kpop.Catalog()
 	seen := make(map[string]bool)

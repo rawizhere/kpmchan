@@ -45,7 +45,7 @@ function labelFor(item) {
 
 function pointsText(item) {
   const pts = item?.points ?? item?.score ?? item?.votes ?? 0;
-  return String(pts);
+  return item?.caption || item?.idol || String(pts || '');
 }
 
 function barRow(ctx, item, idx, maxVal) {

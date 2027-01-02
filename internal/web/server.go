@@ -83,6 +83,12 @@ type Server struct {
 
 // New builds the HTTP handler.
 func New(d Deps) (http.Handler, error) {
+	if d.Kpop == nil {
+		d.Kpop = kpop.NewService(kpop.NewStoreAdapter(d.Store, d.Library), kpop.ServiceOptions{})
+	}
+	if d.KpopLayouts == nil {
+		d.KpopLayouts = kpopmaxxing.NewLayoutCache()
+	}
 	builds := newGate(parallelBuilds, buildQueue)
 	hasher := identity.NewHasher(d.Config.Secret)
 	s := &Server{
@@ -250,8 +256,11 @@ func (s *Server) register(add func(string, http.Handler)) {
 	admin("GET /staff/kpopmaxxing", s.staffKpopSettings)
 	admin("POST /staff/kpopmaxxing", s.staffSaveKpopSettings)
 	admin("POST /staff/kpopmaxxing/sync", s.staffKpopSync)
+	admin("GET /staff/kpopmaxxing/posters", s.staffKpopPosters)
 	admin("GET /staff/kpopmaxxing/seasons", s.staffKpopSeasons)
 	admin("POST /staff/kpopmaxxing/seasons", s.staffKpopCreateSeason)
+	admin("GET /staff/kpopmaxxing/seasons/{slug}", s.staffKpopSeason)
+	admin("POST /staff/kpopmaxxing/seasons/{slug}", s.staffKpopEditSeason)
 	admin("POST /staff/kpopmaxxing/seasons/{slug}/status", s.staffKpopSeasonStatus)
 	admin("POST /staff/kpopmaxxing/seasons/{slug}/freeze", s.staffKpopFreezeSeason)
 	admin("GET /staff/kpopmaxxing/builder", s.staffKpopBuilder)
@@ -259,6 +268,9 @@ func (s *Server) register(add func(string, http.Handler)) {
 	admin("POST /staff/kpopmaxxing/builder/preview-layout", s.staffKpopPreviewLayout)
 	admin("GET /staff/kpopmaxxing/ballots", s.staffKpopBallots)
 	admin("POST /staff/kpopmaxxing/ballots/curations", s.staffKpopSaveCurations)
+	admin("POST /staff/kpopmaxxing/ballots/matches", s.staffKpopMatchSongs)
+	admin("POST /staff/kpopmaxxing/ballots/match", s.staffKpopSetMatch)
+	admin("POST /staff/kpopmaxxing/ballots/playlist", s.staffKpopPlaylist)
 	admin("POST /staff/kpopmaxxing/ballots/{id}", s.staffKpopBallotAction)
 	admin("GET /staff/kpopmaxxing/wrapped", s.staffKpopWrapped)
 	admin("POST /staff/kpopmaxxing/wrapped", s.staffKpopSaveWrapped)
@@ -266,7 +278,8 @@ func (s *Server) register(add func(string, http.Handler)) {
 	upload("POST /staff/kpopmaxxing/wrapped/audio", s.adminOnly(s.staffKpopUploadAudio))
 	admin("GET /staff/kpopmaxxing/catalog", s.staffKpopCatalog)
 	admin("POST /staff/kpopmaxxing/catalog/enrich", s.staffKpopEnrichArtist)
-	admin("POST /staff/kpopmaxxing/catalog/plays", s.staffKpopOverridePlays)
+	admin("GET /staff/kpopmaxxing/catalog/{kind}/{id}", s.staffKpopCatalogEntry)
+	upload("POST /staff/kpopmaxxing/catalog/{kind}/{id}", s.adminOnly(s.staffKpopSaveCatalogEntry))
 	admin("GET /staff/accounts", s.accounts)
 	admin("POST /staff/accounts", s.createAccount)
 	admin("POST /staff/accounts/{id}/role", s.setRole)

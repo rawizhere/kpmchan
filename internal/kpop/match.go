@@ -12,28 +12,6 @@ var (
 	parenRe       = regexp.MustCompile(`^(.+?)\s*\((.+)\)$`)
 )
 
-var holdings = map[string]string{
-	"bighitmusic":           "HYBE Corporation",
-	"pledisentertainment":   "HYBE Corporation",
-	"sourcemusic":           "HYBE Corporation",
-	"beliftlab":             "HYBE Corporation",
-	"kozentertainment":      "HYBE Corporation",
-	"ador":                  "HYBE Corporation",
-	"labelv":                "SM Entertainment",
-	"screamrecords":         "SM Entertainment",
-	"starshipentertainment": "Kakao Entertainment",
-	"edamentertainment":     "Kakao Entertainment",
-	"istentertainment":      "Kakao Entertainment",
-	"antenna":               "Kakao Entertainment",
-	"flexm":                 "Kakao Entertainment",
-	"wakeone":               "CJ ENM",
-	"laponeentertainment":   "CJ ENM",
-}
-
-func HoldingOf(agency string) string {
-	return holdings[Normalize(agency)]
-}
-
 // TrackKey builds the same artist|title key that scoring uses.
 func TrackKey(c *Catalog, artist, title string) string {
 	key, _, _ := kpopmaxxing.SplitSong(artist, title, &CatalogAdapter{cat: c})
@@ -101,7 +79,7 @@ func ResolveGroupsIn(c *Catalog, text string) []*Artist {
 			add(a)
 			continue
 		}
-		if id, ok := c.uniqueIdolByStage[Normalize(part)]; ok && id.ArtistID != 0 {
+		if id, ok := c.stageIdol[Normalize(part)]; ok {
 			if a, ok := c.ArtistByID(id.ArtistID); ok {
 				add(a)
 			}
@@ -119,23 +97,21 @@ func MatchSong(c *Catalog, artist, title string) (*MV, bool) {
 	return mv, ok
 }
 
-// MatchIdol resolves an idol by stage name and optional group name.
+// MatchIdol finds an idol by stage name and any of her groups. Without a group only an unambiguous name matches.
 func MatchIdol(c *Catalog, stage, group string) (*Idol, bool) {
 	if c == nil {
 		return nil, false
 	}
-	sk := Normalize(stage)
+	sk, gk := Normalize(stage), Normalize(group)
 	if sk == "" {
 		return nil, false
 	}
-	gk := Normalize(group)
 	if id, ok := c.idolByPair[idolPair{stage: sk, group: gk}]; ok {
 		return id, true
 	}
-	if gk == "" {
-		if id, ok := c.uniqueIdolByStage[sk]; ok {
-			return id, true
-		}
+	if gk != "" {
+		return nil, false
 	}
-	return c.ResolveIdol(stage)
+	id, ok := c.stageIdol[sk]
+	return id, ok
 }

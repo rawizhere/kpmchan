@@ -3,7 +3,9 @@ package kpop
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"html"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -22,7 +24,6 @@ const (
 var (
 	dateRe     = regexp.MustCompile(`\d{4}(?:-\d\d-\d\d)?`)
 	heightCMRe = regexp.MustCompile(`([\d.]+)\s*cm`)
-	stageRe    = regexp.MustCompile(`Stage Name:\s*([^(<\n]+)`)
 )
 
 type KastdenGroupRef struct {
@@ -238,6 +239,11 @@ func ParseKastdenIdolList(data []byte) ([]KastdenIdol, error) {
 	return out, nil
 }
 
+var (
+	notSlug   = regexp.MustCompile(`[^a-z0-9]+`)
+	errNoPage = errors.New("kpop: no such page")
+)
+
 type KprofilesClient struct {
 	BaseURL string
 	client  *http.Client
@@ -258,15 +264,39 @@ func NewKprofilesClient(baseURL string, client *http.Client) *KprofilesClient {
 	}
 }
 
-func (kp *KprofilesClient) FetchGroupPhotos(ctx context.Context, pageURL string) (map[string]string, error) {
-	data, err := getWithBreaker(ctx, kp.client, kp.breaker, pageURL, "kprofiles")
-	if err != nil {
-		return nil, err
+// FetchGroupPhotos finds the page of a group by the two address forms that the site uses.
+func (kp *KprofilesClient) FetchGroupPhotos(ctx context.Context, group string) (map[string]string, error) {
+	slug := strings.Trim(notSlug.ReplaceAllString(strings.ToLower(group), "-"), "-")
+	if slug == "" {
+		return nil, nil
 	}
-	return ParseKprofilesGroupPhotos(data)
+	for _, suffix := range []string{"-members-profile/", "-profile/"} {
+		data, err := getWithBreaker(ctx, kp.client, kp.breaker, kp.BaseURL+"/"+slug+suffix, "kprofiles")
+		if errors.Is(err, errNoPage) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		return ParseKprofilesGroupPhotos(data)
+	}
+	return nil, nil
 }
 
-// ParseKprofilesGroupPhotos maps normalized stage names to uploaded photo URLs on a kprofiles page.
+func (kp *KprofilesClient) FetchPhoto(ctx context.Context, src string) ([]byte, error) {
+	return getWithBreaker(ctx, kp.client, kp.breaker, src, "kprofiles")
+}
+
+var (
+	uploadedPhoto  = regexp.MustCompile(`<img[^>]* src="(https://kprofiles\.com/wp-content/uploads/[^"]+\.(?:jpe?g|png|webp))"[^>]*>`)
+	lineTag        = regexp.MustCompile(`</?(?:br|p|div)\b[^>]*>`)
+	anyTag         = regexp.MustCompile(`<[^>]*>`)
+	photoThenStage = regexp.MustCompile(`\x00([^\x00]+)\x00\s*Stage Name:\s*([^(/\n]+)`)
+	nameThenPhoto  = regexp.MustCompile(`([^\n\x00]{2,40})\n?\x00([^\x00]+)\x00`)
+)
+
+// ParseKprofilesGroupPhotos maps normalized stage names to photo addresses.
+// Members often share one paragraph, so it reads the page as text with photo addresses between zero bytes.
 func ParseKprofilesGroupPhotos(data []byte) (map[string]string, error) {
 	doc, err := goquery.NewDocumentFromReader(bytes.NewReader(data))
 	if err != nil {
@@ -276,38 +306,26 @@ func ParseKprofilesGroupPhotos(data []byte) (map[string]string, error) {
 	if entry.Length() == 0 {
 		entry = doc.Selection
 	}
+	page, err := entry.Html()
+	if err != nil {
+		return nil, err
+	}
+	page = uploadedPhoto.ReplaceAllString(strings.ReplaceAll(page, "\n", ""), "\x00$1\x00")
+	page = anyTag.ReplaceAllString(lineTag.ReplaceAllString(page, "\n"), "")
+	page = strings.ReplaceAll(html.UnescapeString(page), "\u00a0", " ")
 	out := make(map[string]string)
-	entry.Find("img").Each(func(_ int, img *goquery.Selection) {
-		src, _ := img.Attr("src")
-		if !isKprofilesUpload(src) {
-			return
+	add := func(name, src string) {
+		if key := Normalize(name); key != "" && out[key] == "" {
+			out[key] = src
 		}
-		if parent := img.Parent(); parent.Length() > 0 && parent.Is("p") {
-			if m := stageRe.FindStringSubmatch(parent.Text()); len(m) == 2 {
-				key := Normalize(m[1])
-				if key != "" {
-					if _, exists := out[key]; !exists {
-						out[key] = src
-					}
-					return
-				}
-			}
-		}
-		if prev := img.Prev(); prev.Length() > 0 && prev.Is("strong") {
-			name := strings.TrimSpace(prev.Text())
-			if key := Normalize(name); key != "" {
-				if _, exists := out[key]; !exists {
-					out[key] = src
-				}
-			}
-		}
-	})
+	}
+	for _, m := range photoThenStage.FindAllStringSubmatch(page, -1) {
+		add(m[2], m[1])
+	}
+	for _, m := range nameThenPhoto.FindAllStringSubmatch(page, -1) {
+		add(m[1], m[2])
+	}
 	return out, nil
-}
-
-func isKprofilesUpload(src string) bool {
-	return strings.HasPrefix(src, "https://kprofiles.com/wp-content/uploads/") &&
-		(strings.HasSuffix(src, ".jpg") || strings.HasSuffix(src, ".jpeg") || strings.HasSuffix(src, ".png") || strings.HasSuffix(src, ".webp"))
 }
 
 func slugFromPath(href, prefix string) string {
@@ -339,6 +357,10 @@ func getWithBreaker(ctx context.Context, client *http.Client, cb *circuitBreaker
 		ra := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
 		cb.openFor(host, ra)
 		return nil, fmt.Errorf("kpop: %s status 429", label)
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		cb.success(host)
+		return nil, fmt.Errorf("%w: %s", errNoPage, label)
 	}
 	if resp.StatusCode != http.StatusOK {
 		cb.failure(host)

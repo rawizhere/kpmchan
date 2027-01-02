@@ -19,7 +19,10 @@ function makeButton(label, onClick) {
 function makeInput(value, placeholder, onInput, type = 'text') {
   const input = el('input');
   input.type = type;
-  if (placeholder) input.placeholder = placeholder;
+  if (placeholder) {
+    input.placeholder = placeholder;
+    input.title = placeholder;
+  }
   input.value = value ?? '';
   input.addEventListener('input', () => onInput(input.value));
   return input;
@@ -27,7 +30,7 @@ function makeInput(value, placeholder, onInput, type = 'text') {
 
 function makeSelect(options, value, onChange, label) {
   const select = el('select');
-  if (label) select.setAttribute('aria-label', label);
+  if (label) select.title = label;
   const values = [];
   options.forEach((opt) => {
     const optVal = typeof opt === 'string' ? opt : opt.value;
@@ -194,7 +197,7 @@ function initBuilder() {
     }, 'number');
     slotsInput.min = '1';
     slotsInput.max = '40';
-    slotsInput.setAttribute('aria-label', 'Slots count');
+    slotsInput.title = 'Slots count';
     const weightInput = makeInput(String(nom.weight), 'weight', (v) => {
       const parsed = parseInt(v, 10);
       nom.weight = Number.isNaN(parsed) ? 0 : Math.max(0, Math.min(1000, parsed));
@@ -202,7 +205,7 @@ function initBuilder() {
     }, 'number');
     weightInput.min = '0';
     weightInput.max = '1000';
-    weightInput.setAttribute('aria-label', 'Weight');
+    weightInput.title = 'Weight';
     const presetSel = makeSelect(options, nom.slide_preset, (v) => {
       nom.slide_preset = v;
       syncText();

@@ -70,7 +70,7 @@ CREATE TABLE kpop_idols (
 
 CREATE TABLE kpop_tracks (
     song_key text PRIMARY KEY,
-    uri text UNIQUE,
+    uri text,
     track_id text NOT NULL DEFAULT '',
     artist text NOT NULL,
     name text NOT NULL,

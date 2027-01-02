@@ -53,15 +53,16 @@ type Catalog struct {
 	mvEntries     []searchEntry
 	agencyEntries []searchEntry
 
-	artistByKey       map[string]*Artist
-	artistByID        map[int64]*Artist
-	idolByKey         map[string]*Idol
-	uniqueIdolByStage map[string]*Idol
-	idolByPair        map[idolPair]*Idol
-	agencyByKey       map[string]*Agency
-	mvByTrackKey      map[string]*MV
-	trackByKey        map[string]*Track
-	artistByAlias     map[string]*Artist
+	artistByKey  map[string]*Artist
+	artistByID   map[int64]*Artist
+	idolByKey    map[string]*Idol
+	idolByPair   map[idolPair]*Idol
+	stageIdol    map[string]*Idol // stage names that only one group has
+	soloIdol     map[string]*Idol
+	hasMembers   map[int64]bool
+	agencyByKey  map[string]*Agency
+	mvByTrackKey map[string]*MV
+	trackByKey   map[string]*Track
 }
 
 type idolPair struct {
@@ -71,19 +72,21 @@ type idolPair struct {
 
 func NewCatalog(snap Snapshot) *Catalog {
 	c := &Catalog{
-		artists:       slices.Clone(snap.Artists),
-		idols:         slices.Clone(snap.Idols),
-		agencies:      slices.Clone(snap.Agencies),
-		mvs:           slices.Clone(snap.MVs),
-		tracks:        slices.Clone(snap.Tracks),
-		artistByKey:   make(map[string]*Artist, len(snap.Artists)*2),
-		artistByID:    make(map[int64]*Artist, len(snap.Artists)),
-		idolByKey:     make(map[string]*Idol, len(snap.Idols)*2),
-		idolByPair:    make(map[idolPair]*Idol, len(snap.Idols)),
-		agencyByKey:   make(map[string]*Agency, len(snap.Agencies)*2),
-		mvByTrackKey:  make(map[string]*MV, len(snap.MVs)*2),
-		trackByKey:    make(map[string]*Track, len(snap.Tracks)*2),
-		artistByAlias: make(map[string]*Artist, len(snap.Artists)),
+		artists:      slices.Clone(snap.Artists),
+		idols:        slices.Clone(snap.Idols),
+		agencies:     slices.Clone(snap.Agencies),
+		mvs:          slices.Clone(snap.MVs),
+		tracks:       slices.Clone(snap.Tracks),
+		artistByKey:  make(map[string]*Artist, len(snap.Artists)*2),
+		artistByID:   make(map[int64]*Artist, len(snap.Artists)),
+		idolByKey:    make(map[string]*Idol, len(snap.Idols)*2),
+		idolByPair:   make(map[idolPair]*Idol, len(snap.Idols)),
+		stageIdol:    make(map[string]*Idol, len(snap.Idols)),
+		soloIdol:     make(map[string]*Idol),
+		hasMembers:   make(map[int64]bool),
+		agencyByKey:  make(map[string]*Agency, len(snap.Agencies)*2),
+		mvByTrackKey: make(map[string]*MV, len(snap.MVs)*2),
+		trackByKey:   make(map[string]*Track, len(snap.Tracks)*2),
 	}
 
 	for i := range c.artists {
@@ -106,8 +109,21 @@ func NewCatalog(snap Snapshot) *Catalog {
 		if pi != pj {
 			return pi - pj
 		}
+		// A bare calendar row must not hide the catalogue row of the same name.
+		if bi, bj := c.artists[i].AgencyName == "", c.artists[j].AgencyName == ""; bi != bj {
+			if bi {
+				return 1
+			}
+			return -1
+		}
 		return strings.Compare(c.artists[i].Name, c.artists[j].Name)
 	})
+	// Names go first, so an alias never takes the key of another artist's own name.
+	for _, idx := range artistOrder {
+		if k := Normalize(c.artists[idx].Name); k != "" && c.artistByKey[k] == nil {
+			c.artistByKey[k] = &c.artists[idx]
+		}
+	}
 
 	c.artistEntries = make([]searchEntry, 0, len(c.artists)*2)
 	for _, idx := range artistOrder {
@@ -123,7 +139,7 @@ func NewCatalog(snap Snapshot) *Catalog {
 			Photo:     a.Photo,
 			External:  a.SpotifyID,
 		}
-		addKey := func(raw string, isAlias bool) {
+		addKey := func(raw string) {
 			k := Normalize(raw)
 			if k == "" {
 				return
@@ -131,31 +147,40 @@ func NewCatalog(snap Snapshot) *Catalog {
 			if _, exists := c.artistByKey[k]; !exists {
 				c.artistByKey[k] = a
 			}
-			if isAlias {
-				if _, exists := c.artistByAlias[k]; !exists {
-					c.artistByAlias[k] = a
-				}
-			}
 			c.artistEntries = append(c.artistEntries, searchEntry{key: k, hit: hit, rank: rank})
 		}
-		addKey(a.Name, false)
-		addKey(a.NameKO, true)
+		addKey(a.Name)
+		addKey(a.NameKO)
 		for _, alias := range a.Aliases {
-			addKey(alias, true)
+			addKey(alias)
 		}
 	}
 	sortEntries(c.artistEntries)
 
-	stageCounts := make(map[string]int, len(c.idols))
-	stageOwner := make(map[string]*Idol, len(c.idols))
+	sharedStage := make(map[string]bool)
 	c.idolEntries = make([]searchEntry, 0, len(c.idols)*2)
 	for i := range c.idols {
 		id := &c.idols[i]
-		groupName := id.ArtistName
-		if groupName == "" && id.ArtistID != 0 {
-			if g := c.artistByID[id.ArtistID]; g != nil {
-				groupName = g.Name
-				id.ArtistName = groupName
+		main := c.artistByID[id.ArtistID]
+		if id.ArtistName == "" && main != nil {
+			id.ArtistName = main.Name
+		}
+		groups := []string{Normalize(id.ArtistName)}
+		for _, gid := range id.GroupIDs {
+			if g := c.artistByID[gid]; g != nil && gid != id.ArtistID {
+				groups = append(groups, Normalize(g.Name))
+			}
+			c.hasMembers[gid] = true
+		}
+		c.hasMembers[id.ArtistID] = true
+		if id.ArtistID == 0 {
+			groups = append(groups, "") // a soloist is named without the group she left
+		}
+		addPairs := func(name string) {
+			for _, g := range groups {
+				if pair := (idolPair{stage: name, group: g}); c.idolByPair[pair] == nil {
+					c.idolByPair[pair] = id
+				}
 			}
 		}
 		hit := SearchHit{
@@ -163,21 +188,26 @@ func NewCatalog(snap Snapshot) *Catalog {
 			ID:       id.ID,
 			Slug:     id.Slug,
 			Name:     id.StageName,
-			Subtitle: groupName,
+			Subtitle: id.ArtistName,
 			Photo:    id.Photo,
 		}
 		stageKey := Normalize(id.StageName)
-		groupKey := Normalize(groupName)
 		if stageKey != "" {
 			if _, exists := c.idolByKey[stageKey]; !exists {
 				c.idolByKey[stageKey] = id
 			}
-			c.idolByPair[idolPair{stage: stageKey, group: groupKey}] = id
-			if groupKey == "" {
-				c.idolByPair[idolPair{stage: stageKey, group: ""}] = id
+			addPairs(stageKey)
+			switch {
+			case id.ArtistID == 0:
+				if c.soloIdol[stageKey] == nil {
+					c.soloIdol[stageKey] = id
+				}
+			case main == nil || main.ParentArtistID != 0:
+			case c.stageIdol[stageKey] == nil:
+				c.stageIdol[stageKey] = id
+			case c.stageIdol[stageKey].ArtistID != id.ArtistID:
+				sharedStage[stageKey] = true
 			}
-			stageCounts[stageKey]++
-			stageOwner[stageKey] = id
 			c.idolEntries = append(c.idolEntries, searchEntry{key: stageKey, hit: hit})
 		}
 		for _, name := range append([]string{id.RealName, id.RealNameKO}, id.Aliases...) {
@@ -185,16 +215,13 @@ func NewCatalog(snap Snapshot) *Catalog {
 				if _, exists := c.idolByKey[k]; !exists {
 					c.idolByKey[k] = id
 				}
-				c.idolByPair[idolPair{stage: k, group: groupKey}] = id
+				addPairs(k)
 				c.idolEntries = append(c.idolEntries, searchEntry{key: k, hit: hit, rank: 1})
 			}
 		}
 	}
-	c.uniqueIdolByStage = make(map[string]*Idol, len(stageCounts))
-	for k, n := range stageCounts {
-		if n == 1 {
-			c.uniqueIdolByStage[k] = stageOwner[k]
-		}
+	for k := range sharedStage {
+		delete(c.stageIdol, k)
 	}
 	sortEntries(c.idolEntries)
 
@@ -367,19 +394,6 @@ func (c *Catalog) ResolveArtist(name string) (*Artist, bool) {
 	}
 	a, ok := c.artistByKey[k]
 	return a, ok
-}
-
-// ResolveIdol looks up an idol by normalized stage, real name, or alias.
-func (c *Catalog) ResolveIdol(name string) (*Idol, bool) {
-	if c == nil {
-		return nil, false
-	}
-	k := Normalize(name)
-	if k == "" {
-		return nil, false
-	}
-	id, ok := c.idolByKey[k]
-	return id, ok
 }
 
 // ResolveAgency looks up an agency by normalized name or common suffix variants.

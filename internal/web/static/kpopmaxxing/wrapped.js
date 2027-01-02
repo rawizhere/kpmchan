@@ -1,16 +1,6 @@
 import { tr } from '../ui.js';
 import { renderPreset } from './slides/presets/index.js';
 
-function readInlineDeck() {
-  const node = document.getElementById('kpm-wrapped-data');
-  if (!node) return null;
-  try {
-    return JSON.parse(node.textContent || 'null');
-  } catch {
-    return null;
-  }
-}
-
 function collectImageURLs(payload, out = []) {
   if (!payload || typeof payload !== 'object') return out;
   for (const [k, v] of Object.entries(payload)) {
@@ -89,13 +79,9 @@ async function initWrapped() {
   const stage = root.querySelector('.kpm-stage');
   if (!stage) return;
 
-  let deck = readInlineDeck();
-  const deckUrl = root.dataset.deckUrl || stage.dataset.deckUrl;
-  if (!deck && deckUrl) {
-    const res = await fetch(deckUrl);
-    if (res.ok) deck = await res.json();
-  }
-  if (!deck || !Array.isArray(deck.slides) || deck.slides.length === 0) return;
+  const res = await fetch(root.dataset.deckUrl);
+  const deck = res.ok ? await res.json() : null;
+  if (!Array.isArray(deck?.slides) || deck.slides.length === 0) return;
 
   const slides = deck.slides;
   const durations = slides.map((s) => Math.max(1000, Number(s.duration_ms) || 6500));
@@ -119,10 +105,9 @@ async function initWrapped() {
     root.append(audio);
   }
 
-  const controls = root.querySelector('.kpm-controls');
-  const prevBtn = controls?.querySelector('[data-prev]') || null;
-  const playBtn = controls?.querySelector('[data-play]') || null;
-  const nextBtn = controls?.querySelector('[data-next]') || null;
+  const prevBtn = root.querySelector('[data-kpm-prev]');
+  const playBtn = root.querySelector('[data-kpm-toggle]');
+  const nextBtn = root.querySelector('[data-kpm-next]');
 
   const imgCache = new Map();
   let currentIndex = -1;
@@ -152,7 +137,6 @@ async function initWrapped() {
   }
 
   function updatePlayLabel() {
-    if (!playBtn) return;
     playBtn.textContent = playing ? tr('Пауза', 'Pause', '일시정지') : tr('Играть', 'Play', '재생');
   }
 
@@ -297,9 +281,9 @@ async function initWrapped() {
     updatePlayLabel();
   }
 
-  prevBtn?.addEventListener('click', () => jumpToSlide(currentIndex - 1));
-  nextBtn?.addEventListener('click', () => jumpToSlide(currentIndex + 1));
-  playBtn?.addEventListener('click', togglePlay);
+  prevBtn.addEventListener('click', () => jumpToSlide(currentIndex - 1));
+  nextBtn.addEventListener('click', () => jumpToSlide(currentIndex + 1));
+  playBtn.addEventListener('click', togglePlay);
 
   stage.addEventListener('click', (ev) => {
     const rect = stage.getBoundingClientRect();
@@ -312,7 +296,7 @@ async function initWrapped() {
   window.addEventListener('keydown', (ev) => {
     if (ev.key === 'ArrowLeft') jumpToSlide(currentIndex - 1);
     else if (ev.key === 'ArrowRight') jumpToSlide(currentIndex + 1);
-    else if (ev.key === ' ') {
+    else if (ev.key === ' ' && !ev.target.closest?.('a, button, input, summary')) {
       ev.preventDefault();
       togglePlay();
     }

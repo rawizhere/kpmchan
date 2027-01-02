@@ -41,6 +41,27 @@ func build(se store.KpopSeason, in store.SeasonInputs, cat *kpop.Catalog, lang s
 	if err != nil {
 		return nil, err
 	}
+	ballots, err := Ballots(in)
+	if err != nil {
+		return nil, err
+	}
+	wrapped, err := score(se, sc, ballots, kpop.NewCatalogAdapterWithMatches(cat, in.Matches))
+	if err != nil {
+		return nil, err
+	}
+	return render(se, sc, wrapped, kpopmaxxing.BuildDetails(sc, wrapped), lang)
+}
+
+func score(se store.KpopSeason, sc kpopmaxxing.SeasonSchema, ballots []kpopmaxxing.Ballot, cat kpopmaxxing.CatalogLookup) (kpopmaxxing.WrappedResult, error) {
+	var cur kpopmaxxing.CurationConfig
+	if err := json.Unmarshal(se.Curations, &cur); err != nil {
+		return kpopmaxxing.WrappedResult{}, err
+	}
+	return kpopmaxxing.ComputeWrapped(sc, ballots, cat, cur)
+}
+
+// Ballots decodes the stored ballots of a season together with their pictures.
+func Ballots(in store.SeasonInputs) ([]kpopmaxxing.Ballot, error) {
 	ballots := make([]kpopmaxxing.Ballot, 0, len(in.Ballots))
 	for _, r := range in.Ballots {
 		b := kpopmaxxing.Ballot{ID: r.PublicID, Excluded: r.Excluded}
@@ -58,11 +79,18 @@ func build(se store.KpopSeason, in store.SeasonInputs, cat *kpop.Catalog, lang s
 		}
 		ballots = append(ballots, b)
 	}
-	var cur kpopmaxxing.CurationConfig
-	if err := json.Unmarshal(se.Curations, &cur); err != nil {
+	return ballots, nil
+}
+
+// Preview renders a season with made-up ballots, so that staff see the slides before anyone votes.
+func Preview(se store.KpopSeason, lang string) (*kpopmaxxing.FrozenSnapshot, error) {
+	const voters, seed = 40, 1
+	sc, err := Schema(se)
+	if err != nil {
 		return nil, err
 	}
-	wrapped, err := kpopmaxxing.ComputeWrapped(sc, ballots, kpop.NewCatalogAdapterWithMatches(cat, in.Matches), cur)
+	ballots, cat := kpopmaxxing.GenerateSyntheticBallots(sc, voters, seed)
+	wrapped, err := score(se, sc, ballots, cat)
 	if err != nil {
 		return nil, err
 	}

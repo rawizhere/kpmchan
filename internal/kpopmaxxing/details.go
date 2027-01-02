@@ -60,11 +60,16 @@ func LocalizeDetails(s SeasonSchema, d DetailsView, lang string) DetailsView {
 		}
 	}
 	groupLabels := map[string]LocalizedText{
-		"music":   {En: "Music", Ru: "Музыка", Ko: "음악"},
-		"artists": {En: "Artists", Ru: "Артисты", Ko: "아티스트"},
-		"idols":   {En: "Idols", Ru: "Айдолы", Ko: "아이돌"},
-		"awards":  {En: "Awards", Ru: "Номинации", Ko: "시상"},
-		"other":   {En: "Other", Ru: "Другое", Ko: "기타"},
+		"music":     {En: "Music", Ru: "Музыка", Ko: "음악"},
+		"artists":   {En: "Artists", Ru: "Артисты", Ko: "아티스트"},
+		"idols":     {En: "Idols", Ru: "Айдолы", Ko: "아이돌"},
+		"people":    {En: "People", Ru: "Люди", Ko: "인물"},
+		"community": {En: "Community", Ru: "Сообщество", Ko: "커뮤니티"},
+		"industry":  {En: "Industry", Ru: "Индустрия", Ko: "업계"},
+		"lowlights": {En: "Lowlights", Ru: "Антирейтинг", Ko: "최악"},
+		"confess":   {En: "Confessions", Ru: "Признания", Ko: "고백"},
+		"awards":    {En: "Awards", Ru: "Номинации", Ko: "시상"},
+		"other":     {En: "Other", Ru: "Другое", Ko: "기타"},
 	}
 	out := d
 	out.Groups = make([]DetailsGroup, len(d.Groups))

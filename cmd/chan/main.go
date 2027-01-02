@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -19,7 +18,6 @@ import (
 	_ "time/tzdata"
 
 	"github.com/rawizhere/pabochan/internal/awards"
-	"github.com/rawizhere/pabochan/internal/board"
 	"github.com/rawizhere/pabochan/internal/captcha"
 	"github.com/rawizhere/pabochan/internal/config"
 	"github.com/rawizhere/pabochan/internal/identity"
@@ -73,13 +71,13 @@ func run(ctx context.Context, args []string) error {
 	case len(args) == 2 && args[0] == "password":
 		return withPassword(func(password string) error { return db.SetPassword(ctx, args[1], password) })
 	case (len(args) == 2 || len(args) == 3) && args[0] == "kpop-import-2026":
-		coversDir := ""
+		filesDir := ""
 		if len(args) == 3 {
-			coversDir = args[2]
+			filesDir = args[2]
 		}
-		return importKpop2026(ctx, cfg, db, args[1], coversDir)
+		return importKpop2026(ctx, cfg, db, args[1], filesDir)
 	}
-	return errors.New("usage: chan [admin NAME | password NAME | kpop-import-2026 JSON [COVERS_DIR]]")
+	return errors.New("usage: chan [admin NAME | password NAME | kpop-import-2026 JSON [FILES_DIR]]")
 }
 
 func withPassword(fn func(string) error) error {
@@ -132,11 +130,11 @@ func serve(ctx context.Context, cfg config.Config, db *store.Store) error {
 			RefreshToken: cfg.SpotifyRefreshToken,
 		})
 	}
-	kpopSvc := kpop.NewService(kpop.NewStoreAdapter(db), library, kpop.ServiceOptions{
+	kworb := kpop.NewKworbProvider("", nil)
+	kpopSvc := kpop.NewService(kpop.NewStoreAdapter(db, library), kpop.ServiceOptions{
 		Spotify:    spotifyClient,
-		Plays:      []kpop.PlaysProvider{kpop.NewKworbProvider("", nil), kpop.NewStreamCloutProvider("", nil)},
-		Kastden:    kpop.NewKastdenClient("", nil),
-		Kprofiles:  kpop.NewKprofilesClient("", nil),
+		Plays:      []kpop.PlaysProvider{kworb, kpop.NewStreamCloutProvider("", nil)},
+		SongPlays:  kworb,
 		Enabled:    func() bool { return db.Settings().KpopSyncEnabled },
 		SyncHours:  func() int { return db.Settings().KpopSyncHours },
 		PlaysHours: func() int { return db.Settings().KpopPlaysHours },
@@ -194,133 +192,23 @@ func upkeep(ctx context.Context, db *store.Store, library *media.Library) {
 	}
 }
 
-func importKpop2026(ctx context.Context, cfg config.Config, db *store.Store, path, coversDir string) error {
+func importKpop2026(ctx context.Context, cfg config.Config, db *store.Store, path, filesDir string) error {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return fmt.Errorf("read %s: %w", path, err)
+		return err
 	}
-	var legacy []kpopmaxxing.LegacyForm
-	if err := json.Unmarshal(raw, &legacy); err != nil {
+	var season kpopmaxxing.Legacy2026
+	if err := json.Unmarshal(raw, &season); err != nil {
 		return fmt.Errorf("parse %s: %w", path, err)
 	}
+	if len(season.Forms) == 0 {
+		return fmt.Errorf("%s has no forms", path)
+	}
 	var library *media.Library
-	if coversDir != "" {
-		library, err = media.Open(cfg.DataDir)
-		if err != nil {
-			return fmt.Errorf("open media library: %w", err)
-		}
-	}
-	schema := kpopmaxxing.Build2026Schema()
-	schemaRaw, err := json.Marshal(schema)
-	if err != nil {
-		return err
-	}
-	titleRaw, _ := json.Marshal(schema.Title)
-	se, err := db.SeasonBySlug(ctx, schema.Slug)
-	if errors.Is(err, board.ErrNotFound) {
-		id, err := db.CreateSeason(ctx, store.KpopSeason{
-			Slug: schema.Slug, Title: titleRaw, Status: "closed",
-			Timezone: "UTC", MinFill: schema.MinFill, Schema: schemaRaw, SchemaRev: schema.Rev,
-		})
-		if err != nil {
-			return err
-		}
-		se, err = db.SeasonByID(ctx, id)
-		if err != nil {
-			return err
-		}
-	} else if err != nil {
-		return err
-	}
-	if se.Status == "archived" {
-		return errors.New("cannot import into an archived season")
-	}
-	kpopSvc := kpop.NewService(kpop.NewStoreAdapter(db), nil, kpop.ServiceOptions{})
-
-	converted, err := kpopmaxxing.ConvertLegacyBallots(schema.Slug, legacy)
-	if err != nil {
-		return err
-	}
-	imported, filesImported := 0, 0
-	settings := db.Settings()
-	for _, mb := range converted {
-		var ballotID int64
-		if mb.LegacyID != "" {
-			if existing, err := db.BallotByLegacyID(ctx, mb.LegacyID); err == nil {
-				ballotID = existing.ID
-			}
-		}
-		if ballotID == 0 {
-			stateRaw, err := json.Marshal(mb.Ballot.State)
-			if err != nil {
-				return err
-			}
-			_, secretHash, err := kpopmaxxing.GenerateEditSecret()
-			if err != nil {
-				return err
-			}
-			nick := kpopmaxxing.Author(mb.Ballot.State)
-			if nick == "" {
-				nick = "Anonymous"
-			}
-			legacyID := mb.LegacyID
-			created, err := db.CreateBallot(ctx, store.KpopBallot{
-				SeasonID: se.ID, PublicID: mb.PublicID, EditSecretHash: secretHash,
-				LegacyID: &legacyID, AuthorNick: nick, Version: 1,
-				State: stateRaw, StateHash: kpopmaxxing.StateHash(mb.Ballot.State), Excluded: mb.Ballot.Excluded,
-			})
-			if err != nil {
-				return err
-			}
-			ballotID = created.ID
-			imported++
-		}
-		if library != nil && len(mb.Ballot.Images) > 0 {
-			existingFiles, err := db.ListBallotFiles(ctx, ballotID)
-			if err != nil {
-				return err
-			}
-			have := make(map[string]bool, len(existingFiles))
-			for _, ef := range existingFiles {
-				have[ef.Slot] = true
-			}
-			for slot, filename := range mb.Ballot.Images {
-				if have[slot] || strings.TrimSpace(filename) == "" {
-					continue
-				}
-				srcPath := filepath.Join(coversDir, filepath.Base(filename))
-				f, err := os.Open(srcPath)
-				if err != nil {
-					slog.WarnContext(ctx, "kpop 2026 import: missing cover", "ballot", mb.LegacyID, "slot", slot, "file", srcPath, "err", err)
-					continue
-				}
-				staged, err := library.Stage(ctx, f, filename, settings)
-				_ = f.Close()
-				if err != nil {
-					slog.WarnContext(ctx, "kpop 2026 import: stage cover failed", "ballot", mb.LegacyID, "slot", slot, "file", srcPath, "err", err)
-					continue
-				}
-				fileID, err := db.SaveFile(ctx, staged.File, staged.Keep)
-				staged.Discard()
-				if err != nil {
-					return fmt.Errorf("save cover %s for %s/%s: %w", filename, mb.LegacyID, slot, err)
-				}
-				if err := db.PutBallotFile(ctx, ballotID, slot, fileID, "/media/"+staged.File.SourceName()); err != nil {
-					return err
-				}
-				filesImported++
-			}
-		}
-	}
-	if se.Status == "draft" || se.Status == "open" {
-		if err := db.SetSeasonStatus(ctx, se.ID, "closed"); err != nil {
+	if filesDir != "" {
+		if library, err = media.Open(cfg.DataDir); err != nil {
 			return err
 		}
 	}
-	newRev, err := awards.Save(ctx, db, kpopSvc, se, true)
-	if err != nil {
-		return err
-	}
-	slog.InfoContext(ctx, "kpop 2026 import complete", "total", len(converted), "imported", imported, "files_imported", filesImported, "schema_rev", newRev)
-	return nil
+	return awards.Import2026(ctx, db, library, season, filesDir)
 }

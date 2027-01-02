@@ -117,7 +117,7 @@ Check CSP in Chromium, Firefox, and WebKit when introducing new CSS custom prope
 
 Run these checks before shipping a deck or custom slide:
 
-1. Data coverage: render against both `internal/kpopmaxxing/testdata.go` synthetic ballots and real season ballots.
+1. Data coverage: as an admin, open the deck with real ballots and with `?testdata=1`, which scores synthetic ballots from `internal/kpopmaxxing/testdata.go`.
 2. Locales: open the deck in EN, RU, and KO. Verify no missing translations, no layout overflow, and no broken Hangul/Cyrillic wrapping.
 3. Cue sheet: inspect `/kpopmaxxing/{season}/cues.json`. Confirm:
    - `start_sec` is strictly monotonic (`cues[i].start_sec >= cues[i-1].end_sec`).

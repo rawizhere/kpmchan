@@ -156,7 +156,7 @@ func (failedCatalog) LoadCatalog(context.Context) (kpop.Snapshot, error) {
 func TestSeasonPublication(t *testing.T) {
 	ctx := t.Context()
 	db := storetest.New(t, storetest.Relaxed())
-	cat := kpop.NewService(kpop.NewStoreAdapter(db), nil, kpop.ServiceOptions{})
+	cat := kpop.NewService(kpop.NewStoreAdapter(db, nil), kpop.ServiceOptions{})
 	if err := cat.Reload(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +180,7 @@ func TestSeasonPublication(t *testing.T) {
 			t.Fatalf("direct transition to %s", bad)
 		}
 	}
-	bad := kpop.NewService(failedCatalog{}, nil, kpop.ServiceOptions{})
+	bad := kpop.NewService(failedCatalog{}, kpop.ServiceOptions{})
 	if _, err := awards.Save(ctx, db, bad, se, true); err == nil {
 		t.Fatal("failed catalog reload ignored")
 	}

@@ -21,8 +21,14 @@ const (
 	MaxPosterBytes  = 5 * 1024 * 1024
 )
 
+// SlotMeta keeps how a 2026 picture was placed in its frame: pixel size, zoom and offset.
 type SlotMeta struct {
-	Auto bool `json:"auto,omitempty"`
+	Auto    bool    `json:"auto,omitempty"`
+	Width   float64 `json:"iw,omitempty"`
+	Height  float64 `json:"ih,omitempty"`
+	Zoom    float64 `json:"z,omitempty"`
+	OffsetX float64 `json:"ox,omitempty"`
+	OffsetY float64 `json:"oy,omitempty"`
 }
 
 type BallotState struct {
@@ -85,17 +91,27 @@ func ComputeFillPercent(s SeasonSchema, state BallotState) int {
 	if len(items) == 0 {
 		return 0
 	}
-	return RoundToEvenInt(100 * float64(CountFilled(items, state.Texts)) / float64(len(items)))
+	// Half a percent rounds up, as in editor.js.
+	return (200*CountFilled(items, state.Texts) + len(items)) / (2 * len(items))
 }
 
-func IsCounted(s SeasonSchema, state BallotState, minFill int) bool {
-	if Author(state) == "" {
+// IsCounted reports a ballot with a nickname, enough answers and something besides the avatar.
+func IsCounted(s SeasonSchema, b Ballot) bool {
+	if b.Excluded || Author(b.State) == "" || ComputeFillPercent(s, b.State) < s.MinFill {
 		return false
 	}
-	if minFill <= 0 {
-		return true
+	fields, slots := BallotKeys(s)
+	for k, v := range b.State.Texts {
+		if fields[k] && k != "avatar-cap" && strings.TrimSpace(v) != "" {
+			return true
+		}
 	}
-	return ComputeFillPercent(s, state) >= minFill
+	for slot := range b.Images {
+		if slot = strings.TrimSuffix(slot, "-img"); slots[slot] && slot != "avatar" {
+			return true
+		}
+	}
+	return false
 }
 
 // StateHash computes a canonical SHA-256 digest to skip unchanged autosave writes.

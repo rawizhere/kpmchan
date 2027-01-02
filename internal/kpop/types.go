@@ -55,8 +55,9 @@ type Idol struct {
 	ID             int64
 	Slug           string
 	StageName      string
-	ArtistID       int64
+	ArtistID       int64 // the main group, 0 for a soloist
 	ArtistName     string
+	GroupIDs       []int64
 	WikidataID     string
 	Photo          string
 	Source         string
@@ -87,23 +88,20 @@ type MV struct {
 }
 
 type Track struct {
-	SpotifyID   string
-	Artist      string
-	Title       string
-	Album       string
-	CoverURL    string
-	Plays       int64
-	PlaysSource string
-	PlaysDate   string
+	SongKey        string
+	SpotifyID      string
+	Artist         string
+	ArtistIDs      []string // on Spotify
+	Title          string
+	Plays          int64
+	PlaysSource    string
+	PlaysDate      string
+	ManualOverride bool
 }
 
 type SyncRun struct {
-	Source     string
-	StartedAt  time.Time
-	FinishedAt *time.Time
-	Status     string
-	Items      int
-	Error      string
+	StartedAt time.Time
+	Error     string
 }
 
 type EnrichResult struct {
@@ -147,16 +145,13 @@ type Snapshot struct {
 type Store interface {
 	LoadCatalog(ctx context.Context) (Snapshot, error)
 	GetArtistsByIDs(ctx context.Context, ids []int64) ([]Artist, error)
+	UnenrichedArtistIDs(ctx context.Context) ([]int64, error)
 	SaveEnrichResults(ctx context.Context, results []EnrichResult) error
 	SaveIdols(ctx context.Context, idols []Idol) error
+	SaveIdolPhoto(ctx context.Context, idolID int64, src []byte) error
 	SaveArtistPlays(ctx context.Context, plays []ArtistPlay) error
-	RecordSyncRun(ctx context.Context, run SyncRun) error
-}
-
-type CoverStore interface {
-	SaveCover(ctx context.Context, src []byte) (string, error)
-}
-
-type YouTubeLookup interface {
-	Search(ctx context.Context, query string) ([]string, error)
+	SaveTrackPlays(ctx context.Context, songKey string, p SongPlay) error
+	SyncRuns(ctx context.Context) (map[string]SyncRun, error)
+	StartSyncRun(ctx context.Context, job string) error
+	FinishSyncRun(ctx context.Context, job string, items int, failure error) error
 }

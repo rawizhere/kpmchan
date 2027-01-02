@@ -60,6 +60,7 @@ var pastTx = map[string]string{
 	"FinishSyncRun":              "sync status is read uncached",
 	"UpsertKpopTrack":            "catalog tables are not on cached board pages",
 	"UpdateTrackPlays":           "track plays are not on cached board pages",
+	"SetMissingIdolPhoto":        "idols are not on cached board pages",
 	"UpdateKpopArtistEnrichment": "enrichment metadata is not on cached board pages",
 	"WriteBallot":                "ballots are private and not on cached pages",
 	"SetBallotExcluded":          "ballots are not on cached pages",

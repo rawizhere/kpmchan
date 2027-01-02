@@ -1,7 +1,10 @@
 package view
 
 import (
+	"encoding/json"
 	"fmt"
+	"strings"
+	"time"
 
 	"github.com/rawizhere/pabochan/internal/kpopmaxxing"
 )
@@ -13,6 +16,10 @@ type KpopSeasonSummary struct {
 	BallotCount int
 	MinFill     int
 	Rev         int
+	Open        bool // visitors can vote now
+	OpensAt     *time.Time
+	DeadlineAt  *time.Time
+	Playlist    string
 }
 
 type KpopBallotSummary struct {
@@ -20,8 +27,13 @@ type KpopBallotSummary struct {
 	AuthorNick  string
 	FillPercent int
 	PosterPath  string
+	PosterThumb string
 	Excluded    bool
+	Uncounted   bool
 }
+
+// KpopBookmark is a release that the visitor picked in the calendar for a ballot.
+type KpopBookmark struct{ Artist, Title string }
 
 type KpopEditorData struct {
 	SeasonSlug   string
@@ -34,6 +46,9 @@ type KpopEditorData struct {
 	Theme        string
 	Texts        map[string]string
 	SlotFiles    map[string]string
+	AutoSlots    map[string]bool // pictures from the catalog
+	Crops        map[string]kpopmaxxing.SlotMeta
+	Bookmarks    []KpopBookmark
 	Themes       []kpopmaxxing.Theme
 	Categories   []kpopmaxxing.LocalizedCategory
 	RecoveryURL  string
@@ -61,6 +76,32 @@ func kpopVersionQuery(rev int, lang string) string {
 		return "?lang=" + lang
 	}
 	return fmt.Sprintf("?v=%d&lang=%s", rev, lang)
+}
+
+// kpopFreeSlots lists the empty places for a release, as pairs of a key and a name.
+func kpopFreeSlots(d KpopEditorData) [][2]string {
+	var out [][2]string
+	for _, cat := range d.Categories {
+		for _, nom := range cat.Nominations {
+			if !nom.Enabled || nom.AnswerType != kpopmaxxing.AnswerTypeRelease {
+				continue
+			}
+			for _, key := range kpopmaxxing.AnswerKeys(kpopmaxxing.Nomination{Slug: nom.Slug, SlotsCount: nom.SlotsCount}) {
+				if d.Texts[key+"-artist"] == "" && d.Texts[key+"-name"] == "" {
+					out = append(out, [2]string{key, strings.TrimSpace(nom.Title + strings.Replace(strings.TrimPrefix(key, nom.Slug), "-", " ", 1))})
+				}
+			}
+		}
+	}
+	return out
+}
+
+func kpopCrops(slots map[string]kpopmaxxing.SlotMeta) string {
+	raw, err := json.Marshal(slots)
+	if err != nil {
+		return "{}"
+	}
+	return string(raw)
 }
 
 func kpopCurrentTab(active bool) string {
@@ -95,13 +136,33 @@ templ KpopHomeCard(seasons []KpopSeasonSummary) {
 	</ul>
 }
 
-templ KpopSeasons(p Page, seasons []KpopSeasonSummary) {
+// kpopDates shows when voting opens, or else when it ends.
+templ kpopDates(p Page, s KpopSeasonSummary) {
+	if s.Status == "open" && !s.Open && s.OpensAt != nil && time.Now().Before(*s.OpensAt) {
+		<small>{ tr(ctx, "Opens") } @stamp(*s.OpensAt, p.Location)</small>
+	} else if s.Status == "open" && s.DeadlineAt != nil {
+		<small>{ tr(ctx, "Deadline") } @stamp(*s.DeadlineAt, p.Location)</small>
+	}
+}
+
+templ KpopSeasons(p Page, seasons []KpopSeasonSummary, bookmarks []KpopBookmark) {
 	@Layout(p) {
 		<div class="banner">
 			<h1>{ tr(ctx, "Kpopmaxxing") }</h1>
 			<p>{ tr(ctx, "Community year-end awards and ballots.") }</p>
 		</div>
 		<main id="content" class="kpop-page">
+			if len(bookmarks) > 0 {
+				<section class="panel" role="status">
+					<h2>{ tr(ctx, "Saved for your ballot") }</h2>
+					<ul class="rows">
+						for _, b := range bookmarks {
+							<li><span><strong>{ b.Artist }</strong> - { b.Title }</span></li>
+						}
+					</ul>
+					<p class="hint">{ tr(ctx, "Open your ballot to choose a place for it.") }</p>
+				</section>
+			}
 			if len(seasons) == 0 {
 				<p class="empty">{ tr(ctx, "No seasons yet.") }</p>
 			} else {
@@ -113,6 +174,7 @@ templ KpopSeasons(p Page, seasons []KpopSeasonSummary) {
 								<a href={ templ.SafeURL("/kpopmaxxing/" + s.Slug) }><strong>{ s.Title }</strong></a>
 								<span class="tag">{ tr(ctx, s.Status) }</span>
 								<small>{ fmt.Sprintf("%d", s.BallotCount) } { tr(ctx, "ballots") }</small>
+								@kpopDates(p, s)
 								if s.Status == "published" {
 									<a href={ templ.SafeURL("/kpopmaxxing/" + s.Slug + "/wrapped") }>[{ tr(ctx, "Wrapped") }]</a>
 									<a href={ templ.SafeURL("/kpopmaxxing/" + s.Slug + "/details") }>[{ tr(ctx, "Details") }]</a>
@@ -126,7 +188,7 @@ templ KpopSeasons(p Page, seasons []KpopSeasonSummary) {
 	}
 }
 
-templ KpopSeasonPage(p Page, s KpopSeasonSummary, ballots []KpopBallotSummary, errMsg string) {
+templ KpopSeasonPage(p Page, s KpopSeasonSummary, ballots []KpopBallotSummary) {
 	@Layout(p) {
 		<div class="banner">
 			<h1>{ s.Title }</h1>
@@ -136,13 +198,14 @@ templ KpopSeasonPage(p Page, s KpopSeasonSummary, ballots []KpopBallotSummary, e
 					<a href={ templ.SafeURL("/kpopmaxxing/" + s.Slug + "/wrapped") }>[{ tr(ctx, "Wrapped") }]</a>
 					<a href={ templ.SafeURL("/kpopmaxxing/" + s.Slug + "/details") }>[{ tr(ctx, "Details") }]</a>
 				}
+				if s.Playlist != "" {
+					<a href={ templ.URL(s.Playlist) } rel="nofollow noopener">[{ tr(ctx, "Playlist") }]</a>
+				}
+				@kpopDates(p, s)
 			</p>
 		</div>
 		<main id="content" class="kpop-page">
-			if errMsg != "" {
-				<p class="error" role="alert">{ errMsg }</p>
-			}
-			if s.Status == "open" {
+			if s.Open {
 				<section class="panel">
 					<h2>{ tr(ctx, "Create ballot") }</h2>
 					<form method="post" action={ templ.SafeURL("/kpopmaxxing/" + s.Slug + "/ballots") }>
@@ -164,20 +227,26 @@ templ KpopSeasonPage(p Page, s KpopSeasonSummary, ballots []KpopBallotSummary, e
 			}
 			<section class="panel">
 				<h2>{ tr(ctx, "Ballots") } <span class="tag">{ fmt.Sprintf("%d", len(ballots)) }</span></h2>
+				if s.Status == "open" && s.MinFill > 0 {
+					<p class="hint">{ fmt.Sprintf(tr(ctx, "A ballot appears here and counts when %d%% of it is filled."), s.MinFill) }</p>
+				}
 				if len(ballots) == 0 {
 					<p class="empty">{ tr(ctx, "No ballots yet.") }</p>
 				} else {
-					<ul class="rows">
+					<ul class="kpm-grid">
 						for _, b := range ballots {
 							<li id={ "b-" + b.PublicID }>
 								if b.PosterPath != "" {
-									<img src={ b.PosterPath } width="64" height="96" alt={ b.AuthorNick } loading="lazy" decoding="async"/>
+									<a href={ templ.SafeURL(b.PosterPath) }><img src={ b.PosterThumb } width="250" height="125" alt={ b.AuthorNick } loading="lazy" decoding="async"/></a>
 								}
 								<div>
 									<strong>{ b.AuthorNick }</strong>
 									<small>{ fmt.Sprintf("%d%%", b.FillPercent) }</small>
 									if b.Excluded {
 										<span class="tag">{ tr(ctx, "excluded") }</span>
+									}
+									if b.Uncounted {
+										<span class="tag">{ tr(ctx, "not counted") }</span>
 									}
 								</div>
 							</li>
@@ -211,6 +280,29 @@ templ KpopEditor(p Page, d KpopEditorData) {
 			}
 			if d.Error != "" {
 				<p class="error" role="alert">{ d.Error }</p>
+			}
+			if free := kpopFreeSlots(d); len(d.Bookmarks) > 0 && len(free) > 0 && !d.ReadOnly {
+				<section class="panel">
+					<h2>{ tr(ctx, "From the release calendar") }</h2>
+					<ul class="rows">
+						for _, b := range d.Bookmarks {
+							<li>
+								<form class="kpm-bookmark" method="post" action={ templ.SafeURL("/kpopmaxxing/" + d.SeasonSlug + "/edit/" + d.PublicID) }>
+									<span><strong>{ b.Artist }</strong> - { b.Title }</span>
+									<input type="hidden" name="version" value={ fmt.Sprint(d.Version) }/>
+									<input type="hidden" name="bookmark-artist" value={ b.Artist }/>
+									<input type="hidden" name="bookmark-title" value={ b.Title }/>
+									<select name="bookmark-slot" aria-label={ tr(ctx, "Place in the ballot") }>
+										for _, slot := range free {
+											<option value={ slot[0] }>{ slot[1] }</option>
+										}
+									</select>
+									<button type="submit">{ tr(ctx, "Add") }</button>
+								</form>
+							</li>
+						}
+					</ul>
+				</section>
 			}
 			<div
 				id="kpop-editor-root"
@@ -292,6 +384,7 @@ templ KpopEditor(p Page, d KpopEditorData) {
 							action={ templ.SafeURL("/kpopmaxxing/" + d.SeasonSlug + "/edit/" + d.PublicID) }
 							class="kpop-ballot-form"
 							data-kpm-editor="1"
+							data-crops={ kpopCrops(d.Crops) }
 							data-version={ fmt.Sprint(d.Version) }
 							data-layout-url={ "/kpopmaxxing/" + d.SeasonSlug + "/layout.json" + kpopVersionQuery(d.SchemaRev, LangOf(ctx)) }
 						>
@@ -313,7 +406,7 @@ templ KpopEditor(p Page, d KpopEditorData) {
 															<div class="kpm-slot-media">
 																<label class="kpm-slot-frame" data-drop-slot={ key }>
 																	if img := d.SlotFiles[key]; img != "" {
-																		<img src={ img } data-slot-preview={ key } alt={ nom.ShortTitle } loading="lazy" decoding="async"/>
+																		<img src={ img } data-slot-preview={ key } data-auto?={ d.AutoSlots[key] } alt={ nom.ShortTitle } loading="lazy" decoding="async"/>
 																	} else {
 																		<span class="kpm-slot-placeholder">{ tr(ctx, "+ Cover") }</span>
 																	}
@@ -325,11 +418,11 @@ templ KpopEditor(p Page, d KpopEditorData) {
 																if nom.AnswerType == kpopmaxxing.AnswerTypeRelease {
 																	<label>
 																		{ tr(ctx, "Artist") } { fmt.Sprintf("#%d", i+1) }
-																		<input name={ key + "-artist" } value={ d.Texts[key+"-artist"] } placeholder={ nom.Placeholder } data-ac-kind="artist" data-required disabled?={ d.ReadOnly }/>
+																		<input name={ key + "-artist" } value={ d.Texts[key+"-artist"] } data-ac-kind="artist" data-required disabled?={ d.ReadOnly }/>
 																	</label>
 																	<label>
 																		{ tr(ctx, "Title") } { fmt.Sprintf("#%d", i+1) }
-																		<input name={ key + "-name" } value={ d.Texts[key+"-name"] } data-ac-kind="mv" data-ac-artist-target={ key + "-artist" } data-required disabled?={ d.ReadOnly }/>
+																		<input name={ key + "-name" } value={ d.Texts[key+"-name"] } placeholder={ nom.Placeholder } data-ac-kind="mv" data-ac-artist-target={ key + "-artist" } data-required disabled?={ d.ReadOnly }/>
 																	</label>
 																} else {
 																	<label>

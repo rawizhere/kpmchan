@@ -1,15 +1,5 @@
 import { tr } from '../ui.js';
-import { exportPosterWebP, renderPoster } from './poster.js';
-
-function readInlineJSON(id) {
-  const node = document.getElementById(id);
-  if (!node) return null;
-  try {
-    return JSON.parse(node.textContent || 'null');
-  } catch {
-    return null;
-  }
-}
+import { exportPosterWebP, loadImage, renderPoster } from './poster.js';
 
 function setStatus(el, state, text) {
   if (!el) return;
@@ -39,24 +29,6 @@ function buildPayload(form, version) {
 function slotKeyFromInput(input) {
   if (input.dataset.acSlot) return input.dataset.acSlot;
   return (input.name || '').replace(/-(cap|name|artist|group)$/, '');
-}
-
-function loadImage(url) {
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => resolve(img);
-    img.onerror = () => resolve(null);
-    img.src = url;
-  });
-}
-
-function roundHalfToEven(x) {
-  const f = Math.floor(x);
-  const diff = x - f;
-  if (diff < 0.5) return f;
-  if (diff > 0.5) return f + 1;
-  return f % 2 === 0 ? f : f + 1;
 }
 
 function slotCompletion(container) {
@@ -108,7 +80,6 @@ function attachAutocomplete(input, onPhoto) {
   function applySelection(idx) {
     const item = items[idx];
     if (!item) return;
-    cancelPending();
     input.value = item.name || item.label || item.value || '';
     const artist = item.artist || item.sub || '';
     if (input.dataset.acArtistTarget && artist) {
@@ -123,6 +94,7 @@ function attachAutocomplete(input, onPhoto) {
       onPhoto(slotKeyFromInput(input), item.photo);
     }
     input.dispatchEvent(new Event('input', { bubbles: true }));
+    cancelPending(); // the event above starts a search for the picked name
     closeList();
   }
 
@@ -238,12 +210,13 @@ async function initEditor() {
   let saveTimer = 0;
   let redrawTimer = 0;
   let lastRedraw = 0;
-  let plan = readInlineJSON('kpm-layout-data');
+  let plan = null;
+  const crops = JSON.parse(form.dataset.crops || '{}') || {};
   const assets = {};
   const uploadedSlots = new Set();
 
   const layoutUrl = form.dataset.layoutUrl || root.querySelector?.('[data-layout-url]')?.dataset.layoutUrl;
-  if (!plan && layoutUrl) {
+  if (layoutUrl) {
     try {
       const res = await fetch(layoutUrl);
       if (res.ok) plan = await res.json();
@@ -301,7 +274,7 @@ async function initEditor() {
     const target = dialogCanvas || canvas;
     if (!target) return;
     lastRedraw = Date.now();
-    renderPoster(target, plan, collectState(form), assets);
+    renderPoster(target, plan, collectState(form), assets, crops);
   }
 
   function redrawPoster(immediate) {
@@ -353,7 +326,7 @@ async function initEditor() {
       totalAll += 1;
       if (nick.value.trim() !== '') totalDone += 1;
     }
-    const pct = totalAll > 0 ? roundHalfToEven((100 * totalDone) / totalAll) : 0;
+    const pct = totalAll > 0 ? Math.round((100 * totalDone) / totalAll) : 0;
     if (fillPctEl) fillPctEl.textContent = `${pct}%`;
     if (fillCountEl) fillCountEl.textContent = `${totalDone}/${totalAll}`;
     if (progressBar) {
@@ -366,7 +339,8 @@ async function initEditor() {
     if (panels.length === 0 || !id) return;
     for (const tab of tabs) {
       const active = tab.dataset.catTab === id;
-      tab.setAttribute('aria-pressed', active ? 'true' : 'false');
+      if (active) tab.setAttribute('aria-current', 'true');
+      else tab.removeAttribute('aria-current');
       tab.classList.toggle('is-active', active);
     }
     let activePanel = null;
@@ -387,7 +361,7 @@ async function initEditor() {
         selectCategory(tab.dataset.catTab, true);
       });
     }
-    const initial = tabs.find((t) => t.getAttribute('aria-pressed') === 'true')?.dataset.catTab || tabs[0].dataset.catTab;
+    const initial = tabs.find((t) => t.getAttribute('aria-current') === 'true')?.dataset.catTab || tabs[0].dataset.catTab;
     selectCategory(initial, false);
   }
 
@@ -413,7 +387,7 @@ async function initEditor() {
     for (const imgEl of slots) {
       const slot = imgEl.dataset.slotPreview;
       if (!slot || !imgEl.getAttribute('src')) continue;
-      uploadedSlots.add(slot);
+      if (!('auto' in imgEl.dataset)) uploadedSlots.add(slot);
       const frame = root.querySelector(`[data-drop-slot="${CSS.escape(slot)}"]`);
       if (frame) frame.classList.add('has-image');
       jobs.push(
@@ -606,7 +580,7 @@ async function initEditor() {
     const exportGen = editGen;
     setStatus(statusEl, 'saving', tr('Экспорт постера...', 'Exporting poster...', '포스터 내보내는 중...'));
     try {
-      const blob = await exportPosterWebP(plan, collectState(form), assets, 4096);
+      const blob = await exportPosterWebP(plan, collectState(form), assets, crops);
       const posterUrl = btn.dataset.posterUrl || `${baseUrl}/poster`;
       const body = new FormData();
       body.append('poster', blob, 'poster.webp');

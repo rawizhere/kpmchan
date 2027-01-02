@@ -33,7 +33,7 @@ func TestBallotWriteIsAllOrNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	old, fresh := saveFile(t, s, "atomic-old"), saveFile(t, s, "atomic-new")
-	if err := s.PutBallotFile(ctx, b.ID, "avatar", old, "old"); err != nil {
+	if err := putFile(ctx, s, b.ID, "avatar", old, "old"); err != nil {
 		t.Fatal(err)
 	}
 	actor := []byte("banned-actor")
@@ -175,7 +175,7 @@ func TestBallotCASAndCascade(t *testing.T) {
 	}
 
 	fID := saveFile(t, s, "ballot-img")
-	if err := s.PutBallotFile(ctx, b.ID, "avatar", fID, "https://example.com/a.jpg"); err != nil {
+	if err := putFile(ctx, s, b.ID, "avatar", fID, "https://example.com/a.jpg"); err != nil {
 		t.Fatal(err)
 	}
 	sqlExec(t, dsn, `DELETE FROM kpop_ballots WHERE id = $1`, b.ID)
@@ -211,7 +211,7 @@ func TestDropUnusedFilesProtectsKpopRefs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PutBallotFile(ctx, b.ID, "slot1", fBallot, ""); err != nil {
+	if err := putFile(ctx, s, b.ID, "slot1", fBallot, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.WriteBallot(ctx, store.BallotWrite{ID: b.ID, Allow: anySeason, Poster: &fPoster}); err != nil {
@@ -313,4 +313,9 @@ func TestSeasonTransitions(t *testing.T) {
 			}
 		}
 	}
+}
+
+func putFile(ctx context.Context, s *store.Store, ballotID int64, slot string, fileID int64, srcURL string) error {
+	_, err := s.WriteBallot(ctx, store.BallotWrite{ID: ballotID, Allow: func(store.KpopSeason) error { return nil }, Put: []store.KpopBallotFile{{Slot: slot, FileID: fileID, SrcURL: srcURL}}})
+	return err
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"io"
+	"slices"
 	"testing"
 )
 
@@ -98,18 +99,14 @@ func TestBallotAndSnapshot(t *testing.T) {
 	if len(extracted) == 0 {
 		t.Fatalf("expected extracted songs")
 	}
-	cands := []TrackCandidate{{URI: "spotify:track:1", Artist: extracted[0].Artist, Name: extracted[0].Name}}
-	matches := MatchSongs(extracted, cands, nil, cat)
-	if len(matches) == 0 || matches[0].How != "name" {
-		t.Fatalf("unexpected matches: %+v", matches)
+	first := extracted[0]
+	found := []ExtractedSong{{Artist: "Someone", Name: "Else"}, {Artist: first.Artist, Name: first.Name + " (Inst.)"}, {Artist: first.Artist, Name: first.Name}}
+	if i := PickTrack(first, found, cat); i != 2 {
+		t.Fatalf("PickTrack = %d, want the exact title", i)
 	}
-	uris := BuildPlaylist(matches, w.Songs)
-	seen := map[string]bool{}
-	for _, u := range uris {
-		if seen[u] {
-			t.Fatalf("duplicate URI %q in playlist", u)
-		}
-		seen[u] = true
+	uris := map[string]string{w.Songs[0].Key: "one", w.Songs[1].Key: "one", w.Songs[2].Key: "two"}
+	if got := BuildPlaylist(uris, w.Songs); !slices.Equal(got, []string{"one", "two"}) {
+		t.Fatalf("playlist = %v", got)
 	}
 
 	layout, err := BuildLayout(ResolveLocale(schema, "en"), LayoutOptions{})
@@ -126,10 +123,8 @@ func TestBallotAndSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildFrozenSnapshot: %v", err)
 	}
-	var cache SnapshotCache
-	cache.Store(snap)
-	got := cache.Load()
-	if got == nil || got.Wrapped.ETag == "" || len(got.Wrapped.Gzip) == 0 {
+	got := snap
+	if got.Wrapped.ETag == "" || len(got.Wrapped.Gzip) == 0 {
 		t.Fatalf("invalid frozen snapshot")
 	}
 	gr, err := gzip.NewReader(bytes.NewReader(got.Wrapped.Gzip))

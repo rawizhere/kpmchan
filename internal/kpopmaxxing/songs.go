@@ -1,6 +1,7 @@
 package kpopmaxxing
 
 import (
+	"slices"
 	"sort"
 	"strings"
 )
@@ -10,13 +11,22 @@ type ExtractedSong struct {
 	Artist string `json:"artist"`
 	Name   string `json:"name"`
 	Count  int    `json:"count"`
-	Cover  string `json:"cover,omitempty"`
+	// Album tells that Name is an album. A song and an album may share a key.
+	Album bool `json:"album,omitempty"`
+}
+
+// Kind is the match kind in the database.
+func (s ExtractedSong) Kind() string {
+	if s.Album {
+		return "album"
+	}
+	return "song"
 }
 
 func ExtractSongs(s SeasonSchema, ballots []Ballot, cat CatalogLookup) []ExtractedSong {
-	byKey := make(map[string]*ExtractedSong)
+	byKey := make(map[ExtractedSong]*ExtractedSong)
 	for _, b := range ballots {
-		if b.Excluded || !IsCounted(s, b.State, s.MinFill) {
+		if !IsCounted(s, b) {
 			continue
 		}
 		for _, c := range s.Categories {
@@ -37,15 +47,13 @@ func ExtractSongs(s SeasonSchema, ballots []Ballot, cat CatalogLookup) []Extract
 						continue
 					}
 					key, who, title := SplitSong(artist, name, cat)
-					row := byKey[key]
+					id := ExtractedSong{Key: key, Album: n.ScoreRole == ScoreRoleAlbumChart}
+					row := byKey[id]
 					if row == nil {
-						row = &ExtractedSong{Key: key, Artist: who, Name: title}
-						byKey[key] = row
+						row = &ExtractedSong{Key: key, Artist: who, Name: title, Album: id.Album}
+						byKey[id] = row
 					}
 					row.Count++
-					if row.Cover == "" {
-						row.Cover = b.Images[k+"-img"]
-					}
 				}
 			}
 		}
@@ -58,7 +66,36 @@ func ExtractSongs(s SeasonSchema, ballots []Ballot, cat CatalogLookup) []Extract
 		if out[i].Count != out[j].Count {
 			return out[i].Count > out[j].Count
 		}
-		return out[i].Key < out[j].Key
+		if out[i].Key != out[j].Key {
+			return out[i].Key < out[j].Key
+		}
+		return !out[i].Album
 	})
+	return out
+}
+
+// PickTrack returns the index of the search result that is this song: the same artist and title, or the same title without its version tail.
+func PickTrack(song ExtractedSong, found []ExtractedSong, cat CatalogLookup) int {
+	loose := -1
+	for i, f := range found {
+		key, _, title := SplitSong(f.Artist, f.Name, cat)
+		if key == song.Key {
+			return i
+		}
+		if loose < 0 && CanonicalOriginal(key, title) == CanonicalOriginal(song.Key, song.Name) {
+			loose = i
+		}
+	}
+	return loose
+}
+
+// BuildPlaylist returns the matched tracks in the order of the ranking, each one once.
+func BuildPlaylist(uriByKey map[string]string, ranked []SongResult) []string {
+	var out []string
+	for _, song := range ranked {
+		if uri := uriByKey[song.Key]; uri != "" && !slices.Contains(out, uri) {
+			out = append(out, uri)
+		}
+	}
 	return out
 }

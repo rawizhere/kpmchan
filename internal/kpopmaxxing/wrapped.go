@@ -1,7 +1,9 @@
 package kpopmaxxing
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -15,10 +17,10 @@ type ArtistInfo struct {
 }
 
 type IdolFacts struct {
-	Born    string `json:"born,omitempty"`
-	Height  int    `json:"height,omitempty"`
-	MBTI    string `json:"mbti,omitempty"`
-	Country string `json:"country,omitempty"`
+	Born    string  `json:"born,omitempty"`
+	Height  float64 `json:"height,omitempty"`
+	MBTI    string  `json:"mbti,omitempty"`
+	Country string  `json:"country,omitempty"`
 }
 
 type AlbumTrack struct {
@@ -75,6 +77,7 @@ type RankedEntry struct {
 	Plays       int64      `json:"plays,omitempty"`
 	PlaysSource string     `json:"plays_source,omitempty"`
 	PlaysDate   string     `json:"plays_date,omitempty"`
+	OutfitPick
 }
 
 type NominationResult struct {
@@ -131,7 +134,7 @@ type IdolResult struct {
 	Cats    []CatCount       `json:"cats"`
 	By      map[string]Share `json:"by"`
 	Born    string           `json:"born,omitempty"`
-	Height  int              `json:"height,omitempty"`
+	Height  float64          `json:"height,omitempty"`
 	MBTI    string           `json:"mbti,omitempty"`
 	Country string           `json:"country,omitempty"`
 }
@@ -254,57 +257,27 @@ func ComputeWrapped(s SeasonSchema, ballots []Ballot, cat CatalogLookup, curatio
 	}
 	counted := make([]Ballot, 0, len(ballots))
 	for _, b := range ballots {
-		if b.Excluded {
-			continue
-		}
-		if IsCounted(s, b.State, s.MinFill) {
+		if IsCounted(s, b) {
 			counted = append(counted, b)
 		}
 	}
 
-	themeCounts := make(map[string]int)
+	themeCounts := newTally[string]()
 	for _, b := range counted {
-		t := strings.TrimSpace(b.State.Theme)
-		if t == "" {
-			t = "neon"
-		}
-		themeCounts[t]++
+		themeCounts.add(cmp.Or(strings.TrimSpace(b.State.Theme), "neon"))
 	}
-	themes := make([]ThemeCount, 0, len(themeCounts))
-	for k, v := range themeCounts {
-		themes = append(themes, ThemeCount{Theme: k, Count: v})
+	themes := make([]ThemeCount, 0, len(themeCounts.n))
+	for _, k := range themeCounts.ranked() {
+		themes = append(themes, ThemeCount{Theme: k, Count: themeCounts.n[k]})
 	}
-	sort.Slice(themes, func(i, j int) bool {
-		if themes[i].Count != themes[j].Count {
-			return themes[i].Count > themes[j].Count
-		}
-		return themes[i].Theme < themes[j].Theme
-	})
 
 	nomMeta := make(map[string]Nomination)
 	noms := make([]NominationResult, 0)
 	var allAnswers []Answer
 	songs := make(map[string]*songAgg)
-	spell := make(map[string]map[string]int)
-	songSpell := make(map[string]map[[2]string]int)
+	spell := make(map[string]tally[string])
+	songSpell := make(map[string]tally[[2]string])
 	picked := make(map[string]pickedIdol)
-
-	addSpell := func(key, val string) {
-		m := spell[key]
-		if m == nil {
-			m = make(map[string]int)
-			spell[key] = m
-		}
-		m[val]++
-	}
-	addSongSpell := func(key, artist, name string) {
-		m := songSpell[key]
-		if m == nil {
-			m = make(map[[2]string]int)
-			songSpell[key] = m
-		}
-		m[[2]string{artist, name}]++
-	}
 
 	for _, c := range s.Categories {
 		catName := c.Name.Resolve(lang)
@@ -342,11 +315,15 @@ func ComputeWrapped(s SeasonSchema, ballots []Ballot, cat CatalogLookup, curatio
 						if label == "" {
 							label = "photo"
 						}
-						top = append(top, RankedEntry{
+						entry := RankedEntry{
 							Name:   label,
 							Image:  pic,
 							Voters: []VoterRef{{Nick: nick, Place: 1}},
-						})
+						}
+						if n.ScoreRole == ScoreRoleFeaturedOut {
+							entry.OutfitPick = curations.Outfits[ans]
+						}
+						top = append(top, entry)
 					}
 				}
 				head.Respondents = len(top)
@@ -452,15 +429,15 @@ func ComputeWrapped(s SeasonSchema, ballots []Ballot, cat CatalogLookup, curatio
 
 			for _, a := range given {
 				if n.AnswerType == AnswerTypeRelease {
-					addSongSpell(a.Key, a.Artist, a.Name)
+					count(songSpell, a.Key, [2]string{a.Artist, a.Name})
 					if n.ScoreRole == ScoreRoleAlbumChart && cat != nil {
 						for _, tr := range cat.AlbumTracks(a.Key) {
 							tk, ta, tn := SplitSong(tr.Artist, tr.Name, cat)
-							addSongSpell(tk, ta, tn)
+							count(songSpell, tk, [2]string{ta, tn})
 						}
 					}
 				} else {
-					addSpell(a.Key, a.Name)
+					count(spell, a.Key, a.Name)
 				}
 			}
 
@@ -478,6 +455,14 @@ func ComputeWrapped(s SeasonSchema, ballots []Ballot, cat CatalogLookup, curatio
 				}
 				ptsByKey[k] = sum
 			}
+			shown := make(map[string][2]string, len(byKey))
+			for k := range byKey {
+				if n.AnswerType == AnswerTypeRelease {
+					shown[k] = songSpell[k].best()
+				} else {
+					shown[k] = [2]string{"", spell[k].best()}
+				}
+			}
 			sort.Slice(keyOrder, func(i, j int) bool {
 				ki, kj := keyOrder[i], keyOrder[j]
 				if ptsByKey[ki] != ptsByKey[kj] {
@@ -492,6 +477,9 @@ func ComputeWrapped(s SeasonSchema, ballots []Ballot, cat CatalogLookup, curatio
 						return pi[idx] < pj[idx]
 					}
 				}
+				if a, b := shown[ki], shown[kj]; a != b {
+					return slices.Compare(a[:], b[:]) < 0
+				}
 				return ki < kj
 			})
 
@@ -504,13 +492,7 @@ func ComputeWrapped(s SeasonSchema, ballots []Ballot, cat CatalogLookup, curatio
 					Points: ptsByKey[k],
 					Votes:  len(same),
 				}
-				if n.AnswerType == AnswerTypeRelease {
-					shown := bestSongSpell(songSpell[k])
-					entry.Artist = shown[0]
-					entry.Name = shown[1]
-				} else {
-					entry.Name = bestSpell(spell[k])
-				}
+				entry.Artist, entry.Name = shown[k][0], shown[k][1]
 				if n.AnswerType != AnswerTypeAgency && cat != nil {
 					target := entry.Name
 					if n.AnswerType == AnswerTypeRelease {
@@ -572,7 +554,7 @@ func ComputeWrapped(s SeasonSchema, ballots []Ballot, cat CatalogLookup, curatio
 						}
 					}
 				}
-				if n.IsChart && cat != nil {
+				if n.IsChart && n.ScoreRole != ScoreRoleAlbumChart && cat != nil {
 					if info, ok := cat.SongPlays(k); ok {
 						entry.Plays = info.Plays
 						entry.PlaysSource = info.Source
@@ -658,7 +640,7 @@ func ComputeWrapped(s SeasonSchema, ballots []Ballot, cat CatalogLookup, curatio
 		rankedSongs = rankedSongs[:songLimit]
 	}
 
-	artists := rankArtists(allAnswers, nomMeta, lang, cat)
+	artists := rankArtists(allAnswers, nomMeta, lang)
 	idols := rankIdols(noms, nomMeta, cat)
 	people := countPeople(noms)
 	addFavourites(people, allAnswers, artists)
@@ -781,16 +763,17 @@ type artistAgg struct {
 	votes  int
 	points int
 	voters map[string]bool
-	cats   map[string]int
+	cats   tally[string]
 	pts    map[string]int
 	byPts  map[string]int
-	byCats map[string]map[string]int
+	byCats map[string]tally[string]
 	img    string
-	spell  map[string]int
+	spell  tally[string]
 }
 
-func rankArtists(answers []Answer, nomMeta map[string]Nomination, lang string, cat CatalogLookup) []ArtistResult {
+func rankArtists(answers []Answer, nomMeta map[string]Nomination, lang string) []ArtistResult {
 	found := make(map[string]*artistAgg)
+	var keys []string
 	for _, a := range answers {
 		nom := nomMeta[a.NomSlug]
 		title := nom.Title.Resolve(lang)
@@ -801,39 +784,32 @@ func rankArtists(answers []Answer, nomMeta map[string]Nomination, lang string, c
 				x = &artistAgg{
 					info:   g,
 					voters: make(map[string]bool),
-					cats:   make(map[string]int),
+					cats:   newTally[string](),
 					pts:    make(map[string]int),
 					byPts:  make(map[string]int),
-					byCats: make(map[string]map[string]int),
-					spell:  make(map[string]int),
+					byCats: make(map[string]tally[string]),
+					spell:  newTally[string](),
 				}
 				found[g.Key] = x
+				keys = append(keys, g.Key)
 			}
 			x.votes++
 			x.points += worth
 			x.voters[a.Nick] = true
-			x.cats[title]++
+			x.cats.add(title)
 			x.pts[title] += worth
 			x.byPts[a.Nick] += worth
-			cm := x.byCats[a.Nick]
-			if cm == nil {
-				cm = make(map[string]int)
-				x.byCats[a.Nick] = cm
-			}
-			cm[title]++
+			count(x.byCats, a.Nick, title)
 			if g.Name == "" {
-				x.spell[a.Who]++
+				x.spell.add(a.Who)
 			}
 			if a.Image != "" && nom.AnswerType == AnswerTypeArtist && x.img == "" {
 				x.img = a.Image
 			}
 		}
 	}
-	keys := make([]string, 0, len(found))
-	for k := range found {
-		keys = append(keys, k)
-	}
-	sort.Slice(keys, func(i, j int) bool {
+	// Equal artists keep the order in which the answers named them.
+	sort.SliceStable(keys, func(i, j int) bool {
 		xi, xj := found[keys[i]], found[keys[j]]
 		singleI, singleJ := len(xi.voters) < 2, len(xj.voters) < 2
 		if singleI != singleJ {
@@ -842,17 +818,14 @@ func rankArtists(answers []Answer, nomMeta map[string]Nomination, lang string, c
 		if xi.points != xj.points {
 			return xi.points > xj.points
 		}
-		if xi.votes != xj.votes {
-			return xi.votes > xj.votes
-		}
-		return keys[i] < keys[j]
+		return xi.votes > xj.votes
 	})
 	out := make([]ArtistResult, 0, len(keys))
 	for _, k := range keys {
 		x := found[k]
 		name := x.info.Name
 		if name == "" {
-			name = bestSpell(x.spell)
+			name = x.spell.best()
 		}
 		img := x.img
 		if x.info.Photo != "" {
@@ -866,7 +839,7 @@ func rankArtists(answers []Answer, nomMeta map[string]Nomination, lang string, c
 			Points: x.points,
 			People: len(voters),
 			Voters: voters,
-			Cats:   sortedCounts(x.cats),
+			Cats:   titleCounts(x.cats),
 			Pts:    x.pts,
 			By:     buildShares(x.byPts, x.byCats),
 			Gen:    x.info.Gen,
@@ -874,7 +847,6 @@ func rankArtists(answers []Answer, nomMeta map[string]Nomination, lang string, c
 			Image:  img,
 		})
 	}
-	_ = cat
 	return out
 }
 
@@ -888,11 +860,12 @@ type idolAgg struct {
 	voters map[string]bool
 	cats   []CatCount
 	byPts  map[string]int
-	byCats map[string]map[string]int
+	byCats map[string]tally[string]
 }
 
 func rankIdols(noms []NominationResult, nomMeta map[string]Nomination, cat CatalogLookup) []IdolResult {
 	found := make(map[string]*idolAgg)
+	var list []*idolAgg
 	for _, nm := range noms {
 		meta := nomMeta[nm.Slug]
 		if meta.AnswerType != AnswerTypeIdol {
@@ -910,9 +883,10 @@ func rankIdols(noms []NominationResult, nomMeta map[string]Nomination, cat Catal
 					gen:    t.Gen,
 					voters: make(map[string]bool),
 					byPts:  make(map[string]int),
-					byCats: make(map[string]map[string]int),
+					byCats: make(map[string]tally[string]),
 				}
 				found[t.Name] = x
+				list = append(list, x)
 			}
 			x.votes += t.Votes
 			if x.img == "" && t.Image != "" {
@@ -924,20 +898,11 @@ func rankIdols(noms []NominationResult, nomMeta map[string]Nomination, cat Catal
 				worth := RoundToEvenInt(float64(PlacePoints(v.Place-1, nm.Slots)*meta.Weight) / 100.0)
 				x.points += worth
 				x.byPts[v.Nick] += worth
-				cm := x.byCats[v.Nick]
-				if cm == nil {
-					cm = make(map[string]int)
-					x.byCats[v.Nick] = cm
-				}
-				cm[nm.Title]++
+				count(x.byCats, v.Nick, nm.Title)
 			}
 		}
 	}
-	list := make([]*idolAgg, 0, len(found))
-	for _, x := range found {
-		list = append(list, x)
-	}
-	sort.Slice(list, func(i, j int) bool {
+	sort.SliceStable(list, func(i, j int) bool {
 		xi, xj := list[i], list[j]
 		singleI, singleJ := len(xi.voters) < 2, len(xj.voters) < 2
 		if singleI != singleJ {
@@ -949,13 +914,7 @@ func rankIdols(noms []NominationResult, nomMeta map[string]Nomination, cat Catal
 		if xi.votes != xj.votes {
 			return xi.votes > xj.votes
 		}
-		if len(xi.cats) != len(xj.cats) {
-			return len(xi.cats) > len(xj.cats)
-		}
-		if a, b := NormalizeText(xi.name), NormalizeText(xj.name); a != b {
-			return a < b
-		}
-		return xi.name+"\x00"+xi.group < xj.name+"\x00"+xj.group
+		return len(xi.cats) > len(xj.cats)
 	})
 	out := make([]IdolResult, 0, len(list))
 	for _, x := range list {
@@ -1028,15 +987,10 @@ func addFavourites(people map[string]PersonResult, answers []Answer, artists []A
 	for _, a := range artists {
 		nameOf[a.Key] = a.Name
 	}
-	counts := make(map[string]map[string]int)
+	counts := make(map[string]tally[string])
 	for _, a := range answers {
 		for _, g := range a.Artists {
-			m := counts[a.Nick]
-			if m == nil {
-				m = make(map[string]int)
-				counts[a.Nick] = m
-			}
-			m[g.Key]++
+			count(counts, a.Nick, g.Key)
 		}
 	}
 	for nick, m := range counts {
@@ -1044,17 +998,9 @@ func addFavourites(people map[string]PersonResult, answers []Answer, artists []A
 		if !ok {
 			continue
 		}
-		bestK, bestN := "", 0
-		for k, n := range m {
-			if n > bestN || (n == bestN && k < bestK) {
-				bestK, bestN = k, n
-			}
-		}
-		if bestK != "" {
-			p.Fav = nameOf[bestK]
-			p.FavN = bestN
-			people[nick] = p
-		}
+		fav := m.best()
+		p.Fav, p.FavN = nameOf[fav], m.n[fav]
+		people[nick] = p
 	}
 }
 
@@ -1330,11 +1276,15 @@ func countIntersectSorted(a, b []int) int {
 func summarizeArtists(artists []ArtistResult, cat CatalogLookup) ([]GenerationResult, []AgencyResult) {
 	byGen := make(map[int][]ArtistResult)
 	byAgency := make(map[string][]ArtistResult)
+	var agencyOrder []string
 	for _, a := range artists {
 		if a.Gen > 0 {
 			byGen[a.Gen] = append(byGen[a.Gen], a)
 		}
 		if a.Agency != "" {
+			if byAgency[a.Agency] == nil {
+				agencyOrder = append(agencyOrder, a.Agency)
+			}
 			byAgency[a.Agency] = append(byAgency[a.Agency], a)
 		}
 	}
@@ -1352,7 +1302,8 @@ func summarizeArtists(artists []ArtistResult, cat CatalogLookup) ([]GenerationRe
 	sort.Slice(gens, func(i, j int) bool { return gens[i].Gen > gens[j].Gen })
 
 	agencies := make([]AgencyResult, 0, len(byAgency))
-	for name, xs := range byAgency {
+	for _, name := range agencyOrder {
+		xs := byAgency[name]
 		votes, pts := 0, 0
 		list := make([]SumEntry, len(xs))
 		for i, a := range xs {
@@ -1367,12 +1318,7 @@ func summarizeArtists(artists []ArtistResult, cat CatalogLookup) ([]GenerationRe
 		}
 		agencies = append(agencies, AgencyResult{Name: name, Image: img, Holding: holding, Artists: len(xs), Votes: votes, Points: pts, List: list})
 	}
-	sort.Slice(agencies, func(i, j int) bool {
-		if agencies[i].Points != agencies[j].Points {
-			return agencies[i].Points > agencies[j].Points
-		}
-		return NormalizeText(agencies[i].Name) < NormalizeText(agencies[j].Name)
-	})
+	sort.SliceStable(agencies, func(i, j int) bool { return agencies[i].Points > agencies[j].Points })
 	return gens, agencies
 }
 
@@ -1394,45 +1340,61 @@ func sortedNicks(m map[string]bool) []string {
 	return out
 }
 
-func sortedCounts(m map[string]int) []CatCount {
-	out := make([]CatCount, 0, len(m))
-	for k, v := range m {
-		out = append(out, CatCount{Title: k, Count: v})
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Count != out[j].Count {
-			return out[i].Count > out[j].Count
-		}
-		return out[i].Title < out[j].Title
-	})
-	return out
-}
-
-func buildShares(byPts map[string]int, byCats map[string]map[string]int) map[string]Share {
+func buildShares(byPts map[string]int, byCats map[string]tally[string]) map[string]Share {
 	out := make(map[string]Share, len(byPts))
 	for nick, pts := range byPts {
-		out[nick] = Share{Points: pts, Cats: sortedCounts(byCats[nick])}
+		out[nick] = Share{Points: pts, Cats: titleCounts(byCats[nick])}
 	}
 	return out
 }
 
-func bestSpell(m map[string]int) string {
-	bestK, bestN := "", -1
-	for k, n := range m {
-		if n > bestN || (n == bestN && k < bestK) {
-			bestK, bestN = k, n
-		}
-	}
-	return bestK
+// tally counts values and remembers which came first, so ties do not depend on map order.
+type tally[K comparable] struct {
+	n     map[K]int
+	first *[]K
 }
 
-func bestSongSpell(m map[[2]string]int) [2]string {
-	var bestK [2]string
-	bestN := -1
-	for k, n := range m {
-		if n > bestN || (n == bestN && (k[0] < bestK[0] || (k[0] == bestK[0] && k[1] < bestK[1]))) {
-			bestK, bestN = k, n
-		}
+func newTally[K comparable]() tally[K] {
+	return tally[K]{n: make(map[K]int), first: new([]K)}
+}
+
+func (t tally[K]) add(k K) {
+	if t.n[k] == 0 {
+		*t.first = append(*t.first, k)
 	}
-	return bestK
+	t.n[k]++
+}
+
+// ranked lists the most frequent values first. Equal ones keep their first appearance.
+func (t tally[K]) ranked() []K {
+	if t.first == nil {
+		return nil
+	}
+	out := slices.Clone(*t.first)
+	slices.SortStableFunc(out, func(a, b K) int { return t.n[b] - t.n[a] })
+	return out
+}
+
+func (t tally[K]) best() K {
+	var best K
+	if r := t.ranked(); len(r) > 0 {
+		best = r[0]
+	}
+	return best
+}
+
+func count[K comparable](by map[string]tally[K], key string, val K) {
+	if _, ok := by[key]; !ok {
+		by[key] = newTally[K]()
+	}
+	by[key].add(val)
+}
+
+func titleCounts(t tally[string]) []CatCount {
+	ranked := t.ranked()
+	out := make([]CatCount, len(ranked))
+	for i, k := range ranked {
+		out[i] = CatCount{Title: k, Count: t.n[k]}
+	}
+	return out
 }

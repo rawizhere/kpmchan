@@ -26,7 +26,7 @@ func TestImportUsesStoredSeason(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "forms.json")
-	if err := os.WriteFile(path, []byte(`[{"id":"one","state":"{\"texts\":{\"avatar-cap\":\"Test\"}}"}]`), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(`{"min_fill":10,"forms":[{"id":"one","state":"{\"texts\":{\"avatar-cap\":\"Test\"}}"}]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {

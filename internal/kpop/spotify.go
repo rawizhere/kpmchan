@@ -177,101 +177,58 @@ func (s *SpotifyClient) doJSON(ctx context.Context, method, path string, payload
 	return data, nil
 }
 
-// SearchTracks checks the local Catalog first and only calls Spotify if fewer than limit hits match.
-func (s *SpotifyClient) SearchTracks(ctx context.Context, cat *Catalog, query string, limit int) ([]Track, error) {
-	if limit <= 0 || limit > spotifySearchMax {
-		limit = spotifySearchMax
-	}
-	out := make([]Track, 0, limit)
-	nq := Normalize(query)
-	if cat != nil && nq != "" {
-		for _, tr := range cat.Tracks() {
-			if len(out) >= limit {
-				break
-			}
-			if strings.Contains(Normalize(tr.Title), nq) || strings.Contains(Normalize(tr.Artist), nq) {
-				out = append(out, tr)
-			}
-		}
-		if len(out) >= limit {
-			return out, nil
-		}
-	}
-	params := url.Values{
-		"q":     {query},
-		"type":  {"track"},
-		"limit": {strconv.Itoa(limit)},
-	}
-	data, err := s.doJSON(ctx, http.MethodGet, "/v1/search?"+params.Encode(), nil)
-	if err != nil {
-		if len(out) > 0 {
-			return out, nil
-		}
-		return nil, err
-	}
-	remote, err := parseSpotifySearch(data)
-	if err != nil {
-		return nil, err
-	}
-	seen := make(map[string]struct{}, len(out))
-	for _, t := range out {
-		if t.SpotifyID != "" {
-			seen[t.SpotifyID] = struct{}{}
-		}
-	}
-	for _, t := range remote {
-		if len(out) >= limit {
-			break
-		}
-		if _, dup := seen[t.SpotifyID]; dup {
-			continue
-		}
-		seen[t.SpotifyID] = struct{}{}
-		out = append(out, t)
-	}
-	return out, nil
+type spotifyItem struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Artists []struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	} `json:"artists"`
 }
 
-func parseSpotifySearch(data []byte) ([]Track, error) {
-	var resp struct {
-		Tracks struct {
-			Items []struct {
-				ID      string `json:"id"`
-				Name    string `json:"name"`
-				Artists []struct {
-					Name string `json:"name"`
-				} `json:"artists"`
-				Album struct {
-					Name   string `json:"name"`
-					Images []struct {
-						URL string `json:"url"`
-					} `json:"images"`
-				} `json:"album"`
-			} `json:"items"`
-		} `json:"tracks"`
+func (it spotifyItem) track() Track {
+	t := Track{SpotifyID: it.ID, Title: it.Name}
+	names := make([]string, len(it.Artists))
+	for i, a := range it.Artists {
+		names[i] = a.Name
+		if a.ID != "" {
+			t.ArtistIDs = append(t.ArtistIDs, a.ID)
+		}
+	}
+	t.Artist = strings.Join(names, ", ")
+	return t
+}
+
+func (s *SpotifyClient) search(ctx context.Context, kind, query string) ([]Track, error) {
+	params := url.Values{"q": {query}, "type": {kind}, "limit": {strconv.Itoa(spotifySearchMax)}}
+	data, err := s.doJSON(ctx, http.MethodGet, "/v1/search?"+params.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	var resp map[string]struct {
+		Items []spotifyItem `json:"items"`
 	}
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return nil, err
 	}
-	out := make([]Track, 0, len(resp.Tracks.Items))
-	for _, it := range resp.Tracks.Items {
-		artists := make([]string, len(it.Artists))
-		for i, a := range it.Artists {
-			artists[i] = a.Name
-		}
-		cover := ""
-		if len(it.Album.Images) > 0 {
-			cover = it.Album.Images[0].URL
-		}
-		out = append(out, Track{
-			SpotifyID: it.ID,
-			Artist:    strings.Join(artists, ", "),
-			Title:     it.Name,
-			Album:     it.Album.Name,
-			CoverURL:  cover,
-		})
+	return toTracks(resp[kind+"s"].Items), nil
+}
+
+func toTracks(items []spotifyItem) []Track {
+	out := make([]Track, len(items))
+	for i, it := range items {
+		out[i] = it.track()
 	}
-	return out, nil
+	return out
+}
+
+func (s *SpotifyClient) SearchTracks(ctx context.Context, query string) ([]Track, error) {
+	return s.search(ctx, "track", query)
+}
+
+// SearchAlbums returns albums in the same shape as tracks. Their SpotifyID is an album ID.
+func (s *SpotifyClient) SearchAlbums(ctx context.Context, query string) ([]Track, error) {
+	return s.search(ctx, "album", query)
 }
 
 func (s *SpotifyClient) FetchAlbumTracks(ctx context.Context, albumID string) ([]Track, error) {
@@ -280,30 +237,12 @@ func (s *SpotifyClient) FetchAlbumTracks(ctx context.Context, albumID string) ([
 		return nil, err
 	}
 	var resp struct {
-		Items []struct {
-			ID      string `json:"id"`
-			Name    string `json:"name"`
-			Artists []struct {
-				Name string `json:"name"`
-			} `json:"artists"`
-		} `json:"items"`
+		Items []spotifyItem `json:"items"`
 	}
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return nil, err
 	}
-	out := make([]Track, 0, len(resp.Items))
-	for _, it := range resp.Items {
-		artists := make([]string, len(it.Artists))
-		for i, a := range it.Artists {
-			artists[i] = a.Name
-		}
-		out = append(out, Track{
-			SpotifyID: it.ID,
-			Artist:    strings.Join(artists, ", "),
-			Title:     it.Name,
-		})
-	}
-	return out, nil
+	return toTracks(resp.Items), nil
 }
 
 func (s *SpotifyClient) ReplacePlaylistItems(ctx context.Context, playlistID string, uris []string) error {
@@ -320,19 +259,6 @@ func (s *SpotifyClient) ReplacePlaylistItems(ctx context.Context, playlistID str
 			first = false
 		}
 		if _, err := s.doJSON(ctx, method, path, map[string]any{"uris": chunk}); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (s *SpotifyClient) AppendPlaylistItems(ctx context.Context, playlistID string, uris []string) error {
-	if len(uris) == 0 {
-		return nil
-	}
-	path := "/v1/playlists/" + url.PathEscape(playlistID) + "/items"
-	for chunk := range slices.Chunk(uris, spotifyBatchMax) {
-		if _, err := s.doJSON(ctx, http.MethodPost, path, map[string]any{"uris": chunk}); err != nil {
 			return err
 		}
 	}

@@ -191,7 +191,7 @@ func GenerateSyntheticBallots(s SeasonSchema, count int, seed int64) ([]Ballot, 
 		cat.Stages[Squash(pair[0])] = pair[1]
 		cat.Facts[Squash(pair[0])+"|"+Squash(pair[1])] = IdolFacts{
 			Born:    fmt.Sprintf("200%d-0%d-1%d", i%5, (i%9)+1, i%9),
-			Height:  160 + i,
+			Height:  float64(160 + i),
 			MBTI:    "ENFP",
 			Country: "KR",
 		}

@@ -1,6 +1,8 @@
 package kpop
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,21 +11,21 @@ import (
 	"time"
 
 	"github.com/rawizhere/pabochan/internal/kpopmaxxing"
+	"github.com/rawizhere/pabochan/internal/media"
 	"github.com/rawizhere/pabochan/internal/store"
 )
 
 type StoreAdapter struct {
-	db *store.Store
+	db      *store.Store
+	library *media.Library
 }
 
-func NewStoreAdapter(db *store.Store) *StoreAdapter {
-	return &StoreAdapter{db: db}
+// NewStoreAdapter needs the library only to save photos.
+func NewStoreAdapter(db *store.Store, library *media.Library) *StoreAdapter {
+	return &StoreAdapter{db: db, library: library}
 }
 
 func (a *StoreAdapter) LoadCatalog(ctx context.Context) (Snapshot, error) {
-	if a.db == nil {
-		return Snapshot{}, nil
-	}
 	rawArtists, err := a.db.ListKpopArtists(ctx)
 	if err != nil {
 		return Snapshot{}, err
@@ -67,15 +69,19 @@ func (a *StoreAdapter) LoadCatalog(ctx context.Context) (Snapshot, error) {
 	for _, r := range rawMVs {
 		addFile(r.MVCoverFileID)
 	}
-	files, err := a.db.FileNamesByIDs(ctx, fileIDs)
+	files, err := a.db.FilesByIDs(ctx, fileIDs)
 	if err != nil {
 		return Snapshot{}, err
 	}
 	mediaURL := func(id *int64) string {
-		if id == nil || files[*id] == "" {
+		if id == nil {
 			return ""
 		}
-		return "/media/" + files[*id]
+		f, ok := files[*id]
+		if !ok {
+			return ""
+		}
+		return "/media/" + f.SourceName()
 	}
 
 	artists := make([]Artist, 0, len(rawArtists))
@@ -117,6 +123,7 @@ func (a *StoreAdapter) LoadCatalog(ctx context.Context) (Snapshot, error) {
 			ID:             r.ID,
 			Slug:           r.Slug,
 			StageName:      r.Stage,
+			GroupIDs:       r.ArtistIDs,
 			WikidataID:     r.WikidataID,
 			Photo:          mediaURL(r.PhotoFileID),
 			Source:         r.Source,
@@ -154,7 +161,7 @@ func (a *StoreAdapter) LoadCatalog(ctx context.Context) (Snapshot, error) {
 			Title:     r.Title,
 			Aliases:   r.MVAliases,
 			Released:  r.Day.Format(time.DateOnly),
-			Thumb:     mediaURL(r.MVCoverFileID),
+			Thumb:     cmp.Or(mediaURL(r.MVCoverFileID), "/posts/player/youtube/"+r.YouTube+"/cover"),
 		})
 	}
 
@@ -165,13 +172,15 @@ func (a *StoreAdapter) LoadCatalog(ctx context.Context) (Snapshot, error) {
 			plays = *r.Plays
 		}
 		tracks = append(tracks, Track{
-			SpotifyID: r.TrackID,
-			Artist:    r.Artist,
-			Title:     r.Name,
-			Plays:     plays,
-
-			PlaysSource: r.PlaysSource,
-			PlaysDate:   r.PlaysDate,
+			SongKey:        r.SongKey,
+			SpotifyID:      r.TrackID,
+			Artist:         r.Artist,
+			ArtistIDs:      r.ArtistIDs,
+			Title:          r.Name,
+			Plays:          plays,
+			PlaysSource:    r.PlaysSource,
+			PlaysDate:      r.PlaysDate,
+			ManualOverride: r.ManualOverride,
 		})
 	}
 
@@ -185,9 +194,6 @@ func (a *StoreAdapter) LoadCatalog(ctx context.Context) (Snapshot, error) {
 }
 
 func (a *StoreAdapter) GetArtistsByIDs(ctx context.Context, ids []int64) ([]Artist, error) {
-	if a.db == nil || len(ids) == 0 {
-		return nil, nil
-	}
 	want := make(map[int64]struct{}, len(ids))
 	for _, id := range ids {
 		want[id] = struct{}{}
@@ -206,9 +212,6 @@ func (a *StoreAdapter) GetArtistsByIDs(ctx context.Context, ids []int64) ([]Arti
 }
 
 func (a *StoreAdapter) SaveEnrichResults(ctx context.Context, results []EnrichResult) error {
-	if a.db == nil {
-		return nil
-	}
 	now := time.Now().UTC()
 	for _, res := range results {
 		if res.ManualOverride || res.ArtistID <= 0 {
@@ -269,9 +272,6 @@ func (a *StoreAdapter) SaveIdols(ctx context.Context, idols []Idol) error {
 }
 
 func (a *StoreAdapter) SaveArtistPlays(ctx context.Context, plays []ArtistPlay) error {
-	if a.db == nil {
-		return nil
-	}
 	rows := make([]store.KpopArtistPlay, len(plays))
 	for i, p := range plays {
 		rows[i] = store.KpopArtistPlay{
@@ -282,19 +282,55 @@ func (a *StoreAdapter) SaveArtistPlays(ctx context.Context, plays []ArtistPlay) 
 	return a.db.SaveKpopArtistPlays(ctx, rows)
 }
 
-func (a *StoreAdapter) ListUnenrichedArtistIDs(ctx context.Context, limit int) ([]int64, error) {
-	if a.db == nil {
-		return nil, nil
-	}
-	return a.db.ListUnenrichedArtistIDs(ctx, limit)
+func (a *StoreAdapter) UnenrichedArtistIDs(ctx context.Context) ([]int64, error) {
+	return a.db.UnenrichedArtistIDs(ctx)
 }
 
-func (a *StoreAdapter) RecordSyncRun(ctx context.Context, run SyncRun) error {
-	if a.db == nil {
-		return nil
+func (a *StoreAdapter) SaveIdolPhoto(ctx context.Context, idolID int64, src []byte) error {
+	staged, err := a.library.Stage(ctx, bytes.NewReader(src), "photo", a.db.Settings())
+	if err != nil {
+		return err
 	}
-	summary, _ := json.Marshal(map[string]any{"status": run.Status, "items": run.Items})
-	return a.db.FinishSyncRun(ctx, run.Source, run.Error, summary)
+	defer staged.Discard()
+	fileID, err := a.db.SaveFile(ctx, staged.File, staged.Keep)
+	if err != nil {
+		return err
+	}
+	return a.db.SetMissingIdolPhoto(ctx, idolID, fileID)
+}
+
+func (a *StoreAdapter) SaveTrackPlays(ctx context.Context, songKey string, p SongPlay) error {
+	return a.db.UpdateTrackPlays(ctx, store.TrackPlaysUpdate{SongKey: songKey, Plays: &p.Plays, Status: "ok", Source: p.Source, Date: p.Date})
+}
+
+func (a *StoreAdapter) SyncRuns(ctx context.Context) (map[string]SyncRun, error) {
+	rows, err := a.db.SyncRuns(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]SyncRun, len(rows))
+	for _, r := range rows {
+		if r.StartedAt != nil {
+			out[r.Job] = SyncRun{StartedAt: *r.StartedAt, Error: r.Error}
+		}
+	}
+	return out, nil
+}
+
+func (a *StoreAdapter) StartSyncRun(ctx context.Context, job string) error {
+	return a.db.StartSyncRun(ctx, job)
+}
+
+func (a *StoreAdapter) FinishSyncRun(ctx context.Context, job string, items int, failure error) error {
+	summary, err := json.Marshal(map[string]int{"items": items})
+	if err != nil {
+		return err
+	}
+	text := ""
+	if failure != nil {
+		text = failure.Error()
+	}
+	return a.db.FinishSyncRun(ctx, job, text, summary)
 }
 
 func fromStoreArtist(r store.KpopArtist) Artist {
@@ -362,9 +398,7 @@ func NewCatalogAdapterWithMatches(cat *Catalog, matches []store.KpopSeasonMatch)
 			if err := json.Unmarshal(m.Tracks, &tracks); err != nil || len(tracks) == 0 {
 				continue
 			}
-			if key := Normalize(m.Key); key != "" {
-				albums[key] = tracks
-			}
+			albums[m.Key] = tracks
 		}
 	}
 	return &CatalogAdapter{cat: cat, albumTracks: albums}
@@ -397,8 +431,8 @@ func (c *CatalogAdapter) StageGroup(squashedStage string) (string, bool) {
 	if c == nil || c.cat == nil {
 		return "", false
 	}
-	id, ok := c.cat.uniqueIdolByStage[Normalize(squashedStage)]
-	if !ok || id.ArtistName == "" {
+	id, ok := c.cat.stageIdol[Normalize(squashedStage)]
+	if !ok {
 		return "", false
 	}
 	return id.ArtistName, true
@@ -408,8 +442,12 @@ func (c *CatalogAdapter) SoloCanonical(squashedName string) (string, bool) {
 	if c == nil || c.cat == nil {
 		return "", false
 	}
+	if id, ok := c.cat.soloIdol[Normalize(squashedName)]; ok {
+		return id.StageName, true
+	}
+	// The calendar lists soloists as artists. An artist with members is a group, not an idol.
 	a, ok := c.cat.ResolveArtist(squashedName)
-	if !ok {
+	if !ok || c.cat.hasMembers[a.ID] {
 		return "", false
 	}
 	return a.Name, true
@@ -446,21 +484,30 @@ func (c *CatalogAdapter) AgencyHolding(name string) string {
 	return ""
 }
 
+// PhotoFor is the picture of an answer nobody uploaded one for: the idol's own photo, else her group's.
 func (c *CatalogAdapter) PhotoFor(name string) string {
 	if c == nil || c.cat == nil {
 		return ""
 	}
-	if a, ok := c.cat.ResolveArtist(name); ok {
-		return a.Photo
+	if photo := c.IdolPhoto(name); photo != "" {
+		return photo
+	}
+	if groups := ResolveGroupsIn(c.cat, name); len(groups) > 0 {
+		return groups[0].Photo
 	}
 	return ""
 }
 
+// IdolPhoto takes the name as scoring writes it, "Karina (aespa)" or a soloist's stage name.
 func (c *CatalogAdapter) IdolPhoto(fullName string) string {
 	if c == nil || c.cat == nil {
 		return ""
 	}
-	if id, ok := c.cat.ResolveIdol(fullName); ok {
+	stage, group := fullName, ""
+	if m := parenRe.FindStringSubmatch(fullName); m != nil {
+		stage, group = m[1], m[2]
+	}
+	if id, ok := c.cat.idolByPair[idolPair{stage: Normalize(stage), group: Normalize(group)}]; ok {
 		return id.Photo
 	}
 	return ""
@@ -474,7 +521,7 @@ func (c *CatalogAdapter) IdolFacts(stage, group string) (kpopmaxxing.IdolFacts, 
 	if !ok {
 		return kpopmaxxing.IdolFacts{}, false
 	}
-	return kpopmaxxing.IdolFacts{Born: id.BirthDate, Height: int(id.HeightCM), MBTI: id.MBTI, Country: id.Country}, true
+	return kpopmaxxing.IdolFacts{Born: id.BirthDate, Height: id.HeightCM, MBTI: id.MBTI, Country: id.Country}, true
 }
 
 func (c *CatalogAdapter) ArtistPopularity(name string) (int, bool) {
@@ -492,7 +539,7 @@ func (c *CatalogAdapter) AlbumTracks(songKey string) []kpopmaxxing.AlbumTrack {
 	if c == nil || len(c.albumTracks) == 0 {
 		return nil
 	}
-	return c.albumTracks[Normalize(songKey)]
+	return c.albumTracks[songKey]
 }
 
 func (c *CatalogAdapter) SongPlays(songKey string) (kpopmaxxing.PlayInfo, bool) {
