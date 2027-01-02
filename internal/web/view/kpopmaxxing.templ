@@ -225,7 +225,7 @@ templ KpopEditor(p Page, d KpopEditorData) {
 							<input type="file" accept="image/jpeg,image/png,image/webp" data-slot="avatar" disabled?={ d.ReadOnly && !d.AvatarOnly }/>
 						</label>
 						if img := d.SlotFiles["avatar"]; img != "" {
-							<img src={ img } width="72" height="72" alt="avatar" loading="lazy" decoding="async"/>
+							<img src={ img } data-slot-preview="avatar" width="72" height="72" alt="avatar" loading="lazy" decoding="async"/>
 						}
 						if len(d.Themes) > 0 {
 							<label>
@@ -269,7 +269,7 @@ templ KpopEditor(p Page, d KpopEditorData) {
 												<input type="file" accept="image/jpeg,image/png,image/webp" data-slot={ key } disabled?={ d.ReadOnly }/>
 											</label>
 											if img := d.SlotFiles[key]; img != "" {
-												<img src={ img } width="72" height="72" alt={ key } loading="lazy" decoding="async"/>
+												<img src={ img } data-slot-preview={ key } width="72" height="72" alt={ key } loading="lazy" decoding="async"/>
 											}
 											if nom.HasNote {
 												<label>

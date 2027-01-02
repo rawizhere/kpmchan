@@ -2,6 +2,8 @@ package view
 
 import (
 	"fmt"
+	"strings"
+
 	"github.com/rawizhere/pabochan/internal/kpopmaxxing"
 )
 
@@ -75,6 +77,7 @@ templ KpopDetailsPage(p Page, seasonSlug, seasonTitle string, rev int, data kpop
 												data-artist={ entry.Artist + " " + entry.Group }
 												data-idol={ entry.Stage }
 												data-gen={ fmtIntOrEmpty(entry.Gen) }
+												data-voters={ joinVoters(entry.Voters) }
 											>
 												<strong>{ entry.Name }</strong>
 												if entry.Artist != "" && entry.Artist != entry.Name {
@@ -116,4 +119,15 @@ func fmtIntOrEmpty(n int) string {
 		return ""
 	}
 	return fmt.Sprint(n)
+}
+
+func joinVoters(vs []kpopmaxxing.VoterRef) string {
+	if len(vs) == 0 {
+		return ""
+	}
+	nicks := make([]string, len(vs))
+	for i, v := range vs {
+		nicks[i] = v.Nick
+	}
+	return strings.Join(nicks, " ")
 }

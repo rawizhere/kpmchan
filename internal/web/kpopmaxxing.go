@@ -56,13 +56,20 @@ func (k *kpopSnapshots) cache(slug string) *kpopmaxxing.SnapshotCache {
 	return c
 }
 
-func (k *kpopSnapshots) set(slug string, snap *kpopmaxxing.FrozenSnapshot) {
-	k.cache(slug).Store(snap)
+func kpopCacheKey(slug, lang string) string {
+	if lang == "" {
+		lang = "en"
+	}
+	return slug + ":" + lang
 }
 
-func (k *kpopSnapshots) get(slug string) *kpopmaxxing.FrozenSnapshot {
+func (k *kpopSnapshots) set(slug, lang string, snap *kpopmaxxing.FrozenSnapshot) {
+	k.cache(kpopCacheKey(slug, lang)).Store(snap)
+}
+
+func (k *kpopSnapshots) get(slug, lang string) *kpopmaxxing.FrozenSnapshot {
 	k.mu.RLock()
-	c := k.bySlug[slug]
+	c := k.bySlug[kpopCacheKey(slug, lang)]
 	k.mu.RUnlock()
 	if c == nil {
 		return nil
@@ -73,6 +80,9 @@ func (k *kpopSnapshots) get(slug string) *kpopmaxxing.FrozenSnapshot {
 func (k *kpopSnapshots) clear(slug string) {
 	k.mu.Lock()
 	delete(k.bySlug, slug)
+	delete(k.bySlug, slug+":en")
+	delete(k.bySlug, slug+":ru")
+	delete(k.bySlug, slug+":ko")
 	k.mu.Unlock()
 }
 
@@ -140,28 +150,24 @@ func (s *Server) kpopHomeCard(ctx context.Context) (templ.Component, error) {
 	if !settings.Kpopmaxxing || !settings.KpopmaxxingHome {
 		return nil, nil
 	}
-	seasons, err := s.Store.ListSeasons(ctx)
+	seasons, err := s.Store.ListSeasonSummaries(ctx, false, 3)
 	if err != nil || len(seasons) == 0 {
 		return nil, err
 	}
 	lang := view.LangOf(ctx)
-	items := make([]view.KpopSeasonSummary, 0, min(len(seasons), 3))
+	items := make([]view.KpopSeasonSummary, 0, len(seasons))
 	for _, se := range seasons {
 		if se.Status == "draft" || se.Status == "archived" {
 			continue
 		}
-		ballots, _ := s.Store.ListSeasonBallots(ctx, se.ID, false)
 		items = append(items, view.KpopSeasonSummary{
 			Slug:        se.Slug,
-			Title:       resolveSeasonTitle(se, lang),
+			Title:       resolveSeasonTitle(se.KpopSeason, lang),
 			Status:      se.Status,
-			BallotCount: len(ballots),
+			BallotCount: se.BallotCount,
 			MinFill:     se.MinFill,
 			Rev:         se.SchemaRev,
 		})
-		if len(items) == 3 {
-			break
-		}
 	}
 	if len(items) == 0 {
 		return nil, nil
@@ -256,13 +262,6 @@ func (s *Server) loadEditableBallot(r *http.Request, v *visitor) (store.KpopSeas
 	return se, b, nil
 }
 
-func (s *Server) kpopCatalogLookup() kpopmaxxing.CatalogLookup {
-	if s.Kpop == nil {
-		return nil
-	}
-	return kpop.NewCatalogAdapter(s.Kpop.Catalog())
-}
-
 func (s *Server) buildSeasonSnapshot(ctx context.Context, se store.KpopSeason, lang string) (*kpopmaxxing.FrozenSnapshot, kpopmaxxing.DetailsView, error) {
 	sc := decodeSeasonSchema(se)
 	if lang == "" {
@@ -283,11 +282,23 @@ func (s *Server) buildSeasonSnapshot(ctx context.Context, se store.KpopSeason, l
 	if err != nil {
 		return nil, kpopmaxxing.DetailsView{}, err
 	}
+	filesByBallot, _ := s.Store.ListSeasonBallotFiles(ctx, se.ID)
 	ballots := make([]kpopmaxxing.Ballot, 0, len(rows))
 	for _, r := range rows {
+		var imgs map[string]string
+		if files := filesByBallot[r.ID]; len(files) > 0 {
+			imgs = make(map[string]string, len(files)*2)
+			for _, f := range files {
+				if f.SrcURL != "" {
+					imgs[f.Slot] = f.SrcURL
+					imgs[f.Slot+"-img"] = f.SrcURL
+				}
+			}
+		}
 		ballots = append(ballots, kpopmaxxing.Ballot{
 			ID:       r.PublicID,
 			State:    decodeBallotState(r.State),
+			Images:   imgs,
 			Excluded: r.Excluded,
 		})
 	}
@@ -295,7 +306,12 @@ func (s *Server) buildSeasonSnapshot(ctx context.Context, se store.KpopSeason, l
 	if len(se.Curations) > 0 {
 		_ = json.Unmarshal(se.Curations, &cur)
 	}
-	wrapped, err := kpopmaxxing.ComputeWrapped(sc, ballots, s.kpopCatalogLookup(), cur)
+	var cat kpopmaxxing.CatalogLookup
+	if s.Kpop != nil {
+		matches, _ := s.Store.ListSeasonMatches(ctx, se.ID)
+		cat = kpop.NewCatalogAdapterWithMatches(s.Kpop.Catalog(), matches)
+	}
+	wrapped, err := kpopmaxxing.ComputeWrapped(sc, ballots, cat, cur)
 	if err != nil {
 		return nil, kpopmaxxing.DetailsView{}, err
 	}
@@ -308,27 +324,28 @@ func (s *Server) buildSeasonSnapshot(ctx context.Context, se store.KpopSeason, l
 	if err != nil {
 		return nil, kpopmaxxing.DetailsView{}, err
 	}
+	var musicCfg kpopmaxxing.MusicConfig
+	if len(se.MusicConfig) > 0 {
+		_ = json.Unmarshal(se.MusicConfig, &musicCfg)
+	}
+	deck.Music = musicCfg
 	cues := kpopmaxxing.BuildCues(deck)
 	snap, err := kpopmaxxing.BuildFrozenSnapshot(sc, layoutPlan, wrapped, details, deck, cues)
 	return snap, details, err
 }
 
 func (s *Server) kpopSeasons(w http.ResponseWriter, r *http.Request, v *visitor) error {
-	seasons, err := s.Store.ListSeasons(r.Context())
+	seasons, err := s.Store.ListSeasonSummaries(r.Context(), isAdmin(v), 0)
 	if err != nil {
 		return err
 	}
 	items := make([]view.KpopSeasonSummary, 0, len(seasons))
 	for _, se := range seasons {
-		if se.Status == "draft" && !isAdmin(v) {
-			continue
-		}
-		ballots, _ := s.Store.ListSeasonBallots(r.Context(), se.ID, false)
 		items = append(items, view.KpopSeasonSummary{
 			Slug:        se.Slug,
-			Title:       resolveSeasonTitle(se, v.lang),
+			Title:       resolveSeasonTitle(se.KpopSeason, v.lang),
 			Status:      se.Status,
-			BallotCount: len(ballots),
+			BallotCount: se.BallotCount,
 			MinFill:     se.MinFill,
 			Rev:         se.SchemaRev,
 		})
@@ -718,7 +735,7 @@ func (s *Server) kpopArtifact(kind string) handler {
 	return func(w http.ResponseWriter, r *http.Request, v *visitor) error {
 		slug := r.PathValue("season")
 		// kpopCache only holds published seasons, so a hit skips the DB completely.
-		if snap := s.kpopCache.get(slug); snap != nil {
+		if snap := s.kpopCache.get(slug, v.lang); snap != nil {
 			serveGzipArtifact(w, r, pickArtifact(snap, kind), true)
 			return nil
 		}
@@ -733,7 +750,7 @@ func (s *Server) kpopArtifact(kind string) handler {
 		if se.Status == "published" {
 			if row, err := s.Store.SeasonSnapshot(r.Context(), se.ID); err == nil {
 				if snap, err := snapshotFromRow(se, row, v.lang); err == nil {
-					s.kpopCache.set(se.Slug, snap)
+					s.kpopCache.set(se.Slug, v.lang, snap)
 					serveGzipArtifact(w, r, pickArtifact(snap, kind), true)
 					return nil
 				}
@@ -755,7 +772,7 @@ func (s *Server) kpopArtifact(kind string) handler {
 			writeJSON(w, r, http.StatusOK, plan)
 			return nil
 		}
-		res, err, _ := s.kpopCache.flights.Do(slug, func() (any, error) {
+		res, err, _ := s.kpopCache.flights.Do(kpopCacheKey(slug, v.lang), func() (any, error) {
 			snap, _, err := s.buildSeasonSnapshot(r.Context(), se, v.lang)
 			return snap, err
 		})
@@ -764,7 +781,7 @@ func (s *Server) kpopArtifact(kind string) handler {
 		}
 		snap := res.(*kpopmaxxing.FrozenSnapshot)
 		if se.Status == "published" {
-			s.kpopCache.set(slug, snap)
+			s.kpopCache.set(slug, v.lang, snap)
 			serveGzipArtifact(w, r, pickArtifact(snap, kind), true)
 			return nil
 		}
@@ -811,6 +828,11 @@ func snapshotFromRow(se store.KpopSeason, row store.KpopSeasonSnapshot, lang str
 	if err != nil {
 		return nil, err
 	}
+	var musicCfg kpopmaxxing.MusicConfig
+	if len(se.MusicConfig) > 0 {
+		_ = json.Unmarshal(se.MusicConfig, &musicCfg)
+	}
+	deck.Music = musicCfg
 	return kpopmaxxing.BuildFrozenSnapshot(sc, layout, wrapped, details, deck, cues)
 }
 
@@ -849,7 +871,7 @@ func (s *Server) kpopDetails(w http.ResponseWriter, r *http.Request, v *visitor)
 		return board.ErrNotFound
 	}
 	var details kpopmaxxing.DetailsView
-	if snap := s.kpopCache.get(se.Slug); snap != nil && se.Status == "published" {
+	if snap := s.kpopCache.get(se.Slug, v.lang); snap != nil && se.Status == "published" {
 		_ = json.Unmarshal(snap.Details.Raw, &details)
 	} else if row, err := s.Store.SeasonSnapshot(r.Context(), se.ID); err == nil {
 		_ = json.Unmarshal(row.DetailsJSON, &details)
@@ -983,7 +1005,7 @@ func (s *Server) kpopQueueMVs(w http.ResponseWriter, r *http.Request, v *visitor
 	}
 	target := active[0]
 	var wrapped kpopmaxxing.WrappedResult
-	if snap := s.kpopCache.get(se.Slug); snap != nil {
+	if snap := s.kpopCache.get(se.Slug, "en"); snap != nil {
 		_ = json.Unmarshal(snap.Wrapped.Raw, &wrapped)
 	} else if row, err := s.Store.SeasonSnapshot(r.Context(), se.ID); err == nil {
 		_ = json.Unmarshal(row.WrappedJSON, &wrapped)
@@ -1011,7 +1033,10 @@ func (s *Server) kpopQueueMVs(w http.ResponseWriter, r *http.Request, v *visitor
 			continue
 		}
 		seen[yt] = true
-		link := "https://www.youtube.com/watch?v=" + yt
+		link := yt
+		if !strings.HasPrefix(link, "http://") && !strings.HasPrefix(link, "https://") {
+			link = "https://www.youtube.com/watch?v=" + yt
+		}
 		sub, err := s.Rooms.Prepare(r.Context(), s.Posting, store.NewPost{
 			Board:    board.RoomsSlug,
 			ThreadID: target.ID,
@@ -1025,6 +1050,9 @@ func (s *Server) kpopQueueMVs(w http.ResponseWriter, r *http.Request, v *visitor
 			continue
 		}
 		queued++
+	}
+	if queued == 0 {
+		return board.Invalid("No winning MVs could be queued.")
 	}
 	return seeOther(w, r, "/rooms/"+strconv.FormatInt(target.ID, 10))
 }

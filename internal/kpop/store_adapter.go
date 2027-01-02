@@ -346,11 +346,32 @@ func fromStoreArtist(r store.KpopArtist) Artist {
 }
 
 type CatalogAdapter struct {
-	cat *Catalog
+	cat         *Catalog
+	albumTracks map[string][]kpopmaxxing.AlbumTrack
 }
 
 func NewCatalogAdapter(cat *Catalog) *CatalogAdapter {
-	return &CatalogAdapter{cat: cat}
+	return NewCatalogAdapterWithMatches(cat, nil)
+}
+
+func NewCatalogAdapterWithMatches(cat *Catalog, matches []store.KpopSeasonMatch) *CatalogAdapter {
+	var albums map[string][]kpopmaxxing.AlbumTrack
+	if len(matches) > 0 {
+		albums = make(map[string][]kpopmaxxing.AlbumTrack)
+		for _, m := range matches {
+			if m.Kind != "album" || len(m.Tracks) == 0 {
+				continue
+			}
+			var tracks []kpopmaxxing.AlbumTrack
+			if err := json.Unmarshal(m.Tracks, &tracks); err != nil || len(tracks) == 0 {
+				continue
+			}
+			if key := Normalize(m.Key); key != "" {
+				albums[key] = tracks
+			}
+		}
+	}
+	return &CatalogAdapter{cat: cat, albumTracks: albums}
 }
 
 func (c *CatalogAdapter) GroupsIn(text string) []kpopmaxxing.ArtistInfo {
@@ -509,8 +530,11 @@ func (c *CatalogAdapter) ArtistPopularity(name string) (int, bool) {
 	return int(a.MonthlyPlays), true
 }
 
-func (c *CatalogAdapter) AlbumTracks(_ string) []kpopmaxxing.AlbumTrack {
-	return nil
+func (c *CatalogAdapter) AlbumTracks(songKey string) []kpopmaxxing.AlbumTrack {
+	if c == nil || len(c.albumTracks) == 0 {
+		return nil
+	}
+	return c.albumTracks[Normalize(songKey)]
 }
 
 func (c *CatalogAdapter) SongPlays(songKey string) (kpopmaxxing.PlayInfo, bool) {

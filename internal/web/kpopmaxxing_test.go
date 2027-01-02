@@ -33,7 +33,7 @@ func TestKpopmaxxingSnapshotArtifactAndETag(t *testing.T) {
 	}
 
 	s := &Server{kpopCache: newKpopSnapshots()}
-	s.kpopCache.set("2026", snap)
+	s.kpopCache.set("2026", "en", snap)
 
 	req := httptest.NewRequest(http.MethodGet, "/kpopmaxxing/2026/wrapped.json", nil)
 	req.Header.Set("Accept-Encoding", "gzip")
@@ -109,7 +109,7 @@ func BenchmarkServePublishedWrapped(b *testing.B) {
 	}
 
 	s := &Server{kpopCache: newKpopSnapshots()}
-	s.kpopCache.set("2026", snap)
+	s.kpopCache.set("2026", "en", snap)
 	v := &visitor{lang: "en"}
 	handler := s.kpopArtifact("wrapped")
 

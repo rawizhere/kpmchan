@@ -139,21 +139,16 @@ func (s *Server) staffKpopSeasonStatus(w http.ResponseWriter, r *http.Request, _
 	}
 	status := strings.TrimSpace(r.PostFormValue("status"))
 	switch status {
-	case "draft", "open", "closed", "published", "archived":
+	case "draft", "open", "closed", "archived":
+	case "published":
+		return board.Invalid("Use the Wrapped tab to freeze and publish a season.")
 	default:
 		return board.Invalid("Unknown season status.")
 	}
-	var pubAt *time.Time
-	if status == "published" {
-		now := time.Now().UTC()
-		pubAt = &now
-	}
-	if err := s.Store.SetSeasonStatus(r.Context(), se.ID, status, pubAt); err != nil {
+	if err := s.Store.SetSeasonStatus(r.Context(), se.ID, status, nil); err != nil {
 		return err
 	}
-	if status != "published" {
-		s.kpopCache.clear(se.Slug)
-	}
+	s.kpopCache.clear(se.Slug)
 	return seeOther(w, r, "/staff/kpopmaxxing/seasons")
 }
 
@@ -193,10 +188,9 @@ func (s *Server) freezeSeason(r *http.Request, se store.KpopSeason) error {
 		return err
 	}
 	// Only published snapshots may enter the public cache.
+	s.kpopCache.clear(se.Slug)
 	if se.Status == "published" {
-		s.kpopCache.set(se.Slug, snap)
-	} else {
-		s.kpopCache.clear(se.Slug)
+		s.kpopCache.set(se.Slug, "en", snap)
 	}
 	return nil
 }
@@ -261,9 +255,7 @@ func (s *Server) staffKpopSaveBuilder(w http.ResponseWriter, r *http.Request, v 
 	if err != nil {
 		return err
 	}
-	se.Schema = updated
-	se.SchemaRev = next.Rev
-	if err := s.Store.UpdateSeason(r.Context(), se); err != nil {
+	if _, err := s.Store.UpdateSeasonSchema(r.Context(), se.ID, se.SchemaRev, updated); err != nil {
 		return err
 	}
 	s.kpopCache.clear(se.Slug)
@@ -333,10 +325,10 @@ func (s *Server) staffKpopSaveCurations(w http.ResponseWriter, r *http.Request, 
 	if !json.Valid(raw) {
 		return board.Invalid("Curations must be valid JSON.")
 	}
-	se.Curations = raw
-	if err := s.Store.UpdateSeason(r.Context(), se); err != nil {
+	if err := s.Store.UpdateSeasonCurations(r.Context(), se.ID, raw); err != nil {
 		return err
 	}
+	s.kpopCache.clear(se.Slug)
 	return seeOther(w, r, "/staff/kpopmaxxing/ballots?season="+se.Slug)
 }
 
@@ -359,10 +351,10 @@ func (s *Server) staffKpopSaveWrapped(w http.ResponseWriter, r *http.Request, _ 
 	if !json.Valid(raw) {
 		return board.Invalid("Slides configuration must be valid JSON.")
 	}
-	se.SlidesConfig = raw
-	if err := s.Store.UpdateSeason(r.Context(), se); err != nil {
+	if err := s.Store.UpdateSeasonSlides(r.Context(), se.ID, raw); err != nil {
 		return err
 	}
+	s.kpopCache.clear(se.Slug)
 	return seeOther(w, r, "/staff/kpopmaxxing/wrapped?season="+se.Slug)
 }
 
@@ -371,14 +363,23 @@ func (s *Server) staffKpopPublishWrapped(w http.ResponseWriter, r *http.Request,
 	if err != nil {
 		return err
 	}
-	now := time.Now().UTC()
-	if err := s.Store.SetSeasonStatus(r.Context(), se.ID, "published", &now); err != nil {
+	snap, _, err := s.buildSeasonSnapshot(r.Context(), se, "en")
+	if err != nil {
 		return err
 	}
-	se.Status = "published"
-	if err := s.freezeSeason(r, se); err != nil {
+	snapRow := store.KpopSeasonSnapshot{
+		SeasonID:     se.ID,
+		RulesVersion: fmt.Sprintf("rev-%d", se.SchemaRev),
+		SchemaJSON:   snap.Schema.Raw,
+		LayoutJSON:   snap.Layout.Raw,
+		WrappedJSON:  snap.Wrapped.Raw,
+		DetailsJSON:  snap.Details.Raw,
+		CuesJSON:     snap.Cues.Raw,
+	}
+	if _, err := s.Store.PublishSeason(r.Context(), snapRow); err != nil {
 		return err
 	}
+	s.kpopCache.clear(se.Slug)
 	return seeOther(w, r, "/staff/kpopmaxxing/wrapped?season="+se.Slug)
 }
 
@@ -419,10 +420,10 @@ func (s *Server) staffKpopUploadAudio(w http.ResponseWriter, r *http.Request, _ 
 	if err != nil {
 		return err
 	}
-	se.MusicConfig = raw
-	if err := s.Store.UpdateSeason(r.Context(), se); err != nil {
+	if err := s.Store.UpdateSeasonMusic(r.Context(), se.ID, raw); err != nil {
 		return err
 	}
+	s.kpopCache.clear(se.Slug)
 	return seeOther(w, r, "/staff/kpopmaxxing/wrapped?season="+se.Slug)
 }
 

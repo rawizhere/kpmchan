@@ -193,6 +193,8 @@ type MusicConfig struct {
 	TopLimit        int      `json:"top_limit,omitempty"`
 	PlaylistName    string   `json:"playlist_name,omitempty"`
 	ExcludeStatuses []string `json:"exclude_statuses,omitempty"`
+	AudioFileID     int64    `json:"audio_file_id,omitempty"`
+	AudioURL        string   `json:"audio_url,omitempty"`
 }
 
 // CurationConfig holds optional editorial overrides supplied at Wrapped compute time.

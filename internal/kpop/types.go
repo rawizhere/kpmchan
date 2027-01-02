@@ -130,14 +130,14 @@ type EnrichResult struct {
 }
 
 type SearchHit struct {
-	Kind      string
-	ID        int64
-	Slug      string
-	Name      string
-	Subtitle  string
-	Secondary string
-	Photo     string
-	External  string
+	Kind      string `json:"kind"`
+	ID        int64  `json:"id"`
+	Slug      string `json:"slug,omitempty"`
+	Name      string `json:"name"`
+	Subtitle  string `json:"sub,omitempty"`
+	Secondary string `json:"artist,omitempty"`
+	Photo     string `json:"photo,omitempty"`
+	External  string `json:"external,omitempty"`
 }
 
 type Snapshot struct {

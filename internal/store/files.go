@@ -87,7 +87,7 @@ func (s *Store) queueUnusedFiles(ctx context.Context) error {
 		AND NOT EXISTS (SELECT FROM kpop_agencies ag WHERE ag.logo_file_id = f.id)
 		AND NOT EXISTS (SELECT FROM kpop_idols i WHERE i.photo_file_id = f.id)
 		AND NOT EXISTS (SELECT FROM kpop_tracks t WHERE t.img_file_id = f.id)
-		AND NOT EXISTS (SELECT FROM kpop_seasons ks WHERE jsonb_path_exists(ks.music_config, '$.**.file_id ? (@ == $id || @ == $id_str)', jsonb_build_object('id', f.id, 'id_str', f.id::text)))`
+		AND NOT EXISTS (SELECT 1 FROM kpop_seasons ks WHERE jsonb_path_exists(ks.music_config, '$.audio_file_id ? (@ == $id)', jsonb_build_object('id', f.id)) OR jsonb_path_exists(ks.music_config, '$.file_id ? (@ == $id)', jsonb_build_object('id', f.id)))`
 	return s.runTx(ctx, func(tx pgx.Tx) error {
 		ids, err := column[int64](ctx, tx, `SELECT f.id FROM files f WHERE`+unused+` LIMIT 1000 FOR UPDATE SKIP LOCKED`)
 		if err != nil || len(ids) == 0 {

@@ -203,9 +203,11 @@ func (s *Service) DrainEnrichBatch(ctx context.Context) ([]EnrichResult, error) 
 			continue
 		}
 		if a.WikidataID == "" {
-			mbRes, found := s.discoverViaMusicBrainz(ctx, a)
+			mbRes, found, mbErr := s.discoverViaMusicBrainz(ctx, a)
 			if !found {
-				s.markMiss(id)
+				if mbErr == nil {
+					s.markMiss(id)
+				}
 				continue
 			}
 			if mbRes.WikidataID != "" {
@@ -230,8 +232,6 @@ func (s *Service) DrainEnrichBatch(ctx context.Context) ([]EnrichResult, error) 
 					toSave = append(toSave, mbRes)
 					results = append(results, mbRes)
 					delete(qidToID, qid)
-				} else {
-					s.markMiss(id)
 				}
 			}
 			if len(toSave) > 0 {
@@ -300,24 +300,27 @@ func (s *Service) DrainEnrichBatch(ctx context.Context) ([]EnrichResult, error) 
 	return results, nil
 }
 
-func (s *Service) discoverViaMusicBrainz(ctx context.Context, a Artist) (EnrichResult, bool) {
+func (s *Service) discoverViaMusicBrainz(ctx context.Context, a Artist) (EnrichResult, bool, error) {
 	if s.musicbrainz == nil {
-		return EnrichResult{}, false
+		return EnrichResult{}, false, nil
 	}
 	mbid := a.MusicBrainzID
 	if mbid == "" {
 		if a.Name == "" {
-			return EnrichResult{}, false
+			return EnrichResult{}, false, nil
 		}
 		found, err := s.musicbrainz.SearchArtistByName(ctx, a.Name)
-		if err != nil || found == "" {
-			return EnrichResult{}, false
+		if err != nil {
+			return EnrichResult{}, false, err
+		}
+		if found == "" {
+			return EnrichResult{}, false, nil
 		}
 		mbid = found
 	}
 	mb, err := s.musicbrainz.LookupArtist(ctx, mbid)
 	if err != nil {
-		return EnrichResult{ArtistID: a.ID, MusicBrainzID: mbid, Source: SourceMusicBrainz}, mbid != a.MusicBrainzID
+		return EnrichResult{ArtistID: a.ID, MusicBrainzID: mbid, Source: SourceMusicBrainz}, mbid != a.MusicBrainzID, err
 	}
 	return EnrichResult{
 		ArtistID:      a.ID,
@@ -330,7 +333,14 @@ func (s *Service) discoverViaMusicBrainz(ctx context.Context, a Artist) (EnrichR
 		SpotifyID:     mb.SpotifyID,
 		YouTubeID:     mb.YouTubeID,
 		Source:        SourceMusicBrainz,
-	}, true
+	}, true, nil
+}
+
+func (s *Service) hasPending() bool {
+	s.mu.Lock()
+	n := len(s.pending)
+	s.mu.Unlock()
+	return n > 0
 }
 
 func (s *Service) popPending(limit int) []int64 {
@@ -428,8 +438,19 @@ func (s *Service) Run(ctx context.Context) {
 			if s.enabled != nil && !s.enabled() {
 				continue
 			}
-			if _, err := s.DrainEnrichBatch(ctx); err != nil && ctx.Err() == nil {
-				slog.WarnContext(ctx, "kpop: enrich batch failed", "err", err)
+			for s.hasPending() {
+				if ctx.Err() != nil {
+					return
+				}
+				if s.enabled != nil && !s.enabled() {
+					break
+				}
+				if _, err := s.DrainEnrichBatch(ctx); err != nil {
+					if ctx.Err() == nil {
+						slog.WarnContext(ctx, "kpop: enrich batch failed", "err", err)
+					}
+					break
+				}
 			}
 		case <-syncTicker.C:
 			if next := s.currentSyncInterval(); next != interval {

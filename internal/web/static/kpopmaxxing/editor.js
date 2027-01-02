@@ -172,6 +172,7 @@ async function initEditor() {
   const saveUrl = form.action;
   const baseUrl = saveUrl.replace(/\/$/, '');
   let version = Number(form.dataset.version || '0') || 0;
+  let editGen = 0;
   let dirty = false;
   let saving = false;
   let conflicted = false;
@@ -216,6 +217,7 @@ async function initEditor() {
   async function saveNow() {
     if (!dirty || saving || conflicted || !saveUrl) return;
     saving = true;
+    const sentGen = editGen;
     const sending = buildPayload(form, version);
     setStatus(statusEl, 'saving', tr('Сохранение...', 'Saving...', '저장 중...'));
     try {
@@ -244,8 +246,14 @@ async function initEditor() {
       } else {
         version += 1;
       }
-      dirty = false;
-      setStatus(statusEl, 'saved', tr('Сохранено.', 'Saved.', '저장되었습니다.'));
+      if (sentGen === editGen) {
+        dirty = false;
+        setStatus(statusEl, 'saved', tr('Сохранено.', 'Saved.', '저장되었습니다.'));
+      } else {
+        dirty = true;
+        clearTimeout(saveTimer);
+        saveTimer = setTimeout(saveNow, 1500);
+      }
     } catch {
       setStatus(statusEl, 'error', tr('Нет соединения. Изменения не сохранены.', 'Network error. Changes were not saved.', '네트워크 오류로 저장되지 않았습니다.'));
     } finally {
@@ -255,6 +263,7 @@ async function initEditor() {
 
   function scheduleSave() {
     if (conflicted) return;
+    editGen += 1;
     dirty = true;
     setStatus(statusEl, 'dirty', tr('Есть несохранённые изменения.', 'Unsaved changes.', '저장되지 않은 변경사항이 있습니다.'));
     clearTimeout(saveTimer);

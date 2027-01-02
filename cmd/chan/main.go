@@ -209,10 +209,8 @@ func importKpop2026(ctx context.Context, db *store.Store, path string) error {
 	if err != nil {
 		return err
 	}
-	ballots := make([]kpopmaxxing.Ballot, 0, len(converted))
 	imported := 0
 	for _, mb := range converted {
-		ballots = append(ballots, mb.Ballot)
 		if mb.LegacyID != "" {
 			if _, err := db.BallotByLegacyID(ctx, mb.LegacyID); err == nil {
 				continue
@@ -241,12 +239,50 @@ func importKpop2026(ctx context.Context, db *store.Store, path string) error {
 		}
 		imported++
 	}
+	rows, err := db.ListSeasonBallots(ctx, se.ID, false)
+	if err != nil {
+		return err
+	}
+	ballotFiles, err := db.ListSeasonBallotFiles(ctx, se.ID)
+	if err != nil {
+		return err
+	}
+	matches, err := db.ListSeasonMatches(ctx, se.ID)
+	if err != nil {
+		return err
+	}
+	ballots := make([]kpopmaxxing.Ballot, 0, len(rows))
+	for _, r := range rows {
+		var st kpopmaxxing.BallotState
+		if len(r.State) > 0 {
+			_ = json.Unmarshal(r.State, &st)
+		}
+		var imgs map[string]string
+		if files := ballotFiles[r.ID]; len(files) > 0 {
+			imgs = make(map[string]string, len(files))
+			for _, f := range files {
+				if f.SrcURL != "" {
+					imgs[f.Slot] = f.SrcURL
+				}
+			}
+		}
+		ballots = append(ballots, kpopmaxxing.Ballot{
+			ID:       r.PublicID,
+			State:    st,
+			Images:   imgs,
+			Excluded: r.Excluded,
+		})
+	}
 	kpopSvc := kpop.NewService(kpop.NewStoreAdapter(db), nil, kpop.ServiceOptions{})
 	var lookup kpopmaxxing.CatalogLookup
 	if err := kpopSvc.Reload(ctx); err == nil {
-		lookup = kpop.NewCatalogAdapter(kpopSvc.Catalog())
+		lookup = kpop.NewCatalogAdapterWithMatches(kpopSvc.Catalog(), matches)
 	}
-	wrapped, err := kpopmaxxing.ComputeWrapped(schema, ballots, lookup, kpopmaxxing.CurationConfig{})
+	var cur kpopmaxxing.CurationConfig
+	if len(se.Curations) > 0 {
+		_ = json.Unmarshal(se.Curations, &cur)
+	}
+	wrapped, err := kpopmaxxing.ComputeWrapped(schema, ballots, lookup, cur)
 	if err != nil {
 		return err
 	}
@@ -255,22 +291,32 @@ func importKpop2026(ctx context.Context, db *store.Store, path string) error {
 	if err != nil {
 		return err
 	}
-	deck, err := kpopmaxxing.BuildDeck(schema, wrapped, kpopmaxxing.SlidesConfig{}, "en")
+	var slidesCfg kpopmaxxing.SlidesConfig
+	if len(se.SlidesConfig) > 0 {
+		_ = json.Unmarshal(se.SlidesConfig, &slidesCfg)
+	}
+	deck, err := kpopmaxxing.BuildDeck(schema, wrapped, slidesCfg, "en")
 	if err != nil {
 		return err
 	}
+	var musicCfg kpopmaxxing.MusicConfig
+	if len(se.MusicConfig) > 0 {
+		_ = json.Unmarshal(se.MusicConfig, &musicCfg)
+	}
+	deck.Music = musicCfg
 	cues := kpopmaxxing.BuildCues(deck)
 	snap, err := kpopmaxxing.BuildFrozenSnapshot(schema, layout, wrapped, details, deck, cues)
 	if err != nil {
 		return err
 	}
-	if err := db.FreezeSeasonSnapshot(ctx, store.KpopSeasonSnapshot{
+	newRev, err := db.PublishSeason(ctx, store.KpopSeasonSnapshot{
 		SeasonID: se.ID, RulesVersion: "2026-import",
 		SchemaJSON: snap.Schema.Raw, LayoutJSON: snap.Layout.Raw,
 		WrappedJSON: snap.Wrapped.Raw, DetailsJSON: snap.Details.Raw, CuesJSON: snap.Cues.Raw,
-	}); err != nil {
+	})
+	if err != nil {
 		return err
 	}
-	slog.InfoContext(ctx, "kpop 2026 import complete", "total", len(converted), "imported", imported)
+	slog.InfoContext(ctx, "kpop 2026 import complete", "total", len(converted), "imported", imported, "persisted", len(ballots), "schema_rev", newRev)
 	return nil
 }

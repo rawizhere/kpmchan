@@ -125,7 +125,7 @@ func TestDropUnusedFilesProtectsKpopRefs(t *testing.T) {
 	seasonID, err := s.CreateSeason(ctx, store.KpopSeason{
 		Slug:        "gc-test",
 		Title:       json.RawMessage(`{"en":"GC"}`),
-		MusicConfig: json.RawMessage(fmt.Sprintf(`{"cues":[{"file_id":%d}]}`, fMusic)),
+		MusicConfig: json.RawMessage(fmt.Sprintf(`{"audio_file_id":%d}`, fMusic)),
 	})
 	if err != nil {
 		t.Fatal(err)

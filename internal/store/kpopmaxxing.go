@@ -55,7 +55,7 @@ func seasonDefaults(s *KpopSeason) {
 	if s.Timezone == "" {
 		s.Timezone = "UTC"
 	}
-	if s.MinFill == 0 {
+	if s.MinFill < 0 {
 		s.MinFill = 85
 	}
 	if s.SchemaRev == 0 {
@@ -66,6 +66,27 @@ func seasonDefaults(s *KpopSeason) {
 			*p = json.RawMessage(`{}`)
 		}
 	}
+}
+
+type KpopSeasonSummaryRow struct {
+	KpopSeason
+	BallotCount int `db:"ballot_count"`
+}
+
+func (s *Store) ListSeasonSummaries(ctx context.Context, includeDrafts bool, limit int) ([]KpopSeasonSummaryRow, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	return list[KpopSeasonSummaryRow](ctx, s.pool, `SELECT s.id, s.slug, s.title, s.status, s.opens_at, s.deadline_at, s.timezone, s.min_fill,
+		s.avatar_open_until_publish, s.schema, s.layout_config, s.slides_config, s.music_config, s.curations,
+		s.playlist_id, s.playlist_url, s.schema_rev, s.published_at, s.created_at, s.updated_at,
+		COUNT(b.id)::int AS ballot_count
+		FROM kpop_seasons s
+		LEFT JOIN kpop_ballots b ON b.season_id = s.id AND b.deleted_at IS NULL
+		WHERE ($1 OR s.status <> 'draft')
+		GROUP BY s.id
+		ORDER BY s.created_at DESC, s.id DESC
+		LIMIT $2`, includeDrafts, limit)
 }
 
 func (s *Store) ListSeasons(ctx context.Context) ([]KpopSeason, error) {
@@ -120,6 +141,53 @@ func (s *Store) SetSeasonStatus(ctx context.Context, id int64, status string, pu
 	})
 }
 
+func (s *Store) UpdateSeasonSchema(ctx context.Context, id int64, expectedRev int, schema json.RawMessage) (int, error) {
+	if len(schema) == 0 {
+		schema = json.RawMessage(`{}`)
+	}
+	var rev int
+	err := s.pagesTx(ctx, func(tx *pageTx) error {
+		tx.lists()
+		var err error
+		rev, err = value[int](ctx, tx, `UPDATE kpop_seasons SET
+			schema = $3, schema_rev = schema_rev + 1, updated_at = now()
+			WHERE id = $1 AND schema_rev = $2 AND status NOT IN ('published','archived')
+			RETURNING schema_rev`, id, expectedRev, schema)
+		return err
+	})
+	return rev, err
+}
+
+func (s *Store) UpdateSeasonCurations(ctx context.Context, id int64, curations json.RawMessage) error {
+	if len(curations) == 0 {
+		curations = json.RawMessage(`{}`)
+	}
+	return s.pagesTx(ctx, func(tx *pageTx) error {
+		tx.lists()
+		return mustAffect(tx.Exec(ctx, `UPDATE kpop_seasons SET curations = $2, updated_at = now() WHERE id = $1`, id, curations))
+	})
+}
+
+func (s *Store) UpdateSeasonSlides(ctx context.Context, id int64, slides json.RawMessage) error {
+	if len(slides) == 0 {
+		slides = json.RawMessage(`{}`)
+	}
+	return s.pagesTx(ctx, func(tx *pageTx) error {
+		tx.lists()
+		return mustAffect(tx.Exec(ctx, `UPDATE kpop_seasons SET slides_config = $2, schema_rev = schema_rev + 1, updated_at = now() WHERE id = $1`, id, slides))
+	})
+}
+
+func (s *Store) UpdateSeasonMusic(ctx context.Context, id int64, music json.RawMessage) error {
+	if len(music) == 0 {
+		music = json.RawMessage(`{}`)
+	}
+	return s.pagesTx(ctx, func(tx *pageTx) error {
+		tx.lists()
+		return mustAffect(tx.Exec(ctx, `UPDATE kpop_seasons SET music_config = $2, schema_rev = schema_rev + 1, updated_at = now() WHERE id = $1`, id, music))
+	})
+}
+
 type KpopSeasonSnapshot struct {
 	SeasonID     int64           `db:"season_id"`
 	RulesVersion string          `db:"rules_version"`
@@ -131,22 +199,45 @@ type KpopSeasonSnapshot struct {
 	FrozenAt     time.Time       `db:"frozen_at"`
 }
 
+func upsertSeasonSnapshot(ctx context.Context, tx pgx.Tx, snap KpopSeasonSnapshot) error {
+	_, err := tx.Exec(ctx, `INSERT INTO kpop_season_snapshots (season_id, rules_version, schema_json, layout_json, wrapped_json, details_json, cues_json, frozen_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,now())
+		ON CONFLICT (season_id) DO UPDATE SET
+			rules_version = excluded.rules_version,
+			schema_json = excluded.schema_json,
+			layout_json = excluded.layout_json,
+			wrapped_json = excluded.wrapped_json,
+			details_json = excluded.details_json,
+			cues_json = excluded.cues_json,
+			frozen_at = now()`,
+		snap.SeasonID, snap.RulesVersion, snap.SchemaJSON, snap.LayoutJSON, snap.WrappedJSON, snap.DetailsJSON, snap.CuesJSON)
+	return err
+}
+
 func (s *Store) FreezeSeasonSnapshot(ctx context.Context, snap KpopSeasonSnapshot) error {
 	return s.pagesTx(ctx, func(tx *pageTx) error {
 		tx.lists()
-		_, err := tx.Exec(ctx, `INSERT INTO kpop_season_snapshots (season_id, rules_version, schema_json, layout_json, wrapped_json, details_json, cues_json, frozen_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,now())
-			ON CONFLICT (season_id) DO UPDATE SET
-				rules_version = excluded.rules_version,
-				schema_json = excluded.schema_json,
-				layout_json = excluded.layout_json,
-				wrapped_json = excluded.wrapped_json,
-				details_json = excluded.details_json,
-				cues_json = excluded.cues_json,
-				frozen_at = now()`,
-			snap.SeasonID, snap.RulesVersion, snap.SchemaJSON, snap.LayoutJSON, snap.WrappedJSON, snap.DetailsJSON, snap.CuesJSON)
+		if err := upsertSeasonSnapshot(ctx, tx, snap); err != nil {
+			return err
+		}
+		return mustAffect(tx.Exec(ctx, `UPDATE kpop_seasons SET schema_rev = schema_rev + 1, updated_at = now() WHERE id = $1`, snap.SeasonID))
+	})
+}
+
+func (s *Store) PublishSeason(ctx context.Context, snap KpopSeasonSnapshot) (int, error) {
+	var rev int
+	err := s.pagesTx(ctx, func(tx *pageTx) error {
+		tx.lists()
+		if err := upsertSeasonSnapshot(ctx, tx, snap); err != nil {
+			return err
+		}
+		var err error
+		rev, err = value[int](ctx, tx, `UPDATE kpop_seasons SET
+			status = 'published', published_at = COALESCE(published_at, now()), schema_rev = schema_rev + 1, updated_at = now()
+			WHERE id = $1 RETURNING schema_rev`, snap.SeasonID)
 		return err
 	})
+	return rev, err
 }
 
 func (s *Store) SeasonSnapshot(ctx context.Context, seasonID int64) (KpopSeasonSnapshot, error) {
@@ -297,6 +388,22 @@ func (s *Store) PutBallotFile(ctx context.Context, ballotID int64, slot string, 
 
 func (s *Store) ListBallotFiles(ctx context.Context, ballotID int64) ([]KpopBallotFile, error) {
 	return list[KpopBallotFile](ctx, s.pool, `SELECT ballot_id, slot, file_id, src_url FROM kpop_ballot_files WHERE ballot_id = $1 ORDER BY slot`, ballotID)
+}
+
+func (s *Store) ListSeasonBallotFiles(ctx context.Context, seasonID int64) (map[int64][]KpopBallotFile, error) {
+	rows, err := list[KpopBallotFile](ctx, s.pool, `SELECT bf.ballot_id, bf.slot, bf.file_id, bf.src_url
+		FROM kpop_ballot_files bf
+		JOIN kpop_ballots b ON b.id = bf.ballot_id
+		WHERE b.season_id = $1 AND b.deleted_at IS NULL
+		ORDER BY bf.ballot_id, bf.slot`, seasonID)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[int64][]KpopBallotFile)
+	for _, r := range rows {
+		out[r.BallotID] = append(out[r.BallotID], r)
+	}
+	return out, nil
 }
 
 var answeredSlotRE = regexp.MustCompile(`-\d+$`)

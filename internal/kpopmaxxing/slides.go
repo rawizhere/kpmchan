@@ -65,9 +65,10 @@ type Slide struct {
 }
 
 type SlideDeck struct {
-	SeasonSlug string  `json:"season_slug"`
-	TailSec    float64 `json:"tail_sec"`
-	Slides     []Slide `json:"slides"`
+	SeasonSlug string      `json:"season_slug"`
+	TailSec    float64     `json:"tail_sec"`
+	Music      MusicConfig `json:"music,omitempty"`
+	Slides     []Slide     `json:"slides"`
 }
 
 func IsBuiltinPreset(preset string) bool {

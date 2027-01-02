@@ -480,6 +480,7 @@ var ruStrings = map[string]string{
 	"Rooms are currently disabled.":                 "Комнаты сейчас выключены.",
 	"No active room is open.":                       "Нет открытых комнат.",
 	"Only published seasons can queue winning MVs.": "Добавить клипы-победители можно только для опубликованного сезона.",
+	"No winning MVs could be queued.":               "Не удалось добавить клипы-победители.",
 	"This ballot was modified elsewhere. Reload to get the latest version.": "Эта анкета была изменена в другом месте. Обновите страницу, чтобы загрузить актуальную версию.",
 }
 
@@ -845,5 +846,6 @@ var koStrings = map[string]string{
 	"Rooms are currently disabled.":                 "현재 룸 기능이 꺼져 있습니다.",
 	"No active room is open.":                       "열려 있는 활성 룸이 없습니다.",
 	"Only published seasons can queue winning MVs.": "공개된 시즌만 수상 뮤직비디오를 추가할 수 있습니다.",
+	"No winning MVs could be queued.":               "수상 뮤직비디오를 추가할 수 없습니다.",
 	"This ballot was modified elsewhere. Reload to get the latest version.": "이 투표는 다른 곳에서 수정되었습니다. 최신 버전을 불러오려면 새로고침하세요.",
 }
