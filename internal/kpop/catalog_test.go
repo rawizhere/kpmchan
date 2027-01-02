@@ -3,6 +3,8 @@ package kpop
 import (
 	"fmt"
 	"testing"
+
+	"github.com/rawizhere/pabochan/internal/kpopmaxxing"
 )
 
 func buildRealisticSnapshot() Snapshot {
@@ -28,7 +30,6 @@ func buildRealisticSnapshot() Snapshot {
 			Name:       fmt.Sprintf("Group%d", i),
 			NameKO:     fmt.Sprintf("그룹%d", i),
 			Aliases:    []string{fmt.Sprintf("GRP %d", i)},
-			AgencyID:   int64(i%120 + 1),
 			AgencyName: fmt.Sprintf("Agency %d Entertainment", i%120),
 			DebutDate:  fmt.Sprintf("%d-01-01", 2010+i%16),
 		}
@@ -51,14 +52,13 @@ func buildRealisticSnapshot() Snapshot {
 			ID:         int64(i + 1),
 			Slug:       fmt.Sprintf("idol-%d", i),
 			StageName:  fmt.Sprintf("Stage%d", i),
-			RealName:   fmt.Sprintf("Kim Member %d", i),
 			ArtistID:   int64(i%520 + 1),
 			ArtistName: fmt.Sprintf("Group%d", i%520),
 		})
 	}
 	snap.Idols = append(snap.Idols,
-		Idol{ID: 8001, Slug: "aespa_karina", StageName: "Karina", RealName: "Yu Jimin", ArtistID: 9001, ArtistName: "aespa"},
-		Idol{ID: 8002, Slug: "blackpink_rose", StageName: "ROSÉ", RealName: "Park Chaeyoung", ArtistID: 9003, ArtistName: "IVE"},
+		Idol{ID: 8001, Slug: "aespa_karina", StageName: "Karina", ArtistID: 9001, ArtistName: "aespa"},
+		Idol{ID: 8002, Slug: "blackpink_rose", StageName: "ROSÉ", ArtistID: 9003, ArtistName: "IVE"},
 	)
 	for i := range 1100 {
 		snap.MVs = append(snap.MVs, MV{
@@ -101,9 +101,9 @@ func TestNormalizeAndMatch(t *testing.T) {
 	if ag, ok := cat.ResolveAgency("Agency 1"); !ok || ag.Name != "Agency 1 Entertainment" {
 		t.Fatalf("ResolveAgency failed: %+v, %v", ag, ok)
 	}
-	artist, title := StripFeaturing("LE SSERAFIM, Aliyah's Interlude", "Saki (feat. Aliyah's Interlude)")
+	_, artist, title := kpopmaxxing.SplitSong("LE SSERAFIM, Aliyah's Interlude", "Saki (feat. Aliyah's Interlude)", nil)
 	if artist != "LE SSERAFIM" || title != "Saki" {
-		t.Fatalf("StripFeaturing got (%q, %q)", artist, title)
+		t.Fatalf("SplitSong got (%q, %q)", artist, title)
 	}
 	if got := TrackKey(cat, "LE SSERAFIM, Aliyah's Interlude", "Saki (feat. Aliyah's Interlude)"); got != "lesserafim|saki" {
 		t.Fatalf("TrackKey = %q, want lesserafim|saki", got)

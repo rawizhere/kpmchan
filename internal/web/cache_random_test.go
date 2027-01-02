@@ -783,6 +783,13 @@ func (w *cacheWriter) kinds() map[string]func(context.Context) error {
 			ks.KpopmaxxingHome = !ks.KpopmaxxingHome
 			return db.SaveKpopSettings(ctx, admin, ks)
 		},
+		"kpop charts": func(ctx context.Context) error {
+			id, err := db.UpsertKpopArtist(ctx, store.KpopArtist{Name: fmt.Sprintf("artist-%d", w.IntN(1<<30))})
+			if err != nil {
+				return err
+			}
+			return db.SaveKpopArtistPlays(ctx, []store.KpopArtistPlay{{ArtistID: id, Source: "test", Monthly: 123}})
+		},
 		"kpop seasons": func(ctx context.Context) error {
 			slug := fmt.Sprintf("k%d", w.IntN(1<<30))
 			id, err := db.CreateSeason(ctx, store.KpopSeason{
@@ -804,18 +811,19 @@ func (w *cacheWriter) kinds() map[string]func(context.Context) error {
 			if err := db.UpdateSeason(ctx, se); err != nil {
 				return err
 			}
-			now := time.Now().UTC()
-			if err := db.SetSeasonStatus(ctx, id, "published", &now); err != nil {
+			if err := db.SetSeasonStatus(ctx, id, "closed"); err != nil {
 				return err
 			}
-			if err := db.FreezeSeasonSnapshot(ctx, store.KpopSeasonSnapshot{
-				SeasonID:     id,
-				RulesVersion: "rev-1",
-				SchemaJSON:   json.RawMessage(`{}`),
-				LayoutJSON:   json.RawMessage(`{}`),
-				WrappedJSON:  json.RawMessage(`{}`),
-				DetailsJSON:  json.RawMessage(`{}`),
-				CuesJSON:     json.RawMessage(`{}`),
+			if _, err := db.SaveSeasonSnapshot(ctx, se, false, func(store.SeasonInputs) (store.KpopSeasonSnapshot, error) {
+				return store.KpopSeasonSnapshot{
+					SeasonID:     id,
+					RulesVersion: "rev-1",
+					SchemaJSON:   json.RawMessage(`{}`),
+					LayoutJSON:   json.RawMessage(`{}`),
+					WrappedJSON:  json.RawMessage(`{}`),
+					DetailsJSON:  json.RawMessage(`{}`),
+					CuesJSON:     json.RawMessage(`{}`),
+				}, nil
 			}); err != nil {
 				return err
 			}

@@ -27,6 +27,9 @@ func NormalizeText(s string) string {
 
 // Squash strips whitespace and punctuation after NFC + case folding.
 func Squash(s string) string {
+	if key, ok := squashASCII(s); ok {
+		return key
+	}
 	folded := NormalizeText(s)
 	var b strings.Builder
 	b.Grow(len(folded))
@@ -38,21 +41,44 @@ func Squash(s string) string {
 	return b.String()
 }
 
-// AgencyVariants returns candidate squashed agency keys with common corporate suffixes removed.
+// squashASCII keeps catalog search allocation-light; ok is false for non-ASCII text.
+func squashASCII(s string) (string, bool) {
+	clean := true
+	for i := range len(s) {
+		c := s[i]
+		if c >= 0x80 {
+			return "", false
+		}
+		clean = clean && (c >= 'a' && c <= 'z' || c >= '0' && c <= '9')
+	}
+	if clean {
+		return s, true
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := range len(s) {
+		switch c := s[i]; {
+		case c >= 'A' && c <= 'Z':
+			b.WriteByte(c + ('a' - 'A'))
+		case c >= 'a' && c <= 'z' || c >= '0' && c <= '9':
+			b.WriteByte(c)
+		}
+	}
+	return b.String(), true
+}
+
+// AgencyVariants returns candidate agency keys: as written, without corporate suffixes, then with common ones.
 func AgencyVariants(squashed string) []string {
 	if squashed == "" {
 		return nil
 	}
 	out := []string{squashed}
 	for _, suf := range agencyTail {
-		if strings.HasSuffix(squashed, suf) && len(squashed) > len(suf) {
-			trimmed := strings.TrimSuffix(squashed, suf)
-			if trimmed != "" {
-				out = append(out, trimmed)
-			}
+		if trimmed, ok := strings.CutSuffix(squashed, suf); ok && trimmed != "" {
+			out = append(out, trimmed)
 		}
 	}
-	return out
+	return append(out, squashed+"entertainment", squashed+"music", squashed+"corporation")
 }
 
 // StripRegionTag removes trailing market qualifiers such as "(JP)" or "(KR)".

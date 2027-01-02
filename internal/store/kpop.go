@@ -62,9 +62,9 @@ func (s *Store) UpsertKpopAgency(ctx context.Context, a KpopAgency) (int64, erro
 		VALUES ($1, $2, $3, $4, $5, $6, now())
 		ON CONFLICT (slug) DO UPDATE SET
 			name = excluded.name,
-			holding_id = excluded.holding_id,
+			holding_id = COALESCE(excluded.holding_id, kpop_agencies.holding_id),
 			logo_file_id = COALESCE(excluded.logo_file_id, kpop_agencies.logo_file_id),
-			aliases = excluded.aliases,
+			aliases = CASE WHEN cardinality(excluded.aliases) > 0 THEN excluded.aliases ELSE kpop_agencies.aliases END,
 			updated_at = now()
 		WHERE NOT kpop_agencies.manual_override OR excluded.manual_override
 		RETURNING id`, a.Slug, a.Name, a.HoldingID, a.LogoFileID, a.Aliases, a.ManualOverride)
@@ -75,21 +75,22 @@ func (s *Store) UpsertKpopAgency(ctx context.Context, a KpopAgency) (int64, erro
 }
 
 type KpopIdol struct {
-	ID             int64     `db:"id"`
-	Slug           string    `db:"slug"`
-	Stage          string    `db:"stage"`
-	MainArtistID   *int64    `db:"main_artist_id"`
-	ArtistIDs      []int64   `db:"artist_ids"`
-	PhotoFileID    *int64    `db:"photo_file_id"`
-	BirthYear      *int      `db:"birth_year"`
-	WikidataID     string    `db:"wikidata_id"`
-	Source         string    `db:"source"`
-	ManualOverride bool      `db:"manual_override"`
-	UpdatedAt      time.Time `db:"updated_at"`
+	Profile        json.RawMessage `db:"profile"`
+	ID             int64           `db:"id"`
+	Slug           string          `db:"slug"`
+	Stage          string          `db:"stage"`
+	MainArtistID   *int64          `db:"main_artist_id"`
+	ArtistIDs      []int64         `db:"artist_ids"`
+	PhotoFileID    *int64          `db:"photo_file_id"`
+	BirthYear      *int            `db:"birth_year"`
+	WikidataID     string          `db:"wikidata_id"`
+	Source         string          `db:"source"`
+	ManualOverride bool            `db:"manual_override"`
+	UpdatedAt      time.Time       `db:"updated_at"`
 }
 
 func (s *Store) ListKpopIdols(ctx context.Context) ([]KpopIdol, error) {
-	return list[KpopIdol](ctx, s.pool, `SELECT id, slug, stage, main_artist_id, artist_ids, photo_file_id, birth_year, wikidata_id, source, manual_override, updated_at
+	return list[KpopIdol](ctx, s.pool, `SELECT id, slug, stage, profile, main_artist_id, artist_ids, photo_file_id, birth_year, wikidata_id, source, manual_override, updated_at
 		FROM kpop_idols ORDER BY lower(stage), id`)
 }
 
@@ -97,19 +98,23 @@ func (s *Store) UpsertKpopIdol(ctx context.Context, i KpopIdol) (int64, error) {
 	if i.ArtistIDs == nil {
 		i.ArtistIDs = []int64{}
 	}
-	id, err := value[int64](ctx, s.pool, `INSERT INTO kpop_idols (slug, stage, main_artist_id, artist_ids, photo_file_id, birth_year, wikidata_id, source, manual_override, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
+	if len(i.Profile) == 0 {
+		i.Profile = json.RawMessage(`{}`)
+	}
+	id, err := value[int64](ctx, s.pool, `INSERT INTO kpop_idols (slug, stage, main_artist_id, artist_ids, photo_file_id, birth_year, wikidata_id, source, manual_override, updated_at, profile)
+ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now(), $10)
 		ON CONFLICT (slug) DO UPDATE SET
 			stage = excluded.stage,
-			main_artist_id = excluded.main_artist_id,
-			artist_ids = excluded.artist_ids,
+ profile=kpop_idols.profile || excluded.profile,
+			main_artist_id = COALESCE(excluded.main_artist_id, kpop_idols.main_artist_id),
+			artist_ids = CASE WHEN cardinality(excluded.artist_ids) > 0 THEN excluded.artist_ids ELSE kpop_idols.artist_ids END,
 			photo_file_id = COALESCE(excluded.photo_file_id, kpop_idols.photo_file_id),
-			birth_year = excluded.birth_year,
-			wikidata_id = excluded.wikidata_id,
-			source = excluded.source,
+			birth_year = COALESCE(excluded.birth_year, kpop_idols.birth_year),
+			wikidata_id = COALESCE(NULLIF(excluded.wikidata_id, ''), kpop_idols.wikidata_id),
+			source = COALESCE(NULLIF(excluded.source, ''), kpop_idols.source),
 			updated_at = now()
 		WHERE NOT kpop_idols.manual_override OR excluded.manual_override
-		RETURNING id`, i.Slug, i.Stage, i.MainArtistID, i.ArtistIDs, i.PhotoFileID, i.BirthYear, i.WikidataID, i.Source, i.ManualOverride)
+		RETURNING id`, i.Slug, i.Stage, i.MainArtistID, i.ArtistIDs, i.PhotoFileID, i.BirthYear, i.WikidataID, i.Source, i.ManualOverride, i.Profile)
 	if errors.Is(err, board.ErrNotFound) {
 		return value[int64](ctx, s.pool, `SELECT id FROM kpop_idols WHERE slug = $1`, i.Slug)
 	}
@@ -146,11 +151,11 @@ func (s *Store) UpsertKpopTrack(ctx context.Context, t KpopTrack) error {
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, now())
 		ON CONFLICT (song_key) DO UPDATE SET
 			uri = COALESCE(excluded.uri, kpop_tracks.uri),
-			track_id = excluded.track_id,
+			track_id = COALESCE(NULLIF(excluded.track_id, ''), kpop_tracks.track_id),
 			artist = excluded.artist,
 			name = excluded.name,
 			img_file_id = COALESCE(excluded.img_file_id, kpop_tracks.img_file_id),
-			artist_ids = excluded.artist_ids,
+			artist_ids = CASE WHEN cardinality(excluded.artist_ids) > 0 THEN excluded.artist_ids ELSE kpop_tracks.artist_ids END,
 			updated_at = now()
 		WHERE NOT kpop_tracks.manual_override OR excluded.manual_override`,
 		t.SongKey, t.URI, t.TrackID, t.Artist, t.Name, t.ImgFileID, t.ArtistIDs, t.Plays, t.PlaysStatus, t.PlaysSource, t.PlaysDate, t.PlaysCheckedAt, t.PlaysError, t.PlaysMeta, t.ManualOverride)
@@ -197,6 +202,11 @@ type KpopArtist struct {
 	Name           string     `db:"name"`
 	Enabled        bool       `db:"enabled"`
 	SourceID       *int64     `db:"source_id"`
+	DebutDate      string     `db:"debut_date"`
+	DisbandedDate  string     `db:"disbanded_date"`
+	Fandom         string     `db:"fandom"`
+	SpotifyID      string     `db:"spotify_id"`
+	YouTubeID      string     `db:"youtube_channel_id"`
 	Slug           *string    `db:"slug"`
 	NameKO         string     `db:"name_ko"`
 	Kind           string     `db:"kind"`
@@ -217,7 +227,8 @@ type KpopArtist struct {
 }
 
 const kpopArtistColumns = `id, name, enabled, source_id, slug, name_ko, kind, parent_artist_id, debut_year, generation,
-	company_raw, aliases, agency_ids, photo_file_id, mbid, wikidata_id, spotify_pop, spotify_pop_at, enriched_at, source, manual_override`
+	company_raw, aliases, agency_ids, photo_file_id, mbid, wikidata_id, spotify_pop, spotify_pop_at, enriched_at, source, manual_override,
+	debut_date, disbanded_date, fandom, spotify_id, youtube_channel_id`
 
 func (s *Store) ListKpopArtists(ctx context.Context) ([]KpopArtist, error) {
 	return list[KpopArtist](ctx, s.pool, `SELECT `+kpopArtistColumns+` FROM release_artists ORDER BY lower(name), id`)
@@ -230,6 +241,8 @@ func (s *Store) UpsertKpopArtist(ctx context.Context, a KpopArtist) (int64, erro
 	if a.AgencyIDs == nil {
 		a.AgencyIDs = []int64{}
 	}
+	// empty values keep what is stored on update
+	kind, source := a.Kind, a.Source
 	if a.Kind == "" {
 		a.Kind = "group"
 	}
@@ -269,28 +282,35 @@ func (s *Store) UpsertKpopArtist(ctx context.Context, a KpopArtist) (int64, erro
 		var err error
 		id, err = value[int64](ctx, tx, `INSERT INTO release_artists (
 			id, name, enabled, source_id, slug, name_ko, kind, parent_artist_id, debut_year, generation,
-			company_raw, aliases, agency_ids, photo_file_id, mbid, wikidata_id, spotify_pop, spotify_pop_at, enriched_at, source, manual_override
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
+			company_raw, aliases, agency_ids, photo_file_id, mbid, wikidata_id, spotify_pop, spotify_pop_at, enriched_at, source, manual_override,
+			debut_date, disbanded_date, fandom, spotify_id, youtube_channel_id
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)
 		ON CONFLICT (id) DO UPDATE SET
 			name = excluded.name,
 			source_id = COALESCE(excluded.source_id, release_artists.source_id),
 			slug = COALESCE(excluded.slug, release_artists.slug),
-			name_ko = excluded.name_ko,
-			kind = excluded.kind,
-			parent_artist_id = excluded.parent_artist_id,
-			debut_year = excluded.debut_year,
-			generation = excluded.generation,
-			company_raw = excluded.company_raw,
-			aliases = excluded.aliases,
-			agency_ids = excluded.agency_ids,
+			name_ko = COALESCE(NULLIF(excluded.name_ko, ''), release_artists.name_ko),
+			kind = COALESCE(NULLIF($27, ''), release_artists.kind),
+			parent_artist_id = COALESCE(excluded.parent_artist_id, release_artists.parent_artist_id),
+			debut_year = COALESCE(excluded.debut_year, release_artists.debut_year),
+			generation = COALESCE(excluded.generation, release_artists.generation),
+			company_raw = COALESCE(NULLIF(excluded.company_raw, ''), release_artists.company_raw),
+			aliases = CASE WHEN cardinality(excluded.aliases) > 0 THEN excluded.aliases ELSE release_artists.aliases END,
+			agency_ids = CASE WHEN cardinality(excluded.agency_ids) > 0 THEN excluded.agency_ids ELSE release_artists.agency_ids END,
+			debut_date = COALESCE(NULLIF(excluded.debut_date, ''), release_artists.debut_date),
+			disbanded_date = COALESCE(NULLIF(excluded.disbanded_date, ''), release_artists.disbanded_date),
+			fandom = COALESCE(NULLIF(excluded.fandom, ''), release_artists.fandom),
+			spotify_id = COALESCE(NULLIF(excluded.spotify_id, ''), release_artists.spotify_id),
+			youtube_channel_id = COALESCE(NULLIF(excluded.youtube_channel_id, ''), release_artists.youtube_channel_id),
 			photo_file_id = COALESCE(excluded.photo_file_id, release_artists.photo_file_id),
 			mbid = CASE WHEN excluded.mbid <> '' THEN excluded.mbid ELSE release_artists.mbid END,
 			wikidata_id = CASE WHEN excluded.wikidata_id <> '' THEN excluded.wikidata_id ELSE release_artists.wikidata_id END,
-			source = excluded.source
+			source = COALESCE(NULLIF($28, ''), release_artists.source)
 		WHERE NOT release_artists.manual_override OR excluded.manual_override
 		RETURNING id`,
 			a.ID, a.Name, a.Enabled, a.SourceID, a.Slug, a.NameKO, a.Kind, a.ParentArtistID, a.DebutYear, a.Generation,
-			a.CompanyRaw, a.Aliases, a.AgencyIDs, a.PhotoFileID, a.MBID, a.WikidataID, a.SpotifyPop, a.SpotifyPopAt, a.EnrichedAt, a.Source, a.ManualOverride)
+			a.CompanyRaw, a.Aliases, a.AgencyIDs, a.PhotoFileID, a.MBID, a.WikidataID, a.SpotifyPop, a.SpotifyPopAt, a.EnrichedAt, a.Source, a.ManualOverride,
+			a.DebutDate, a.DisbandedDate, a.Fandom, a.SpotifyID, a.YouTubeID, kind, source)
 		if errors.Is(err, board.ErrNotFound) {
 			tx.threads()
 			id = a.ID
@@ -316,6 +336,12 @@ type KpopArtistEnrichment struct {
 	SpotifyPop     *int
 	SpotifyPopAt   *time.Time
 	EnrichedAt     time.Time
+	NameKO         string
+	DebutDate      string
+	DisbandedDate  string
+	Fandom         string
+	SpotifyID      string
+	YouTubeID      string
 }
 
 func (s *Store) UpdateKpopArtistEnrichment(ctx context.Context, e KpopArtistEnrichment) error {
@@ -332,9 +358,17 @@ func (s *Store) UpdateKpopArtistEnrichment(ctx context.Context, e KpopArtistEnri
 		company_raw = CASE WHEN $7 <> '' THEN $7 ELSE company_raw END,
 		spotify_pop = COALESCE($8, spotify_pop),
 		spotify_pop_at = COALESCE($9, spotify_pop_at),
-		enriched_at = $10
+		enriched_at = $10,
+		name_ko = CASE WHEN name_ko = '' THEN $11 ELSE name_ko END,
+		debut_date = COALESCE(NULLIF($12, ''), debut_date),
+		debut_year = COALESCE(debut_year, substring($12 from '^[0-9]{4}')::int),
+		disbanded_date = COALESCE(NULLIF($13, ''), disbanded_date),
+		fandom = COALESCE(NULLIF($14, ''), fandom),
+		spotify_id = COALESCE(NULLIF($15, ''), spotify_id),
+		youtube_channel_id = COALESCE(NULLIF($16, ''), youtube_channel_id)
 		WHERE id = $1 AND NOT manual_override`,
-		e.ID, e.MBID, e.WikidataID, aliases, e.Generation, e.ParentArtistID, e.CompanyRaw, e.SpotifyPop, e.SpotifyPopAt, e.EnrichedAt)
+		e.ID, e.MBID, e.WikidataID, aliases, e.Generation, e.ParentArtistID, e.CompanyRaw, e.SpotifyPop, e.SpotifyPopAt, e.EnrichedAt,
+		e.NameKO, e.DebutDate, e.DisbandedDate, e.Fandom, e.SpotifyID, e.YouTubeID)
 	return err
 }
 
@@ -410,6 +444,61 @@ func (s *Store) FileNamesByIDs(ctx context.Context, ids []int64) (map[int64]stri
 	}
 	for _, r := range rows {
 		out[r.ID] = r.Name
+	}
+	return out, nil
+}
+
+type KpopArtistPlay struct {
+	ArtistID              int64
+	Source                string
+	Monthly, Total, Daily int64
+}
+
+// SaveKpopArtistPlays keeps the latest chart row per artist and source, all or none.
+func (s *Store) SaveKpopArtistPlays(ctx context.Context, plays []KpopArtistPlay) error {
+	return s.pagesTx(ctx, func(tx *pageTx) error {
+		// charts are not on cached pages
+		tx.threads()
+		// A successful chart replaces the previous ranking for this source.
+		if len(plays) == 0 {
+			return nil
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM kpop_artist_plays WHERE source=$1`, plays[0].Source); err != nil {
+			return err
+		}
+		for _, p := range plays {
+			if p.Source != plays[0].Source {
+				return errors.New("mixed chart sources")
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO kpop_artist_plays (artist_id, source, monthly_plays, total_plays, daily_plays)
+				VALUES ($1, $2, $3, $4, $5)
+				ON CONFLICT (artist_id, source) DO UPDATE SET monthly_plays = excluded.monthly_plays,
+					total_plays = excluded.total_plays, daily_plays = excluded.daily_plays, checked_at = now()`,
+				p.ArtistID, p.Source, p.Monthly, p.Total, p.Daily); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// KpopArtistPopularity ranks artists 1-100 within each chart, preferring charts of monthly listeners.
+func (s *Store) KpopArtistPopularity(ctx context.Context) (map[int64]int, error) {
+	rows, err := list[struct {
+		ID    int64 `db:"artist_id"`
+		Score int   `db:"score"`
+	}](ctx, s.pool, `SELECT DISTINCT ON (artist_id) artist_id, score FROM (
+			SELECT artist_id, source, monthly_plays > 0 AS monthly,
+				GREATEST(1, round(100 * cume_dist() OVER (PARTITION BY source ORDER BY
+					COALESCE(NULLIF(monthly_plays, 0), NULLIF(daily_plays, 0), total_plays))))::int AS score
+			FROM kpop_artist_plays) ranked
+		ORDER BY artist_id, monthly DESC, source`)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[int64]int, len(rows))
+	for _, r := range rows {
+		out[r.ID] = r.Score
 	}
 	return out, nil
 }

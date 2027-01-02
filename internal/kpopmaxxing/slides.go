@@ -29,26 +29,55 @@ const (
 	PresetSummary     = "summary"
 )
 
-var builtinPresets = map[string]bool{
-	PresetGrid6:       true,
-	PresetVinyl:       true,
-	PresetSideHero:    true,
-	PresetHeroBars:    true,
-	PresetPodium:      true,
-	PresetRings:       true,
-	PresetBoard:       true,
-	PresetBias:        true,
-	PresetHeroIdol:    true,
-	PresetAgencies:    true,
-	PresetGenerations: true,
-	PresetVersus:      true,
-	PresetNumbers:     true,
-	PresetFans:        true,
-	PresetCarry:       true,
-	PresetMainstream:  true,
-	PresetTaste:       true,
-	PresetMatches:     true,
-	PresetSummary:     true,
+// PresetSpec declares a built-in preset; Payload names the fields it gets when no nomination is set.
+type PresetSpec struct {
+	Name       string
+	Mood       string
+	DurationMS int
+	Payload    []string
+}
+
+// presets is the only list of built-in presets: the builder reads it from the page.
+var presets = []PresetSpec{
+	{PresetGrid6, MoodHype, 8000, nil},
+	{PresetVinyl, MoodHype, 8000, nil},
+	{PresetSideHero, MoodHype, 8000, nil},
+	{PresetHeroBars, MoodHype, 8000, nil},
+	{PresetPodium, MoodHype, 6500, nil},
+	{PresetRings, MoodHype, 7500, nil},
+	{PresetBoard, MoodHype, 7500, nil},
+	{PresetBias, MoodWarm, 6500, nil},
+	{PresetHeroIdol, MoodClimax, 10000, []string{"winner"}},
+	{PresetAgencies, MoodHype, 6500, []string{"items"}},
+	{PresetGenerations, MoodHype, 6500, []string{"items"}},
+	{PresetVersus, MoodHype, 6500, nil},
+	{PresetNumbers, MoodWarm, 8000, []string{"forms", "artists", "songs"}},
+	{PresetFans, MoodWarm, 6500, []string{"items"}},
+	{PresetCarry, MoodWarm, 6500, []string{"items"}},
+	{PresetMainstream, MoodWarm, 6500, nil},
+	{PresetTaste, MoodWarm, 6500, nil},
+	{PresetMatches, MoodWarm, 7500, []string{"items"}},
+	{PresetSummary, MoodClimax, 10000, []string{"artist_winner", "song_winner"}},
+}
+
+func Presets() []PresetSpec {
+	return slices.Clone(presets)
+}
+
+func PresetNames() []string {
+	names := make([]string, len(presets))
+	for i, p := range presets {
+		names[i] = p.Name
+	}
+	return names
+}
+
+func presetSpec(name string) (PresetSpec, bool) {
+	i := slices.IndexFunc(presets, func(p PresetSpec) bool { return p.Name == name })
+	if i < 0 {
+		return PresetSpec{Mood: MoodHype, DurationMS: 6500}, false
+	}
+	return presets[i], true
 }
 
 type Slide struct {
@@ -72,7 +101,8 @@ type SlideDeck struct {
 }
 
 func IsBuiltinPreset(preset string) bool {
-	return builtinPresets[preset]
+	_, ok := presetSpec(preset)
+	return ok
 }
 
 // CustomAdapterPath returns the canonical JS adapter path for a custom slide.
@@ -122,10 +152,11 @@ func BuildDeck(s SeasonSchema, w WrappedResult, cfg SlidesConfig, lang string) (
 		if adapter == "" && !IsBuiltinPreset(preset) {
 			adapter = CustomAdapterPath(s.Slug, spec.ID)
 		}
-		mood := normalizeMood(spec.Mood, preset)
+		defaults, _ := presetSpec(preset)
+		mood := normalizeMood(spec.Mood, defaults.Mood)
 		dur := spec.DurationMS
 		if dur <= 0 {
-			dur = defaultDurationMS(preset)
+			dur = defaults.DurationMS
 		}
 		subCues := defaultSubCues(dur, preset)
 		payload, spoilers := slidePayloadAndSpoilers(spec, preset, w, nomBySlug)
@@ -185,32 +216,12 @@ func defaultSlideSpecs(s SeasonSchema) []SlideSpec {
 	return specs
 }
 
-func normalizeMood(mood, preset string) string {
+func normalizeMood(mood, fallback string) string {
 	switch mood {
 	case MoodHype, MoodWarm, MoodSomber, MoodClimax:
 		return mood
 	}
-	switch preset {
-	case PresetSummary, PresetHeroIdol:
-		return MoodClimax
-	case PresetNumbers, PresetBias, PresetFans, PresetCarry, PresetMainstream, PresetTaste, PresetMatches:
-		return MoodWarm
-	default:
-		return MoodHype
-	}
-}
-
-func defaultDurationMS(preset string) int {
-	switch preset {
-	case PresetSummary, PresetHeroIdol:
-		return 10000
-	case PresetNumbers, PresetGrid6, PresetVinyl, PresetSideHero, PresetHeroBars:
-		return 8000
-	case PresetMatches, PresetBoard, PresetRings:
-		return 7500
-	default:
-		return 6500
-	}
+	return fallback
 }
 
 func defaultSubCues(durMS int, preset string) []int {

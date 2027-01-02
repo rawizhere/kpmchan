@@ -14,13 +14,14 @@ import (
 type memStore struct {
 	mu      sync.Mutex
 	artists map[int64]Artist
+	idols   []Idol
 	saved   []EnrichResult
 }
 
 func (m *memStore) LoadCatalog(context.Context) (Snapshot, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	out := Snapshot{Artists: make([]Artist, 0, len(m.artists))}
+	out := Snapshot{Idols: m.idols, Artists: make([]Artist, 0, len(m.artists))}
 	for _, a := range m.artists {
 		out.Artists = append(out.Artists, a)
 	}
@@ -57,10 +58,14 @@ func (m *memStore) SaveEnrichResults(_ context.Context, results []EnrichResult) 
 	return nil
 }
 
-func (m *memStore) SaveArtists(context.Context, []Artist) error  { return nil }
-func (m *memStore) SaveIdols(context.Context, []Idol) error      { return nil }
-func (m *memStore) SaveAgencies(context.Context, []Agency) error { return nil }
-func (m *memStore) RecordSyncRun(context.Context, SyncRun) error { return nil }
+func (m *memStore) SaveIdols(_ context.Context, idols []Idol) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.idols = idols
+	return nil
+}
+func (m *memStore) SaveArtistPlays(context.Context, []ArtistPlay) error { return nil }
+func (m *memStore) RecordSyncRun(context.Context, SyncRun) error        { return nil }
 
 type fakeCovers struct {
 	saved []byte

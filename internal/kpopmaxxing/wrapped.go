@@ -957,7 +957,11 @@ func rankIdols(noms []NominationResult, nomMeta map[string]Nomination, cat Catal
 		if len(xi.cats) != len(xj.cats) {
 			return len(xi.cats) > len(xj.cats)
 		}
-		return NormalizeText(xi.name) < NormalizeText(xj.name)
+		if a, b := NormalizeText(xi.name), NormalizeText(xj.name); a != b {
+			return a < b
+		}
+		// Namesakes from two groups must not swap places between builds.
+		return xi.name+"\x00"+xi.group < xj.name+"\x00"+xj.group
 	})
 	out := make([]IdolResult, 0, len(list))
 	for _, x := range list {

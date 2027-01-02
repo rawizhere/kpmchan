@@ -1,12 +1,19 @@
 package web
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/rawizhere/pabochan/internal/awards"
+	"github.com/rawizhere/pabochan/internal/kpop"
 	"github.com/rawizhere/pabochan/internal/kpopmaxxing"
+	"github.com/rawizhere/pabochan/internal/store"
+	"github.com/rawizhere/pabochan/internal/store/storetest"
 	"github.com/rawizhere/pabochan/internal/web/view"
 )
 
@@ -32,8 +39,8 @@ func TestKpopmaxxingSnapshotArtifactAndETag(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s := &Server{kpopCache: newKpopSnapshots()}
-	s.kpopCache.set("2026", "en", snap)
+	s := &Server{Store: &store.Store{}, kpopCache: newKpopSnapshots()}
+	s.kpopCache.set("2026", "en", snap, 0)
 
 	req := httptest.NewRequest(http.MethodGet, "/kpopmaxxing/2026/wrapped.json?v=1&lang=en", nil)
 	req.Header.Set("Accept-Encoding", "gzip")
@@ -118,8 +125,8 @@ func BenchmarkServePublishedWrapped(b *testing.B) {
 		b.Fatal(err)
 	}
 
-	s := &Server{kpopCache: newKpopSnapshots()}
-	s.kpopCache.set("2026", "en", snap)
+	s := &Server{Store: &store.Store{}, kpopCache: newKpopSnapshots()}
+	s.kpopCache.set("2026", "en", snap, 0)
 	v := &visitor{lang: "en"}
 	handler := s.kpopArtifact("wrapped")
 
@@ -137,5 +144,111 @@ func BenchmarkServePublishedWrapped(b *testing.B) {
 		if rec.Code != http.StatusOK {
 			b.Fatalf("status = %d", rec.Code)
 		}
+	}
+}
+
+type failedCatalog struct{ kpop.Store }
+
+func (failedCatalog) LoadCatalog(context.Context) (kpop.Snapshot, error) {
+	return kpop.Snapshot{}, context.DeadlineExceeded
+}
+
+func TestSeasonPublication(t *testing.T) {
+	ctx := t.Context()
+	db := storetest.New(t, storetest.Relaxed())
+	cat := kpop.NewService(kpop.NewStoreAdapter(db), nil, kpop.ServiceOptions{})
+	if err := cat.Reload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	sc := kpopmaxxing.Build2026Schema()
+	sc.Categories[0].Nominations[0].Title.Ru = "Проверка схемы"
+	sc.MinFill = 100
+	raw, err := json.Marshal(sc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := db.CreateSeason(ctx, store.KpopSeason{Slug: "test", Status: "closed", Schema: raw, SchemaRev: 7, MinFill: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	se, err := db.SeasonByID(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"archived", "published"} {
+		if err := db.SetSeasonStatus(ctx, id, bad); err == nil {
+			t.Fatalf("direct transition to %s", bad)
+		}
+	}
+	bad := kpop.NewService(failedCatalog{}, nil, kpop.ServiceOptions{})
+	if _, err := awards.Save(ctx, db, bad, se, true); err == nil {
+		t.Fatal("failed catalog reload ignored")
+	}
+	if _, err := awards.Save(ctx, db, nil, se, true); err == nil {
+		t.Fatal("missing catalog ignored")
+	}
+	rows, _ := kpopmaxxing.GenerateSyntheticBallots(sc, 3, 7)
+	for _, b := range rows {
+		data, err := json.Marshal(b.State)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.CreateBallot(ctx, store.KpopBallot{SeasonID: id, PublicID: b.ID, State: data, EditSecretHash: []byte("test")}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := awards.Save(ctx, db, cat, se, true); err != nil {
+		t.Fatal(err)
+	}
+	epoch := db.SeasonEpoch()
+	if _, err := awards.Save(ctx, db, cat, se, true); err == nil {
+		t.Fatal("published stale build")
+	}
+	if err := db.DeleteSeasonSnapshot(ctx, id); err == nil {
+		t.Fatal("removed public snapshot")
+	}
+	if epoch != db.SeasonEpoch() {
+		t.Fatal("rollback invalidated cache")
+	}
+	se, err = db.SeasonByID(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := Server{Deps: Deps{Store: db}, kpopCache: newKpopSnapshots()}
+	for _, lang := range []string{"en", "ru", "ko"} {
+		live, err := awards.Build(ctx, db, cat, se, lang)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cold, err := s.seasonResults(ctx, se, lang, epoch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cold.Rev != 8 || !bytes.Contains(cold.Schema.Raw, []byte("Проверка схемы")) {
+			t.Fatal("stored schema ignored")
+		}
+		for _, kind := range []string{"layout", "deck", "details", "wrapped", "cues"} {
+			if !bytes.Equal(pickArtifact(live, kind).Raw, pickArtifact(cold, kind).Raw) {
+				t.Errorf("%s %s changed after snapshot round trip", lang, kind)
+			}
+		}
+		if s.kpopCache.get(se.Slug, lang, epoch) != cold {
+			t.Fatal("cache miss")
+		}
+	}
+	if err := db.SetSeasonStatus(ctx, id, "archived"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetSeasonStatus(ctx, id, "closed"); err == nil {
+		t.Fatal("reopened archive")
+	}
+	if s.kpopCache.get(se.Slug, "ru", db.SeasonEpoch()) != nil {
+		t.Fatal("served stale revision")
+	}
+	fresh := &kpopmaxxing.FrozenSnapshot{Rev: 9}
+	s.kpopCache.set(se.Slug, "ru", fresh, db.SeasonEpoch())
+	s.kpopCache.set(se.Slug, "ru", &kpopmaxxing.FrozenSnapshot{Rev: 8}, epoch)
+	if s.kpopCache.get(se.Slug, "ru", db.SeasonEpoch()) != fresh {
+		t.Fatal("late reader displaced current snapshot")
 	}
 }

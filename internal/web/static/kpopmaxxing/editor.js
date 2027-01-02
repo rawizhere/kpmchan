@@ -38,7 +38,7 @@ function buildPayload(form, version) {
 
 function slotKeyFromInput(input) {
   if (input.dataset.acSlot) return input.dataset.acSlot;
-  return (input.name || '').replace(/-(cap|name|artist)$/, '');
+  return (input.name || '').replace(/-(cap|name|artist|group)$/, '');
 }
 
 function loadImage(url) {
@@ -59,36 +59,25 @@ function roundHalfToEven(x) {
   return f % 2 === 0 ? f : f + 1;
 }
 
+// The server marks the fields a slot needs with data-required.
 function slotCompletion(container) {
-  const groups = [...container.querySelectorAll('[data-slot-group], .kpm-slot-row')];
-  if (groups.length > 0) {
-    let done = 0;
-    let total = 0;
-    for (const group of groups) {
-      const inputs = [...group.querySelectorAll('input:not([type="file"]):not([type="hidden"]), textarea')].filter((el) => !el.name.endsWith('-note'));
-      if (inputs.length === 0) continue;
-      total += 1;
-      if (inputs.every((el) => el.value.trim() !== '')) done += 1;
-    }
-    return { done, total };
-  }
-  const byKey = new Map();
-  for (const el of container.querySelectorAll('input:not([type="file"]):not([type="hidden"]), textarea')) {
-    if (!el.name || el.name === 'avatar-cap' || el.name === 'theme' || el.name.endsWith('-note')) continue;
-    const key = el.name.replace(/-(cap|name|artist)$/, '');
-    const filled = el.value.trim() !== '';
-    byKey.set(key, byKey.has(key) ? byKey.get(key) && filled : filled);
-  }
   let done = 0;
-  for (const filled of byKey.values()) {
-    if (filled) done += 1;
+  let total = 0;
+  for (const row of container.querySelectorAll('[data-slot-group]')) {
+    const inputs = [...row.querySelectorAll('[data-required]')];
+    if (inputs.length === 0) continue;
+    total += 1;
+    if (inputs.every((el) => el.value.trim() !== '')) done += 1;
   }
-  return { done, total: byKey.size };
+  return { done, total };
 }
 
 function attachAutocomplete(input, onPhoto) {
   const kind = input.dataset.acKind;
   if (!kind) return;
+  const group = kind === 'idol' ? input.form?.elements[input.name.replace(/-cap$/, '-group')] : null;
+  if (group?.value) group.dataset.auto = '1';
+  group?.addEventListener('input', () => { delete group.dataset.auto; });
   const wrap = input.parentElement;
   if (!wrap) return;
 
@@ -126,6 +115,10 @@ function attachAutocomplete(input, onPhoto) {
     if (input.dataset.acArtistTarget && artist) {
       const target = input.form?.elements[input.dataset.acArtistTarget];
       if (target) target.value = artist;
+    }
+    if (kind === 'idol' && group && group !== input) {
+      group.value = item.sub && item.sub !== item.name ? item.sub : '';
+      group.dataset.auto = '1';
     }
     if (item.photo && onPhoto) {
       onPhoto(slotKeyFromInput(input), item.photo);
@@ -169,7 +162,12 @@ function attachAutocomplete(input, onPhoto) {
     [...list.children].forEach((node, i) => node.setAttribute('aria-selected', i === idx ? 'true' : 'false'));
   }
 
-  input.addEventListener('input', () => {
+  input.addEventListener('input', (ev) => {
+    // A group filled for another name is stale once the visitor retypes it.
+    if (ev.isTrusted && kind === 'idol' && group && group !== input && group.dataset.auto) {
+      group.value = '';
+      delete group.dataset.auto;
+    }
     clearTimeout(timer);
     timer = 0;
     const q = input.value.trim();
@@ -238,7 +236,6 @@ async function initEditor() {
   let version = Number(form.dataset.version || '0') || 0;
   let editGen = 0;
   let dirty = false;
-  let saving = false;
   let conflicted = false;
   let saveTimer = 0;
   let redrawTimer = 0;
@@ -353,22 +350,10 @@ async function initEditor() {
       totalDone = done;
       totalAll = total;
     }
-    const fillItems = Array.isArray(plan?.fillItems) ? plan.fillItems : (Array.isArray(plan?.fill_items) ? plan.fill_items : null);
-    if (fillItems && fillItems.length > 0) {
-      const state = collectState(form);
-      totalAll = fillItems.length;
-      totalDone = 0;
-      for (const group of fillItems) {
-        if (Array.isArray(group) && group.every((field) => (state[field] || '').trim() !== '')) {
-          totalDone += 1;
-        }
-      }
-    } else {
-      const nickInput = form.elements['avatar-cap'];
-      if (nickInput && typeof nickInput.value === 'string') {
-        totalAll += 1;
-        if (nickInput.value.trim() !== '') totalDone += 1;
-      }
+    const nick = form.elements['avatar-cap'];
+    if (nick) {
+      totalAll += 1;
+      if (nick.value.trim() !== '') totalDone += 1;
     }
     const pct = totalAll > 0 ? roundHalfToEven((100 * totalDone) / totalAll) : 0;
     if (fillPctEl) fillPctEl.textContent = `${pct}%`;
@@ -472,9 +457,14 @@ async function initEditor() {
     }
   }
 
-  async function saveNow() {
-    if (!dirty || saving || conflicted || !saveUrl) return;
-    saving = true;
+  let inflight = Promise.resolve();
+  function saveNow() {
+    inflight = inflight.then(save);
+    return inflight;
+  }
+
+  async function save() {
+    if (!dirty || conflicted || !saveUrl) return;
     const sentGen = editGen;
     const sending = buildPayload(form, version);
     setStatus(statusEl, 'saving', tr('Сохранение...', 'Saving...', '저장 중...'));
@@ -514,8 +504,6 @@ async function initEditor() {
       }
     } catch {
       setStatus(statusEl, 'error', tr('Нет соединения. Изменения не сохранены.', 'Network error. Changes were not saved.', '네트워크 오류로 저장되지 않았습니다.'));
-    } finally {
-      saving = false;
     }
   }
 
@@ -612,13 +600,20 @@ async function initEditor() {
   }
 
   async function handleExport(btn) {
-    if (!plan) return;
+    if (!plan || conflicted) return;
+    clearTimeout(saveTimer);
+    await saveNow();
+    if (dirty || conflicted) return;
+    const exportVersion = version;
+    const exportGen = editGen;
     setStatus(statusEl, 'saving', tr('Экспорт постера...', 'Exporting poster...', '포스터 내보내는 중...'));
     try {
       const blob = await exportPosterWebP(plan, collectState(form), assets, 4096);
       const posterUrl = btn.dataset.posterUrl || `${baseUrl}/poster`;
       const body = new FormData();
       body.append('poster', blob, 'poster.webp');
+      if (exportGen !== editGen || conflicted) return;
+      body.append('version', String(exportVersion));
       const res = await fetch(posterUrl, { method: 'POST', body });
       if (res.status === 409) {
         conflicted = true;
@@ -634,6 +629,7 @@ async function initEditor() {
         return;
       }
       downloadBlob(blob, 'kpopmaxxing-poster.webp');
+      if (exportGen !== editGen || conflicted) return;
       setStatus(statusEl, 'saved', tr('Постер сохранён.', 'Poster saved.', '포스터가 저장되었습니다.'));
     } catch {
       setStatus(statusEl, 'error', tr('Ошибка при создании постера.', 'Poster export failed.', '포스터 생성에 실패했습니다.'));

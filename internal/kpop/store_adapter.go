@@ -45,11 +45,48 @@ func (a *StoreAdapter) LoadCatalog(ctx context.Context) (Snapshot, error) {
 		return Snapshot{}, err
 	}
 
+	popularity, err := a.db.KpopArtistPopularity(ctx)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	var fileIDs []int64
+	addFile := func(id *int64) {
+		if id != nil {
+			fileIDs = append(fileIDs, *id)
+		}
+	}
+	for _, r := range rawArtists {
+		addFile(r.PhotoFileID)
+	}
+	for _, r := range rawAgencies {
+		addFile(r.LogoFileID)
+	}
+	for _, r := range rawIdols {
+		addFile(r.PhotoFileID)
+	}
+	for _, r := range rawMVs {
+		addFile(r.MVCoverFileID)
+	}
+	files, err := a.db.FileNamesByIDs(ctx, fileIDs)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	mediaURL := func(id *int64) string {
+		if id == nil || files[*id] == "" {
+			return ""
+		}
+		return "/media/" + files[*id]
+	}
+
 	artists := make([]Artist, 0, len(rawArtists))
 	artistNames := make(map[int64]string, len(rawArtists))
 	for _, r := range rawArtists {
 		ka := fromStoreArtist(r)
 		artistNames[ka.ID] = ka.Name
+		ka.Photo = mediaURL(r.PhotoFileID)
+		if p, ok := popularity[ka.ID]; ok {
+			ka.Popularity = p
+		}
 		artists = append(artists, ka)
 	}
 
@@ -64,6 +101,7 @@ func (a *StoreAdapter) LoadCatalog(ctx context.Context) (Snapshot, error) {
 			Slug:           r.Slug,
 			Name:           r.Name,
 			Aliases:        r.Aliases,
+			Logo:           mediaURL(r.LogoFileID),
 			ManualOverride: r.ManualOverride,
 			UpdatedAt:      r.UpdatedAt,
 		}
@@ -80,6 +118,7 @@ func (a *StoreAdapter) LoadCatalog(ctx context.Context) (Snapshot, error) {
 			Slug:           r.Slug,
 			StageName:      r.Stage,
 			WikidataID:     r.WikidataID,
+			Photo:          mediaURL(r.PhotoFileID),
 			Source:         r.Source,
 			ManualOverride: r.ManualOverride,
 			UpdatedAt:      r.UpdatedAt,
@@ -88,7 +127,10 @@ func (a *StoreAdapter) LoadCatalog(ctx context.Context) (Snapshot, error) {
 			id.ArtistID = *r.MainArtistID
 			id.ArtistName = artistNames[*r.MainArtistID]
 		}
-		if r.BirthYear != nil {
+		if err := json.Unmarshal(r.Profile, &id.IdolProfile); err != nil {
+			return Snapshot{}, err
+		}
+		if id.BirthDate == "" && r.BirthYear != nil {
 			id.BirthDate = strconv.Itoa(*r.BirthYear)
 		}
 		idols = append(idols, id)
@@ -112,6 +154,7 @@ func (a *StoreAdapter) LoadCatalog(ctx context.Context) (Snapshot, error) {
 			Title:     r.Title,
 			Aliases:   r.MVAliases,
 			Released:  r.Day.Format(time.DateOnly),
+			Thumb:     mediaURL(r.MVCoverFileID),
 		})
 	}
 
@@ -126,6 +169,9 @@ func (a *StoreAdapter) LoadCatalog(ctx context.Context) (Snapshot, error) {
 			Artist:    r.Artist,
 			Title:     r.Name,
 			Plays:     plays,
+
+			PlaysSource: r.PlaysSource,
+			PlaysDate:   r.PlaysDate,
 		})
 	}
 
@@ -183,6 +229,12 @@ func (a *StoreAdapter) SaveEnrichResults(ctx context.Context, results []EnrichRe
 			MBID:           res.MusicBrainzID,
 			WikidataID:     res.WikidataID,
 			Aliases:        res.Aliases,
+			NameKO:         res.NameKO,
+			DebutDate:      res.DebutDate,
+			DisbandedDate:  res.DisbandedDate,
+			Fandom:         res.Fandom,
+			SpotifyID:      res.SpotifyID,
+			YouTubeID:      res.YouTubeID,
 			Generation:     gen,
 			ParentArtistID: parentID,
 			CompanyRaw:     res.CompanyRaw,
@@ -194,110 +246,40 @@ func (a *StoreAdapter) SaveEnrichResults(ctx context.Context, results []EnrichRe
 	return nil
 }
 
-func (a *StoreAdapter) SaveArtists(ctx context.Context, artists []Artist) error {
-	if a.db == nil {
-		return nil
-	}
-	for _, ka := range artists {
-		var slug *string
-		if ka.Slug != "" {
-			s := ka.Slug
-			slug = &s
-		}
-		var parentID *int64
-		if ka.ParentArtistID > 0 {
-			p := ka.ParentArtistID
-			parentID = &p
-		}
-		var debutYear *int
-		if len(ka.DebutDate) >= 4 {
-			if y, err := strconv.Atoi(ka.DebutDate[:4]); err == nil {
-				debutYear = &y
-			}
-		}
-		var gen *int
-		if ka.Generation > 0 {
-			g := ka.Generation
-			gen = &g
-		}
-		_, err := a.db.UpsertKpopArtist(ctx, store.KpopArtist{
-			ID:             ka.ID,
-			Name:           ka.Name,
-			Enabled:        true,
-			Slug:           slug,
-			NameKO:         ka.NameKO,
-			Kind:           "group",
-			ParentArtistID: parentID,
-			DebutYear:      debutYear,
-			Generation:     gen,
-			Aliases:        ka.Aliases,
-			MBID:           ka.MusicBrainzID,
-			WikidataID:     ka.WikidataID,
-			Source:         ka.Source,
-			ManualOverride: ka.ManualOverride,
-		})
-		if err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func (a *StoreAdapter) SaveIdols(ctx context.Context, idols []Idol) error {
-	if a.db == nil {
-		return nil
-	}
-	for _, ki := range idols {
-		var mainArtistID *int64
-		if ki.ArtistID > 0 {
-			id := ki.ArtistID
-			mainArtistID = &id
+	for _, id := range idols {
+		profile, err := json.Marshal(id.IdolProfile)
+		if err != nil {
+			return err
 		}
-		var birthYear *int
-		if len(ki.BirthDate) >= 4 {
-			if y, err := strconv.Atoi(ki.BirthDate[:4]); err == nil {
-				birthYear = &y
+		row := store.KpopIdol{Slug: id.Slug, Stage: id.StageName, Source: id.Source, Profile: profile, WikidataID: id.WikidataID}
+		if id.ArtistID > 0 {
+			row.MainArtistID = &id.ArtistID
+		}
+		if len(id.BirthDate) >= 4 {
+			if year, err := strconv.Atoi(id.BirthDate[:4]); err == nil {
+				row.BirthYear = &year
 			}
 		}
-		var artistIDs []int64
-		if ki.ArtistID > 0 {
-			artistIDs = []int64{ki.ArtistID}
-		}
-		_, err := a.db.UpsertKpopIdol(ctx, store.KpopIdol{
-			ID:             ki.ID,
-			Slug:           ki.Slug,
-			Stage:          ki.StageName,
-			MainArtistID:   mainArtistID,
-			ArtistIDs:      artistIDs,
-			BirthYear:      birthYear,
-			WikidataID:     ki.WikidataID,
-			Source:         ki.Source,
-			ManualOverride: ki.ManualOverride,
-		})
-		if err != nil {
+		if _, err := a.db.UpsertKpopIdol(ctx, row); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (a *StoreAdapter) SaveAgencies(ctx context.Context, agencies []Agency) error {
+func (a *StoreAdapter) SaveArtistPlays(ctx context.Context, plays []ArtistPlay) error {
 	if a.db == nil {
 		return nil
 	}
-	for _, ag := range agencies {
-		_, err := a.db.UpsertKpopAgency(ctx, store.KpopAgency{
-			ID:             ag.ID,
-			Slug:           ag.Slug,
-			Name:           ag.Name,
-			Aliases:        ag.Aliases,
-			ManualOverride: ag.ManualOverride,
-		})
-		if err != nil {
-			return err
+	rows := make([]store.KpopArtistPlay, len(plays))
+	for i, p := range plays {
+		rows[i] = store.KpopArtistPlay{
+			ArtistID: p.ArtistID, Source: p.Source,
+			Monthly: p.MonthlyPlays, Total: p.TotalPlays, Daily: p.DailyPlays,
 		}
 	}
-	return nil
+	return a.db.SaveKpopArtistPlays(ctx, rows)
 }
 
 func (a *StoreAdapter) ListUnenrichedArtistIDs(ctx context.Context, limit int) ([]int64, error) {
@@ -323,14 +305,17 @@ func fromStoreArtist(r store.KpopArtist) Artist {
 	if r.DebutYear != nil && *r.DebutYear > 0 {
 		debut = fmt.Sprintf("%04d", *r.DebutYear)
 	}
-	var parentID, plays int64
+	if r.DebutDate != "" {
+		debut = r.DebutDate
+	}
+	var parentID int64
+	var gen, pop int
 	if r.ParentArtistID != nil {
 		parentID = *r.ParentArtistID
 	}
 	if r.SpotifyPop != nil {
-		plays = int64(*r.SpotifyPop)
+		pop = *r.SpotifyPop
 	}
-	var gen int
 	if r.Generation != nil {
 		gen = *r.Generation
 	}
@@ -346,7 +331,11 @@ func fromStoreArtist(r store.KpopArtist) Artist {
 		Generation:     gen,
 		WikidataID:     r.WikidataID,
 		MusicBrainzID:  r.MBID,
-		MonthlyPlays:   plays,
+		Popularity:     pop,
+		DisbandedDate:  r.DisbandedDate,
+		Fandom:         r.Fandom,
+		SpotifyID:      r.SpotifyID,
+		YouTubeID:      r.YouTubeID,
 		Source:         r.Source,
 		ManualOverride: r.ManualOverride,
 	}
@@ -385,16 +374,12 @@ func (c *CatalogAdapter) GroupsIn(text string) []kpopmaxxing.ArtistInfo {
 	if c == nil || c.cat == nil || strings.TrimSpace(text) == "" {
 		return nil
 	}
-	clean := kpopmaxxing.StripRegionTag(text)
 	var out []kpopmaxxing.ArtistInfo
 	seen := make(map[string]bool)
-	add := func(a *Artist) {
-		if a == nil {
-			return
-		}
+	for _, a := range ResolveGroupsIn(c.cat, text) {
 		key := Normalize(a.Name)
 		if key == "" || seen[key] {
-			return
+			continue
 		}
 		seen[key] = true
 		out = append(out, kpopmaxxing.ArtistInfo{
@@ -405,32 +390,6 @@ func (c *CatalogAdapter) GroupsIn(text string) []kpopmaxxing.ArtistInfo {
 			Photo:  a.Photo,
 		})
 	}
-	if a, ok := c.cat.ResolveArtist(clean); ok {
-		add(a)
-		return out
-	}
-	for part := range strings.SplitSeq(clean, ",") {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-		if idx := strings.IndexByte(part, '('); idx >= 0 && strings.HasSuffix(part, ")") {
-			inside := strings.TrimSpace(part[idx+1 : len(part)-1])
-			if a, ok := c.cat.ResolveArtist(inside); ok {
-				add(a)
-				continue
-			}
-		}
-		if a, ok := c.cat.ResolveArtist(part); ok {
-			add(a)
-			continue
-		}
-		if id, ok := c.cat.ResolveIdol(part); ok && id.ArtistID > 0 {
-			if a, ok := c.cat.ArtistByID(id.ArtistID); ok {
-				add(a)
-			}
-		}
-	}
 	return out
 }
 
@@ -438,7 +397,7 @@ func (c *CatalogAdapter) StageGroup(squashedStage string) (string, bool) {
 	if c == nil || c.cat == nil {
 		return "", false
 	}
-	id, ok := c.cat.ResolveIdol(squashedStage)
+	id, ok := c.cat.uniqueIdolByStage[Normalize(squashedStage)]
 	if !ok || id.ArtistName == "" {
 		return "", false
 	}
@@ -511,19 +470,11 @@ func (c *CatalogAdapter) IdolFacts(stage, group string) (kpopmaxxing.IdolFacts, 
 	if c == nil || c.cat == nil {
 		return kpopmaxxing.IdolFacts{}, false
 	}
-	id, ok := c.cat.ResolveIdol(stage + " " + group)
-	if !ok {
-		id, ok = c.cat.ResolveIdol(stage)
-	}
+	id, ok := MatchIdol(c.cat, stage, group)
 	if !ok {
 		return kpopmaxxing.IdolFacts{}, false
 	}
-	return kpopmaxxing.IdolFacts{
-		Born:    id.BirthDate,
-		Height:  int(id.HeightCM),
-		MBTI:    id.MBTI,
-		Country: id.Country,
-	}, true
+	return kpopmaxxing.IdolFacts{Born: id.BirthDate, Height: int(id.HeightCM), MBTI: id.MBTI, Country: id.Country}, true
 }
 
 func (c *CatalogAdapter) ArtistPopularity(name string) (int, bool) {
@@ -531,10 +482,10 @@ func (c *CatalogAdapter) ArtistPopularity(name string) (int, bool) {
 		return 0, false
 	}
 	a, ok := c.cat.ResolveArtist(name)
-	if !ok || a.MonthlyPlays <= 0 {
+	if !ok || a.Popularity <= 0 {
 		return 0, false
 	}
-	return int(a.MonthlyPlays), true
+	return a.Popularity, true
 }
 
 func (c *CatalogAdapter) AlbumTracks(songKey string) []kpopmaxxing.AlbumTrack {
@@ -548,11 +499,9 @@ func (c *CatalogAdapter) SongPlays(songKey string) (kpopmaxxing.PlayInfo, bool) 
 	if c == nil || c.cat == nil {
 		return kpopmaxxing.PlayInfo{}, false
 	}
-	norm := Normalize(songKey)
-	for _, t := range c.cat.Tracks() {
-		if Normalize(t.Artist+" "+t.Title) == norm && t.Plays > 0 {
-			return kpopmaxxing.PlayInfo{Plays: t.Plays}, true
-		}
+	t, ok := c.cat.trackByKey[songKey]
+	if !ok || t.Plays <= 0 {
+		return kpopmaxxing.PlayInfo{}, false
 	}
-	return kpopmaxxing.PlayInfo{}, false
+	return kpopmaxxing.PlayInfo{Plays: t.Plays, Source: t.PlaysSource, Date: t.PlaysDate}, true
 }

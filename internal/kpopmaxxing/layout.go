@@ -78,15 +78,7 @@ func planThemes(src []LocalizedTheme) []Theme {
 }
 
 func localizedAnswerKeys(n LocalizedNomination) []string {
-	count := max(n.SlotsCount, 1)
-	if count == 1 {
-		return []string{n.Slug}
-	}
-	keys := make([]string, count)
-	for i := range count {
-		keys[i] = fmt.Sprintf("%s-%d", n.Slug, i+1)
-	}
-	return keys
+	return AnswerKeys(Nomination{Slug: n.Slug, SlotsCount: n.SlotsCount})
 }
 
 func enabledCategories(cats []LocalizedCategory) []LocalizedCategory {
@@ -182,23 +174,7 @@ func addCover(els *[]Element, key string, x, y, w, h, rad float64, artistPH, nam
 func localizedFillItems(s LocalizedSchema) [][]string {
 	items := [][]string{{"avatar-cap"}}
 	for _, cat := range s.Categories {
-		for _, n := range cat.Nominations {
-			if !n.Enabled {
-				continue
-			}
-			count := max(n.SlotsCount, 1)
-			for i := range count {
-				key := n.Slug
-				if count > 1 {
-					key = fmt.Sprintf("%s-%d", n.Slug, i+1)
-				}
-				if n.AnswerType == AnswerTypeRelease {
-					items = append(items, []string{key + "-artist", key + "-name"})
-				} else {
-					items = append(items, []string{key + "-cap"})
-				}
-			}
-		}
+		items = append(items, CategoryItems(cat)...)
 	}
 	return items
 }

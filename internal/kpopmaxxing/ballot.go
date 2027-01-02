@@ -90,20 +90,7 @@ func ComputeFillPercent(s SeasonSchema, state BallotState) int {
 	if len(items) == 0 {
 		return 0
 	}
-	done := 0
-	for _, group := range items {
-		allFilled := true
-		for _, field := range group {
-			if strings.TrimSpace(state.Texts[field]) == "" {
-				allFilled = false
-				break
-			}
-		}
-		if allFilled {
-			done++
-		}
-	}
-	return RoundToEvenInt(100 * float64(done) / float64(len(items)))
+	return RoundToEvenInt(100 * float64(CountFilled(items, state.Texts)) / float64(len(items)))
 }
 
 // IsCounted reports whether a ballot qualifies for community results under minFill.

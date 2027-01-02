@@ -2,7 +2,6 @@ package view
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/rawizhere/pabochan/internal/kpopmaxxing"
 )
@@ -50,27 +49,8 @@ type KpopEditorData struct {
 }
 
 func kpopCategoryProgress(cat kpopmaxxing.LocalizedCategory, texts map[string]string) (filled, total int) {
-	for _, nom := range cat.Nominations {
-		if !nom.Enabled {
-			continue
-		}
-		count := max(nom.SlotsCount, 1)
-		for i := range count {
-			total++
-			key := nom.Slug
-			if count > 1 {
-				key = fmt.Sprintf("%s-%d", nom.Slug, i+1)
-			}
-			if nom.AnswerType == kpopmaxxing.AnswerTypeRelease {
-				if strings.TrimSpace(texts[key+"-artist"]) != "" && strings.TrimSpace(texts[key+"-name"]) != "" {
-					filled++
-				}
-			} else if strings.TrimSpace(texts[key+"-cap"]) != "" {
-				filled++
-			}
-		}
-	}
-	return filled, total
+	items := kpopmaxxing.CategoryItems(cat)
+	return kpopmaxxing.CountFilled(items, texts), len(items)
 }
 
 func kpopVersionQuery(rev int, lang string) string {
@@ -345,17 +325,23 @@ templ KpopEditor(p Page, d KpopEditorData) {
 																if nom.AnswerType == kpopmaxxing.AnswerTypeRelease {
 																	<label>
 																		{ tr(ctx, "Artist") } { fmt.Sprintf("#%d", i+1) }
-																		<input name={ key + "-artist" } value={ d.Texts[key+"-artist"] } placeholder={ nom.Placeholder } data-ac-kind="artist" disabled?={ d.ReadOnly }/>
+																		<input name={ key + "-artist" } value={ d.Texts[key+"-artist"] } placeholder={ nom.Placeholder } data-ac-kind="artist" data-required disabled?={ d.ReadOnly }/>
 																	</label>
 																	<label>
 																		{ tr(ctx, "Title") } { fmt.Sprintf("#%d", i+1) }
-																		<input name={ key + "-name" } value={ d.Texts[key+"-name"] } data-ac-kind="mv" data-ac-artist-target={ key + "-artist" } disabled?={ d.ReadOnly }/>
+																		<input name={ key + "-name" } value={ d.Texts[key+"-name"] } data-ac-kind="mv" data-ac-artist-target={ key + "-artist" } data-required disabled?={ d.ReadOnly }/>
 																	</label>
 																} else {
 																	<label>
 																		{ nom.ShortTitle } { fmt.Sprintf("#%d", i+1) }
-																		<input name={ key + "-cap" } value={ d.Texts[key+"-cap"] } placeholder={ nom.Placeholder } data-ac-kind={ kpopACKind(nom.AnswerType) } disabled?={ d.ReadOnly }/>
+																		<input name={ key + "-cap" } value={ d.Texts[key+"-cap"] } placeholder={ nom.Placeholder } data-ac-kind={ kpopACKind(nom.AnswerType) } data-required disabled?={ d.ReadOnly }/>
 																	</label>
+																	if nom.AnswerType == kpopmaxxing.AnswerTypeIdol {
+																		<label>
+																			{ tr(ctx, "Group") }
+																			<input name={ key + "-group" } value={ d.Texts[key+"-group"] } disabled?={ d.ReadOnly }/>
+																		</label>
+																	}
 																}
 																if nom.HasNote {
 																	<label>

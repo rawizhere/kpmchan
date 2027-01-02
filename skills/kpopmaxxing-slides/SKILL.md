@@ -11,7 +11,7 @@ Rules from `AGENTS.md`: English only for code, comments, and docs. Use plain tex
 
 ## 1. Standard Slides: 19 Built-In Presets
 
-Map normal nominations to built-in presets through `/staff/kpopmaxxing/wrapped` with zero code changes. All 19 preset IDs live in `internal/kpopmaxxing/slides.go`:
+Map normal nominations to built-in presets through `/staff/kpopmaxxing/wrapped` with zero code changes. `presets` in `internal/kpopmaxxing/slides.go` is the source of the names, default moods, durations and payload fields; the builder reads the names from the page. To add a preset, add it there and map its name to a renderer in `slides/presets/index.js`; `TestSlidePresetContract` fails until both match.
 
 | Preset | Typical use | Default mood | Default duration |
 | --- | --- | --- | --- |
@@ -125,6 +125,6 @@ Run these checks before shipping a deck or custom slide:
    - Every `mood` is `hype`, `warm`, `somber`, or `climax`.
    - `total_sec == cues.at(-1).end_sec + tail_sec`.
    - `spoiler_bans` lists every winner key with `banned_through == reveal_slide_index`.
-4. Tests: run `make test` (specifically `TestStaticI18n` in `internal/web/static_i18n_test.go` and `TestSlideDeckAndCues` in `internal/kpopmaxxing/slides_test.go`) and `make lint`.
+4. Tests: run `make test` (specifically `TestStaticI18n` in `internal/web/static_i18n_test.go`, `TestSlideDeckAndCues` in `internal/kpopmaxxing/slides_test.go` and `TestSlidePresetContract` in `internal/kpopmaxxing/slides_contract_test.go`, which needs `node`) and `make lint`.
 5. Motion: animate only `transform` and `opacity` to stay at 60 fps and avoid layout thrashing during headless capture.
 6. Console: confirm zero CSP or Trusted Types violations in browser DevTools.

@@ -4,68 +4,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 
-	"golang.org/x/text/cases"
-	"golang.org/x/text/unicode/norm"
+	"github.com/rawizhere/pabochan/internal/kpopmaxxing"
 )
 
-var folder = cases.Fold()
-
-// Normalize matches kpopmaxxing's squash: NFC + case-fold + drop whitespace and punctuation.
+// Normalize is the scoring text key, shared so search and scoring agree.
 func Normalize(s string) string {
-	if s == "" {
-		return ""
-	}
-	if isASCII(s) {
-		return normalizeASCII(s)
-	}
-	folded := folder.String(norm.NFC.String(s))
-	var b strings.Builder
-	b.Grow(len(folded))
-	for _, r := range folded {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
-}
-
-func isASCII(s string) bool {
-	for i := range len(s) {
-		if s[i] >= 0x80 {
-			return false
-		}
-	}
-	return true
-}
-
-func normalizeASCII(s string) string {
-	var b strings.Builder
-	needsWrite := false
-	for i := range len(s) {
-		c := s[i]
-		isLower := c >= 'a' && c <= 'z'
-		isDigit := c >= '0' && c <= '9'
-		if !isLower && !isDigit {
-			needsWrite = true
-			break
-		}
-	}
-	if !needsWrite {
-		return s
-	}
-	b.Grow(len(s))
-	for i := range len(s) {
-		c := s[i]
-		switch {
-		case c >= 'A' && c <= 'Z':
-			b.WriteByte(c + ('a' - 'A'))
-		case (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'):
-			b.WriteByte(c)
-		}
-	}
-	return b.String()
+	return kpopmaxxing.Squash(s)
 }
 
 // Generation maps a debut date string (YYYY or YYYY-MM-DD) to a K-pop generation.
@@ -215,13 +160,12 @@ func NewCatalog(snap Snapshot) *Catalog {
 			}
 		}
 		hit := SearchHit{
-			Kind:      "idol",
-			ID:        id.ID,
-			Slug:      id.Slug,
-			Name:      id.StageName,
-			Subtitle:  groupName,
-			Secondary: id.RealName,
-			Photo:     id.Photo,
+			Kind:     "idol",
+			ID:       id.ID,
+			Slug:     id.Slug,
+			Name:     id.StageName,
+			Subtitle: groupName,
+			Photo:    id.Photo,
 		}
 		stageKey := Normalize(id.StageName)
 		groupKey := Normalize(groupName)
@@ -237,19 +181,12 @@ func NewCatalog(snap Snapshot) *Catalog {
 			stageOwner[stageKey] = id
 			c.idolEntries = append(c.idolEntries, searchEntry{key: stageKey, hit: hit})
 		}
-		for _, raw := range []string{id.RealName, id.RealNameKO} {
-			if k := Normalize(raw); k != "" && k != stageKey {
+		for _, name := range append([]string{id.RealName, id.RealNameKO}, id.Aliases...) {
+			if k := Normalize(name); k != "" && k != stageKey {
 				if _, exists := c.idolByKey[k]; !exists {
 					c.idolByKey[k] = id
 				}
-				c.idolEntries = append(c.idolEntries, searchEntry{key: k, hit: hit, rank: 1})
-			}
-		}
-		for _, alias := range id.Aliases {
-			if k := Normalize(alias); k != "" && k != stageKey {
-				if _, exists := c.idolByKey[k]; !exists {
-					c.idolByKey[k] = id
-				}
+				c.idolByPair[idolPair{stage: k, group: groupKey}] = id
 				c.idolEntries = append(c.idolEntries, searchEntry{key: k, hit: hit, rank: 1})
 			}
 		}
@@ -301,18 +238,16 @@ func NewCatalog(snap Snapshot) *Catalog {
 			Photo:    mv.Thumb,
 			External: mv.YouTubeID,
 		}
-		artistKey := Normalize(mv.Artist)
-		if mv.ArtistID != 0 {
-			if a := c.artistByID[mv.ArtistID]; a != nil {
-				artistKey = Normalize(a.Name)
-			}
+		artist := mv.Artist
+		if a := c.artistByID[mv.ArtistID]; a != nil {
+			artist = a.Name
 		}
 		add := func(raw string, rank int) {
 			k := Normalize(raw)
 			if k == "" {
 				return
 			}
-			tk := artistKey + "|" + k
+			tk := TrackKey(c, artist, raw)
 			if _, exists := c.mvByTrackKey[tk]; !exists {
 				c.mvByTrackKey[tk] = mv
 			}
@@ -327,18 +262,9 @@ func NewCatalog(snap Snapshot) *Catalog {
 
 	for i := range c.tracks {
 		tr := &c.tracks[i]
-		artistKey := Normalize(tr.Artist)
-		if tk := artistKey + "|" + Normalize(tr.Title); tk != "|" {
-			if _, exists := c.trackByKey[tk]; !exists {
-				c.trackByKey[tk] = tr
-			}
-		}
-		for _, alias := range tr.Aliases {
-			if tk := artistKey + "|" + Normalize(alias); tk != "|" {
-				if _, exists := c.trackByKey[tk]; !exists {
-					c.trackByKey[tk] = tr
-				}
-			}
+		tk := TrackKey(c, tr.Artist, tr.Title)
+		if old, exists := c.trackByKey[tk]; !exists || old.Plays == 0 {
+			c.trackByKey[tk] = tr
 		}
 	}
 
@@ -466,7 +392,7 @@ func (c *Catalog) ResolveAgency(name string) (*Agency, bool) {
 	if k == "" {
 		return nil, false
 	}
-	for _, v := range AgencyVariants(k) {
+	for _, v := range kpopmaxxing.AgencyVariants(k) {
 		if ag, ok := c.agencyByKey[v]; ok {
 			return ag, true
 		}

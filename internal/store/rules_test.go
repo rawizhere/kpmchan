@@ -61,11 +61,9 @@ var pastTx = map[string]string{
 	"UpsertKpopTrack":            "catalog tables are not on cached board pages",
 	"UpdateTrackPlays":           "track plays are not on cached board pages",
 	"UpdateKpopArtistEnrichment": "enrichment metadata is not on cached board pages",
-	"SaveBallotState":            "ballots are private and not on cached pages",
+	"WriteBallot":                "ballots are private and not on cached pages",
 	"SetBallotExcluded":          "ballots are not on cached pages",
 	"SoftDeleteBallot":           "ballots are not on cached pages",
-	"PutBallotFile":              "ballot files are not on cached pages",
-	"DeleteBallotFile":           "ballot uploads are private and not on cached pages",
 	"UpsertSeasonMatch":          "season matches are not on cached board pages",
 	"DeleteSeasonMatch":          "season matches are not on cached board pages",
 }

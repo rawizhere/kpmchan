@@ -3,14 +3,13 @@ package kpop
 import (
 	"regexp"
 	"strings"
+
+	"github.com/rawizhere/pabochan/internal/kpopmaxxing"
 )
 
 var (
-	regionSuffixRe = regexp.MustCompile(`(?i)\s*\((?:JP|KR|CN|EN|JPN)\)\s*$`)
-	artistSplitRe  = regexp.MustCompile(`(?i)\s*(?:,|&| x | feat\.? | with )\s*`)
-	featuringRe    = regexp.MustCompile(`(?i)\s*[(\[](?:feat|ft|with)\.?\s+([^)\]]+)[)\]]`)
-	guestSplitRe   = regexp.MustCompile(`(?i)\s*(?:,|&| x | and )\s*`)
-	parenRe        = regexp.MustCompile(`^(.+?)\s*\((.+)\)$`)
+	artistSplitRe = regexp.MustCompile(`(?i)\s*(?:,|&| x | feat\.? | with )\s*`)
+	parenRe       = regexp.MustCompile(`^(.+?)\s*\((.+)\)$`)
 )
 
 var holdings = map[string]string{
@@ -31,74 +30,15 @@ var holdings = map[string]string{
 	"laponeentertainment":   "CJ ENM",
 }
 
-// AgencyVariants expands short agency names like "JYP" or "HYBE" to common full forms.
-func AgencyVariants(normKey string) []string {
-	return []string{
-		normKey,
-		normKey + "entertainment",
-		normKey + "music",
-		normKey + "corporation",
-	}
-}
-
 // HoldingOf returns the parent conglomerate for known K-pop labels.
 func HoldingOf(agency string) string {
 	return holdings[Normalize(agency)]
 }
 
-// StripFeaturing removes guests duplicated by Spotify in both artist and title fields.
-func StripFeaturing(artist, title string) (string, string) {
-	parts := make([]string, 0, 4)
-	for p := range strings.SplitSeq(artist, ",") {
-		if trimmed := strings.TrimSpace(p); trimmed != "" {
-			parts = append(parts, trimmed)
-		}
-	}
-	if len(parts) <= 1 {
-		return strings.TrimSpace(artist), strings.TrimSpace(title)
-	}
-	cleanTitle := title
-	for _, m := range featuringRe.FindAllStringSubmatch(title, -1) {
-		guests := make(map[string]struct{}, 4)
-		for _, g := range guestSplitRe.Split(m[1], -1) {
-			if k := Normalize(g); k != "" {
-				guests[k] = struct{}{}
-			}
-		}
-		found := false
-		for _, p := range parts[1:] {
-			if _, ok := guests[Normalize(p)]; ok {
-				found = true
-				break
-			}
-		}
-		if !found {
-			continue
-		}
-		kept := parts[:1]
-		for _, p := range parts[1:] {
-			if _, ok := guests[Normalize(p)]; !ok {
-				kept = append(kept, p)
-			}
-		}
-		parts = kept
-		cleanTitle = strings.Replace(cleanTitle, m[0], "", 1)
-	}
-	return strings.Join(parts, ", "), strings.TrimSpace(cleanTitle)
-}
-
-// TrackKey builds a canonical artist|title key using the main credited group.
+// TrackKey builds the same artist|title key that scoring uses.
 func TrackKey(c *Catalog, artist, title string) string {
-	cleanArtist, cleanTitle := StripFeaturing(artist, title)
-	first := cleanArtist
-	if head, _, ok := strings.Cut(cleanArtist, ","); ok {
-		first = strings.TrimSpace(head)
-	}
-	groups := ResolveGroupsIn(c, cleanArtist)
-	if len(groups) > 0 {
-		return Normalize(groups[0].Name) + "|" + Normalize(cleanTitle)
-	}
-	return Normalize(first) + "|" + Normalize(cleanTitle)
+	key, _, _ := kpopmaxxing.SplitSong(artist, title, &CatalogAdapter{cat: c})
+	return key
 }
 
 // exactGroupMatch checks the full trimmed name first so groups with literal '&' stay intact.
@@ -115,7 +55,7 @@ func ResolveGroupsIn(c *Catalog, text string) []*Artist {
 	if c == nil {
 		return nil
 	}
-	trimmed := strings.TrimSpace(regionSuffixRe.ReplaceAllString(strings.TrimSpace(text), ""))
+	trimmed := strings.TrimSpace(kpopmaxxing.StripRegionTag(text))
 	if trimmed == "" {
 		return nil
 	}
@@ -177,12 +117,7 @@ func MatchSong(c *Catalog, artist, title string) (*MV, bool) {
 	if c == nil {
 		return nil, false
 	}
-	tk := TrackKey(c, artist, title)
-	if mv, ok := c.mvByTrackKey[tk]; ok {
-		return mv, true
-	}
-	raw := Normalize(artist) + "|" + Normalize(title)
-	mv, ok := c.mvByTrackKey[raw]
+	mv, ok := c.mvByTrackKey[TrackKey(c, artist, title)]
 	return mv, ok
 }
 

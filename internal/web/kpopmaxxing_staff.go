@@ -4,13 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/rawizhere/pabochan/internal/awards"
 	"github.com/rawizhere/pabochan/internal/board"
 	"github.com/rawizhere/pabochan/internal/kpopmaxxing"
 	"github.com/rawizhere/pabochan/internal/store"
@@ -145,17 +145,10 @@ func (s *Server) staffKpopSeasonStatus(w http.ResponseWriter, r *http.Request, _
 		return err
 	}
 	status := strings.TrimSpace(r.PostFormValue("status"))
-	switch status {
-	case "draft", "open", "closed", "archived":
-	case "published":
-		return board.Invalid("Use the Wrapped tab to freeze and publish a season.")
-	default:
-		return board.Invalid("Unknown season status.")
-	}
-	if err := s.Store.SetSeasonStatus(r.Context(), se.ID, status, nil); err != nil {
+	if err := s.Store.SetSeasonStatus(r.Context(), se.ID, status); err != nil {
 		return err
 	}
-	s.kpopCache.clear(se.Slug)
+
 	return seeOther(w, r, "/staff/kpopmaxxing/seasons")
 }
 
@@ -168,38 +161,13 @@ func (s *Server) staffKpopFreezeSeason(w http.ResponseWriter, r *http.Request, _
 		if err := s.Store.DeleteSeasonSnapshot(r.Context(), se.ID); err != nil {
 			return err
 		}
-		s.kpopCache.clear(se.Slug)
+
 		return seeOther(w, r, "/staff/kpopmaxxing/seasons")
 	}
-	if err := s.freezeSeason(r, se); err != nil {
+	if _, err := awards.Save(r.Context(), s.Store, s.Kpop, se, false); err != nil {
 		return err
 	}
 	return seeOther(w, r, "/staff/kpopmaxxing/seasons")
-}
-
-func (s *Server) freezeSeason(r *http.Request, se store.KpopSeason) error {
-	snap, _, err := s.buildSeasonSnapshot(r.Context(), se, "en")
-	if err != nil {
-		return err
-	}
-	err = s.Store.FreezeSeasonSnapshot(r.Context(), store.KpopSeasonSnapshot{
-		SeasonID:     se.ID,
-		RulesVersion: fmt.Sprintf("rev-%d", se.SchemaRev),
-		SchemaJSON:   snap.Schema.Raw,
-		LayoutJSON:   snap.Layout.Raw,
-		WrappedJSON:  snap.Wrapped.Raw,
-		DetailsJSON:  snap.Details.Raw,
-		CuesJSON:     snap.Cues.Raw,
-	})
-	if err != nil {
-		return err
-	}
-	// Only published snapshots may enter the public cache.
-	s.kpopCache.clear(se.Slug)
-	if se.Status == "published" {
-		s.kpopCache.set(se.Slug, "en", snap)
-	}
-	return nil
 }
 
 func (s *Server) staffSeasonFromQuery(r *http.Request) (store.KpopSeason, error) {
@@ -270,7 +238,7 @@ func (s *Server) staffKpopSaveBuilder(w http.ResponseWriter, r *http.Request, v 
 		}
 		return err
 	}
-	s.kpopCache.clear(se.Slug)
+
 	return seeOther(w, r, "/staff/kpopmaxxing/builder?season="+se.Slug)
 }
 
@@ -340,7 +308,7 @@ func (s *Server) staffKpopSaveCurations(w http.ResponseWriter, r *http.Request, 
 	if err := s.Store.UpdateSeasonCurations(r.Context(), se.ID, raw); err != nil {
 		return err
 	}
-	s.kpopCache.clear(se.Slug)
+
 	return seeOther(w, r, "/staff/kpopmaxxing/ballots?season="+se.Slug)
 }
 
@@ -366,7 +334,7 @@ func (s *Server) staffKpopSaveWrapped(w http.ResponseWriter, r *http.Request, _ 
 	if err := s.Store.UpdateSeasonSlides(r.Context(), se.ID, raw); err != nil {
 		return err
 	}
-	s.kpopCache.clear(se.Slug)
+
 	return seeOther(w, r, "/staff/kpopmaxxing/wrapped?season="+se.Slug)
 }
 
@@ -375,23 +343,9 @@ func (s *Server) staffKpopPublishWrapped(w http.ResponseWriter, r *http.Request,
 	if err != nil {
 		return err
 	}
-	snap, _, err := s.buildSeasonSnapshot(r.Context(), se, "en")
-	if err != nil {
+	if _, err := awards.Save(r.Context(), s.Store, s.Kpop, se, true); err != nil {
 		return err
 	}
-	snapRow := store.KpopSeasonSnapshot{
-		SeasonID:     se.ID,
-		RulesVersion: fmt.Sprintf("rev-%d", se.SchemaRev),
-		SchemaJSON:   snap.Schema.Raw,
-		LayoutJSON:   snap.Layout.Raw,
-		WrappedJSON:  snap.Wrapped.Raw,
-		DetailsJSON:  snap.Details.Raw,
-		CuesJSON:     snap.Cues.Raw,
-	}
-	if _, err := s.Store.PublishSeason(r.Context(), snapRow); err != nil {
-		return err
-	}
-	s.kpopCache.clear(se.Slug)
 	return seeOther(w, r, "/staff/kpopmaxxing/wrapped?season="+se.Slug)
 }
 
@@ -438,7 +392,7 @@ func (s *Server) staffKpopUploadAudio(w http.ResponseWriter, r *http.Request, _ 
 	if err := s.Store.UpdateSeasonMusic(r.Context(), se.ID, raw); err != nil {
 		return err
 	}
-	s.kpopCache.clear(se.Slug)
+
 	return seeOther(w, r, "/staff/kpopmaxxing/wrapped?season="+se.Slug)
 }
 

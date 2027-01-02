@@ -2,12 +2,6 @@ import { renderPoster } from './poster.js';
 
 const ANSWER_TYPES = ['artist', 'idol', 'release', 'agency', 'text'];
 const LAYOUT_KINDS = ['covers', 'tracks', 'hero', 'wide', 'group', 'card'];
-const SLIDE_PRESETS = [
-  'grid6', 'vinyl', 'sideHero', 'heroBars', 'podium', 'rings', 'board', 'bias',
-  'heroIdol', 'agencies', 'generations', 'versus', 'numbers', 'fans', 'carry',
-  'mainstream', 'taste', 'matches', 'summary',
-];
-
 function el(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -30,11 +24,6 @@ function makeInput(value, placeholder, onInput, type = 'text') {
   input.addEventListener('input', () => onInput(input.value));
   return input;
 }
-
-const SLIDE_PRESET_OPTIONS = [
-  { value: '', label: '(no slide)' },
-  ...SLIDE_PRESETS.map((p) => ({ value: p, label: p })),
-];
 
 function makeSelect(options, value, onChange, label) {
   const select = el('select');
@@ -108,6 +97,9 @@ function initBuilder() {
 
   if (!textarea || !listWrap) return;
 
+  const slidePresets = (root.dataset.slidePresets || '').split(' ').filter(Boolean);
+  const slidePresetOptions = [{ value: '', label: '(no slide)' }, ...slidePresets];
+
   let schema = parseSchema(textarea) || { categories: [] };
   let previewTimer = 0;
 
@@ -155,7 +147,9 @@ function initBuilder() {
     nom.enabled = nom.enabled !== false;
     nom.weight = Math.max(0, Math.min(1000, Number(nom.weight ?? 1) || 0));
     nom.sentiment = nom.sentiment || 'positive';
-    nom.slide_preset = SLIDE_PRESETS.includes(nom.slide_preset) ? nom.slide_preset : '';
+    nom.slide_preset ||= '';
+    const options = nom.slide_preset && !slidePresets.includes(nom.slide_preset)
+      ? [...slidePresetOptions, nom.slide_preset] : slidePresetOptions;
 
     const row = el('div', 'kpm-nom-row');
     const slugInput = makeInput(nom.slug, 'slug', (v) => {
@@ -209,7 +203,7 @@ function initBuilder() {
     weightInput.min = '0';
     weightInput.max = '1000';
     weightInput.setAttribute('aria-label', 'Weight');
-    const presetSel = makeSelect(SLIDE_PRESET_OPTIONS, nom.slide_preset, (v) => {
+    const presetSel = makeSelect(options, nom.slide_preset, (v) => {
       nom.slide_preset = v;
       syncText();
     }, 'Slide preset');

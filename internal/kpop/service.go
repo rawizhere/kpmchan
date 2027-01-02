@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"golang.org/x/sync/semaphore"
+
+	"github.com/rawizhere/pabochan/internal/kpopmaxxing"
 )
 
 const (
@@ -279,8 +281,14 @@ func (s *Service) DrainEnrichBatch(ctx context.Context) ([]EnrichResult, error) 
 				s.requeueFailed(failed)
 			}
 			if len(toSave) > 0 {
-				_ = s.store.SaveEnrichResults(ctx, toSave)
-				_ = s.Reload(ctx)
+				if saveErr := s.store.SaveEnrichResults(ctx, toSave); saveErr != nil {
+					for _, res := range toSave {
+						s.requeueFailed([]int64{res.ArtistID})
+					}
+					err = errors.Join(err, saveErr)
+				} else {
+					err = errors.Join(err, s.Reload(ctx))
+				}
 			}
 			return results, err
 		}
@@ -294,7 +302,6 @@ func (s *Service) DrainEnrichBatch(ctx context.Context) ([]EnrichResult, error) 
 			seenQID[wa.QID] = struct{}{}
 			res := EnrichResult{
 				ArtistID:      id,
-				Name:          wa.Name,
 				NameKO:        wa.NameKO,
 				DebutDate:     wa.DebutDate,
 				DisbandedDate: wa.DisbandedDate,
@@ -381,7 +388,6 @@ func (s *Service) discoverViaMusicBrainz(ctx context.Context, a Artist) (EnrichR
 	}
 	return EnrichResult{
 		ArtistID:      a.ID,
-		Name:          mb.Name,
 		Aliases:       mb.Aliases,
 		DebutDate:     mb.BeginDate,
 		DisbandedDate: mb.EndDate,
@@ -539,6 +545,43 @@ func (s *Service) currentPlaysInterval() time.Duration {
 	return defaultPlaysInterval
 }
 
+func (s *Service) refreshIdols(ctx context.Context) (int, error) {
+	rows, err := s.kastden.FetchIdolList(ctx)
+	if err != nil {
+		return 0, err
+	}
+	cat := s.Catalog()
+	groups := make(map[string]int64)
+	for _, a := range cat.artists {
+		if a.Slug != "" {
+			groups[a.Slug] = a.ID
+		}
+	}
+	var idols []Idol
+	for _, r := range rows {
+		group := groups[r.GroupSlug]
+		if group == 0 {
+			if a, ok := cat.ResolveArtist(r.GroupSlug); ok {
+				group = a.ID
+			}
+		}
+		if group == 0 || r.Stage == "" {
+			continue
+		}
+		idols = append(idols, Idol{
+			Slug: r.Slug, StageName: r.Stage, ArtistID: group, Source: SourceKastden,
+			IdolProfile: IdolProfile{RealName: r.Real, RealNameKO: r.RealKO, BirthDate: r.Birth, HeightCM: r.HeightCM, MBTI: r.MBTI, DebutDate: r.Debut, Country: r.Country, City: r.City},
+		})
+	}
+	if len(idols) == 0 {
+		return 0, errors.New("kastden: no matching idols")
+	}
+	if err := s.store.SaveIdols(ctx, idols); err != nil {
+		return 0, err
+	}
+	return len(idols), nil
+}
+
 func (s *Service) syncCatalog(ctx context.Context) {
 	started := s.now()
 	s.seedUnenriched(ctx)
@@ -561,6 +604,11 @@ func (s *Service) syncCatalog(ctx context.Context) {
 			break
 		}
 	}
+	if s.store != nil && (s.enabled == nil || s.enabled()) && len(s.Catalog().artists) > 0 {
+		n, err := s.refreshIdols(ctx)
+		items += n
+		runErr = errors.Join(runErr, err)
+	}
 	if err := s.Reload(ctx); err != nil {
 		if runErr == nil {
 			runErr = err
@@ -575,56 +623,92 @@ func (s *Service) syncCatalog(ctx context.Context) {
 		if runErr != nil {
 			status, errStr = "error", runErr.Error()
 		}
-		_ = s.store.RecordSyncRun(ctx, SyncRun{
+		if err := s.store.RecordSyncRun(ctx, SyncRun{
 			Source:     "kpop_catalog",
 			StartedAt:  started,
 			FinishedAt: &fin,
 			Status:     status,
 			Items:      items,
 			Error:      errStr,
-		})
+		}); err != nil && ctx.Err() == nil {
+			slog.WarnContext(ctx, "kpop: record catalog sync failed", "err", err)
+		}
 	}
 }
 
-// RefreshPlays polls configured PlaysProviders and records a kpop_plays sync run.
+// RefreshPlays stores the chart rows of catalog artists and records a kpop_plays sync run.
 func (s *Service) RefreshPlays(ctx context.Context) (int, error) {
-	if len(s.plays) == 0 {
+	if len(s.plays) == 0 || s.store == nil {
 		return 0, nil
 	}
 	started := s.now()
 	total := 0
 	var errs []error
-	for _, p := range s.plays {
-		if p == nil {
-			continue
-		}
-		rows, err := p.FetchChart(ctx)
-		if err != nil {
-			errs = append(errs, err)
-			if ctx.Err() == nil {
-				slog.WarnContext(ctx, "kpop: plays provider failed", "provider", p.Name(), "err", err)
+	if err := s.Reload(ctx); err != nil {
+		errs = append(errs, err)
+	} else {
+		for _, p := range s.plays {
+			if p == nil {
+				continue
 			}
-			continue
+			n, err := s.refreshChart(ctx, p)
+			total += n
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", p.Name(), err))
+				if ctx.Err() == nil {
+					slog.WarnContext(ctx, "kpop: plays provider failed", "provider", p.Name(), "err", err)
+				}
+			}
 		}
-		total += len(rows)
+		if total > 0 {
+			errs = append(errs, s.Reload(ctx))
+		}
 	}
 	runErr := errors.Join(errs...)
-	if s.store != nil {
-		fin := s.now()
-		status, errStr := "ok", ""
-		if runErr != nil {
-			status, errStr = "error", runErr.Error()
-		}
-		_ = s.store.RecordSyncRun(ctx, SyncRun{
-			Source:     "kpop_plays",
-			StartedAt:  started,
-			FinishedAt: &fin,
-			Status:     status,
-			Items:      total,
-			Error:      errStr,
-		})
+	fin := s.now()
+	status, errStr := "ok", ""
+	if runErr != nil {
+		status, errStr = "error", runErr.Error()
 	}
-	return total, runErr
+	err := s.store.RecordSyncRun(ctx, SyncRun{
+		Source:     "kpop_plays",
+		StartedAt:  started,
+		FinishedAt: &fin,
+		Status:     status,
+		Items:      total,
+		Error:      errStr,
+	})
+	return total, errors.Join(runErr, err)
+}
+
+func (s *Service) refreshChart(ctx context.Context, p PlaysProvider) (int, error) {
+	rows, err := p.FetchChart(ctx)
+	if err != nil {
+		return 0, err
+	}
+	// an empty chart means the page layout changed
+	if len(rows) == 0 {
+		return 0, errors.New("kpop: chart has no rows")
+	}
+	cat := s.Catalog()
+	matched := make([]ArtistPlay, 0, len(rows))
+	seen := make(map[int64]bool)
+	for _, row := range rows {
+		a, ok := cat.ResolveArtist(kpopmaxxing.StripRegionTag(row.ArtistName))
+		if !ok || seen[a.ID] || max(row.MonthlyPlays, row.DailyPlays, row.TotalPlays) <= 0 {
+			continue
+		}
+		seen[a.ID] = true
+		row.ArtistID, row.Source = a.ID, p.Name()
+		matched = append(matched, row)
+	}
+	if len(matched) == 0 {
+		return 0, errors.New("kpop: chart has no matching artists")
+	}
+	if err := s.store.SaveArtistPlays(ctx, matched); err != nil {
+		return 0, err
+	}
+	return len(matched), nil
 }
 
 // Run runs the coalesced enrichment loop, periodic catalog sync, and plays refresh until ctx is cancelled.
@@ -688,7 +772,9 @@ func (s *Service) Run(ctx context.Context) {
 				continue
 			}
 			if len(s.plays) > 0 {
-				_, _ = s.RefreshPlays(ctx)
+				if _, err := s.RefreshPlays(ctx); err != nil && ctx.Err() == nil {
+					slog.WarnContext(ctx, "kpop: plays refresh failed", "err", err)
+				}
 			}
 		}
 	}

@@ -20,6 +20,7 @@ const (
 )
 
 type ArtistPlay struct {
+	ArtistID     int64 // set once the chart name matches a catalog artist
 	ArtistName   string
 	MonthlyPlays int64
 	TotalPlays   int64

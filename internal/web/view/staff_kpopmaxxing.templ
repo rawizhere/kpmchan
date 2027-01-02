@@ -3,7 +3,9 @@ package view
 import (
 	"fmt"
 	"github.com/rawizhere/pabochan/internal/board"
+	"github.com/rawizhere/pabochan/internal/kpopmaxxing"
 	"github.com/rawizhere/pabochan/internal/store"
+	"strings"
 )
 
 templ kpopStaffTabs(active, season string) {
@@ -129,7 +131,7 @@ templ StaffKpopSeasons(p Page, seasons []store.KpopSeason, message string) {
 							<form method="post" action={ templ.SafeURL("/staff/kpopmaxxing/seasons/" + s.Slug + "/status") }>
 								<select name="status">
 									for _, st := range []string{"draft", "open", "closed", "published", "archived"} {
-										if st != "published" || s.Status == "published" {
+										if s.Status == st || s.CanSetStatus(st) {
 											<option value={ st } selected?={ s.Status == st }>{ st }</option>
 										}
 									}
@@ -138,7 +140,9 @@ templ StaffKpopSeasons(p Page, seasons []store.KpopSeason, message string) {
 							</form>
 							<form method="post" action={ templ.SafeURL("/staff/kpopmaxxing/seasons/" + s.Slug + "/freeze") }>
 								<button type="submit" name="action" value="freeze">Freeze snapshot</button>
-								<button type="submit" name="action" value="unfreeze">Unfreeze</button>
+								if !s.PublicResults() {
+									<button type="submit" name="action" value="unfreeze">Unfreeze</button>
+								}
 							</form>
 							<a href={ templ.SafeURL("/staff/kpopmaxxing/builder?season=" + s.Slug) }>[Builder]</a>
 							<a href={ templ.SafeURL("/staff/kpopmaxxing/ballots?season=" + s.Slug) }>[Ballots]</a>
@@ -164,6 +168,7 @@ templ StaffKpopBuilder(p Page, season store.KpopSeason, schemaJSON, message stri
 				data-season={ season.Slug }
 				data-status={ season.Status }
 				data-preview-url="/staff/kpopmaxxing/builder/preview-layout"
+				data-slide-presets={ strings.Join(kpopmaxxing.PresetNames(), " ") }
 			>
 				<p class="kpm-status" aria-live="polite"></p>
 				<div data-builder-categories="1"></div>

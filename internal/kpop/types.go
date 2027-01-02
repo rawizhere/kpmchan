@@ -22,7 +22,6 @@ type Artist struct {
 	NameKO         string
 	Aliases        []string
 	ParentArtistID int64
-	AgencyID       int64
 	AgencyName     string
 	DebutDate      string
 	DisbandedDate  string
@@ -33,27 +32,31 @@ type Artist struct {
 	SpotifyID      string
 	YouTubeID      string
 	Photo          string
-	MonthlyPlays   int64
+	Popularity     int // 1-100 rank on the stored charts
 	Source         string
 	ManualOverride bool
 	UpdatedAt      time.Time
 }
 
+type IdolProfile struct {
+	RealName   string   `json:"real,omitempty"`
+	RealNameKO string   `json:"real_ko,omitempty"`
+	Aliases    []string `json:"aliases,omitempty"`
+	HeightCM   float64  `json:"height_cm,omitempty"`
+	MBTI       string   `json:"mbti,omitempty"`
+	Country    string   `json:"country,omitempty"`
+	City       string   `json:"city,omitempty"`
+	DebutDate  string   `json:"debut,omitempty"`
+	BirthDate  string   `json:"birth,omitempty"`
+}
+
 type Idol struct {
+	IdolProfile
 	ID             int64
 	Slug           string
 	StageName      string
-	RealName       string
-	RealNameKO     string
-	Aliases        []string
 	ArtistID       int64
 	ArtistName     string
-	BirthDate      string
-	HeightCM       float64
-	MBTI           string
-	Country        string
-	City           string
-	DebutDate      string
 	WikidataID     string
 	Photo          string
 	Source         string
@@ -67,9 +70,7 @@ type Agency struct {
 	Name           string
 	Aliases        []string
 	Holding        string
-	WikidataID     string
 	Logo           string
-	Source         string
 	ManualOverride bool
 	UpdatedAt      time.Time
 }
@@ -82,24 +83,22 @@ type MV struct {
 	Title     string
 	Aliases   []string
 	Thumb     string
-	Views     int64
 	Released  string
 }
 
 type Track struct {
-	ID        int64
 	SpotifyID string
-	ArtistID  int64
 	Artist    string
 	Title     string
 	Album     string
-	Aliases   []string
 	CoverURL  string
 	Plays     int64
+	// where and when Plays was read
+	PlaysSource string
+	PlaysDate   string
 }
 
 type SyncRun struct {
-	ID         int64
 	Source     string
 	StartedAt  time.Time
 	FinishedAt *time.Time
@@ -110,7 +109,6 @@ type SyncRun struct {
 
 type EnrichResult struct {
 	ArtistID       int64
-	Name           string
 	NameKO         string
 	Aliases        []string
 	Generation     int
@@ -123,7 +121,6 @@ type EnrichResult struct {
 	MusicBrainzID  string
 	SpotifyID      string
 	YouTubeID      string
-	Photo          string
 	Source         string
 	ManualOverride bool
 	Err            error
@@ -152,9 +149,8 @@ type Store interface {
 	LoadCatalog(ctx context.Context) (Snapshot, error)
 	GetArtistsByIDs(ctx context.Context, ids []int64) ([]Artist, error)
 	SaveEnrichResults(ctx context.Context, results []EnrichResult) error
-	SaveArtists(ctx context.Context, artists []Artist) error
 	SaveIdols(ctx context.Context, idols []Idol) error
-	SaveAgencies(ctx context.Context, agencies []Agency) error
+	SaveArtistPlays(ctx context.Context, plays []ArtistPlay) error
 	RecordSyncRun(ctx context.Context, run SyncRun) error
 }
 

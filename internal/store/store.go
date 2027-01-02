@@ -43,13 +43,14 @@ type PageChanges struct {
 }
 
 type Store struct {
-	pool     *pgxpool.Pool
-	settings atomic.Pointer[board.Settings]
-	boards   atomic.Pointer[[]board.Board]
-	saving   sync.Mutex
-	changes  atomic.Uint64
-	changeMu sync.Mutex
-	history  [changeHistorySize]pageChange
+	pool        *pgxpool.Pool
+	settings    atomic.Pointer[board.Settings]
+	boards      atomic.Pointer[[]board.Board]
+	saving      sync.Mutex
+	seasonEpoch atomic.Uint64
+	changes     atomic.Uint64
+	changeMu    sync.Mutex
+	history     [changeHistorySize]pageChange
 }
 
 // Open connects, applies pending migrations and loads settings and boards.

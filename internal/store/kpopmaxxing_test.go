@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,76 @@ import (
 	"github.com/rawizhere/pabochan/internal/store"
 	"github.com/rawizhere/pabochan/internal/store/storetest"
 )
+
+func anySeason(store.KpopSeason) error { return nil }
+
+// A refused write must leave text, files and poster as they were.
+func TestBallotWriteIsAllOrNothing(t *testing.T) {
+	s, dsn := storetest.Open(t, storetest.Relaxed())
+	seasonID, err := s.CreateSeason(ctx, store.KpopSeason{Slug: "atomic", Title: json.RawMessage(`{"en":"A"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := s.CreateBallot(ctx, store.KpopBallot{SeasonID: seasonID, PublicID: "atomic", EditSecretHash: []byte("h")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, fresh := saveFile(t, s, "atomic-old"), saveFile(t, s, "atomic-new")
+	if err := s.PutBallotFile(ctx, b.ID, "avatar", old, "old"); err != nil {
+		t.Fatal(err)
+	}
+	actor := []byte("banned-actor")
+	stale, current := b.Version+1, b.Version
+	full := store.BallotWrite{
+		ID: b.ID, Actor: actor, Allow: anySeason, Version: &stale,
+		State: json.RawMessage(`{"texts":{"a":"b"}}`), StateHash: []byte("new"),
+		Put:    []store.KpopBallotFile{{Slot: "avatar", FileID: fresh, SrcURL: "new"}},
+		Poster: &fresh,
+	}
+	unchanged := func(step string) {
+		t.Helper()
+		files, err := s.ListBallotFiles(ctx, b.ID)
+		if err != nil || len(files) != 1 || files[0].FileID != old {
+			t.Fatalf("%s: files %+v %v", step, files, err)
+		}
+		now, err := s.BallotByPublicID(ctx, b.PublicID)
+		if err != nil || now.Version != b.Version || now.PosterFileID != nil {
+			t.Fatalf("%s: ballot %+v %v", step, now, err)
+		}
+	}
+	if _, err := s.WriteBallot(ctx, full); !errors.Is(err, store.ErrBallotConflict) {
+		t.Fatalf("stale: %v", err)
+	}
+	unchanged("stale")
+
+	full.Version = &current
+	refused := errors.New("closed")
+	full.Allow = func(store.KpopSeason) error { return refused }
+	if _, err := s.WriteBallot(ctx, full); !errors.Is(err, refused) {
+		t.Fatalf("closed: %v", err)
+	}
+	unchanged("closed")
+
+	full.Allow = anySeason
+	broken := full
+	broken.Put = append(broken.Put, store.KpopBallotFile{Slot: "x", FileID: -1})
+	if _, err := s.WriteBallot(ctx, broken); err == nil {
+		t.Fatal("missing file was accepted")
+	}
+	unchanged("broken file")
+
+	sqlExec(t, dsn, `INSERT INTO bans (actor, reason, created_by, expires_at) VALUES ($1, 'r', 'mod', now() + interval '1 day')`, actor)
+	if _, err := s.WriteBallot(ctx, full); !errors.As(err, new(board.Banned)) {
+		t.Fatalf("banned: %v", err)
+	}
+	unchanged("banned")
+	sqlExec(t, dsn, `DELETE FROM bans`)
+
+	got, err := s.WriteBallot(ctx, full)
+	if err != nil || got.Version != b.Version+1 || got.PosterVersion != b.PosterVersion+1 {
+		t.Fatalf("accepted: %+v %v", got, err)
+	}
+}
 
 func TestKpopMigrationsUpDown(t *testing.T) {
 	_, dsn := storetest.Open(t, storetest.Relaxed())
@@ -80,19 +151,22 @@ func TestBallotCASAndCascade(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ver, changed, err := s.SaveBallotState(ctx, b.ID, b.Version, "anon", state1, hash1[:])
-	if err != nil || changed || ver != b.Version {
-		t.Fatalf("same hash: ver=%d changed=%v err=%v", ver, changed, err)
+	write := func(version int, nick string, state json.RawMessage, hash []byte) store.BallotWrite {
+		return store.BallotWrite{ID: b.ID, Allow: anySeason, Version: &version, Nick: nick, State: state, StateHash: hash}
+	}
+	got, err := s.WriteBallot(ctx, write(b.Version, "anon", state1, hash1[:]))
+	if err != nil || got.Changed || got.Version != b.Version {
+		t.Fatalf("same hash: %+v err=%v", got, err)
 	}
 
 	state2 := json.RawMessage(`{"texts":{"soty-cap":"song-b","aoty-cap":"alb-1"}}`)
 	hash2 := sha256.Sum256(state2)
-	ver, changed, err = s.SaveBallotState(ctx, b.ID, b.Version, "anon2", state2, hash2[:])
-	if err != nil || !changed || ver != b.Version+1 {
-		t.Fatalf("new state: ver=%d changed=%v err=%v", ver, changed, err)
+	got, err = s.WriteBallot(ctx, write(b.Version, "anon2", state2, hash2[:]))
+	if err != nil || !got.Changed || got.Version != b.Version+1 {
+		t.Fatalf("new state: %+v err=%v", got, err)
 	}
 
-	if _, _, err := s.SaveBallotState(ctx, b.ID, b.Version, "stale", state1, hash1[:]); !errors.Is(err, store.ErrBallotConflict) {
+	if _, err := s.WriteBallot(ctx, write(b.Version, "stale", state1, hash1[:])); !errors.Is(err, store.ErrBallotConflict) {
 		t.Fatalf("expected ErrBallotConflict, got %v", err)
 	}
 
@@ -141,7 +215,7 @@ func TestDropUnusedFilesProtectsKpopRefs(t *testing.T) {
 	if err := s.PutBallotFile(ctx, b.ID, "slot1", fBallot, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.SaveBallotPoster(ctx, b.ID, &fPoster); err != nil {
+	if _, err := s.WriteBallot(ctx, store.BallotWrite{ID: b.ID, Allow: anySeason, Poster: &fPoster}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.UpsertKpopArtist(ctx, store.KpopArtist{Name: "Artist", PhotoFileID: &fArtist}); err != nil {
@@ -188,5 +262,56 @@ func TestSaveKpopSettings(t *testing.T) {
 	}
 	if got := s.Settings().KpopSettings; got != want {
 		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestFreezeLocksModeration(t *testing.T) {
+	db := storetest.New(t, storetest.Relaxed())
+	id, err := db.CreateSeason(ctx, store.KpopSeason{Slug: "test", Status: "closed"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	se, err := db.SeasonByID(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := db.CreateBallot(ctx, store.KpopBallot{SeasonID: id, PublicID: "one", EditSecretHash: []byte("test")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := errors.New("stop build")
+	_, err = db.SaveSeasonSnapshot(ctx, se, true, func(in store.SeasonInputs) (store.KpopSeasonSnapshot, error) {
+		if len(in.Ballots) != 1 || in.Ballots[0].Excluded {
+			t.Fatal("missing ballot")
+		}
+		wait, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
+		defer cancel()
+		if err := db.SetBallotExcluded(wait, nil, b.ID, true); err == nil || wait.Err() == nil {
+			t.Fatalf("expected moderation to wait, got %v", err)
+		}
+		return store.KpopSeasonSnapshot{}, stop
+	})
+	if !errors.Is(err, stop) {
+		t.Fatal(err)
+	}
+	if err := db.SetBallotExcluded(ctx, nil, b.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SeasonSnapshot(ctx, id); !errors.Is(err, board.ErrNotFound) {
+		t.Fatalf("aborted snapshot visible: %v", err)
+	}
+}
+
+func TestSeasonTransitions(t *testing.T) {
+	for _, from := range []string{"draft", "open", "closed", "published", "archived"} {
+		for _, to := range []string{"draft", "open", "closed", "published", "archived", "unknown"} {
+			allowed := to == "draft" || to == "open" || to == "closed"
+			if from == "published" || from == "archived" {
+				allowed = to == "archived"
+			}
+			if (store.KpopSeason{Status: from}).CanSetStatus(to) != allowed {
+				t.Errorf("%s to %s", from, to)
+			}
+		}
 	}
 }

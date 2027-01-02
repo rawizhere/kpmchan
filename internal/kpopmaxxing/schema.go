@@ -294,6 +294,7 @@ func ValidateSchema(s SeasonSchema) error {
 	}
 	catSlugs := make(map[string]bool, len(s.Categories))
 	nomSlugs := make(map[string]bool)
+	slots := map[string]bool{"avatar": true}
 	for ci, cat := range s.Categories {
 		if !slugRE.MatchString(cat.Slug) {
 			return fmt.Errorf("category %d has invalid slug %q", ci, cat.Slug)
@@ -331,6 +332,12 @@ func ValidateSchema(s SeasonSchema) error {
 			}
 			if nom.SlotsCount < 1 || nom.SlotsCount > 40 {
 				return fmt.Errorf("nomination %q slots_count must be between 1 and 40, got %d", nom.Slug, nom.SlotsCount)
+			}
+			for _, key := range AnswerKeys(nom) {
+				if slots[key] {
+					return fmt.Errorf("duplicate ballot slot %q", key)
+				}
+				slots[key] = true
 			}
 			if nom.Weight < 0 || nom.Weight > 1000 {
 				return fmt.Errorf("nomination %q weight must be between 0 and 1000, got %d", nom.Slug, nom.Weight)
@@ -484,6 +491,50 @@ func AnswerKeys(n Nomination) []string {
 	return keys
 }
 
+// RequiredFields returns the text fields that must be filled for one answer key to count.
+func RequiredFields(t AnswerType, key string) []string {
+	if t == AnswerTypeRelease {
+		return []string{key + "-artist", key + "-name"}
+	}
+	return []string{key + "-cap"}
+}
+
+// acceptedFields returns every text field of one answer key that scoring reads.
+func acceptedFields(n Nomination, key string) []string {
+	fields := RequiredFields(n.AnswerType, key)
+	switch n.AnswerType {
+	case AnswerTypeRelease:
+		// Older ballots keep the title in -cap, and scoring still falls back to it.
+		fields = append(fields, key+"-cap")
+	case AnswerTypeArtist, AnswerTypeIdol, AnswerTypeAgency:
+		fields = append(fields, key+"-group")
+	}
+	if n.HasNote {
+		fields = append(fields, key+"-note")
+	}
+	return fields
+}
+
+// BallotKeys returns the text fields and image slots a ballot of this schema may write.
+func BallotKeys(s SeasonSchema) (fields, slots map[string]bool) {
+	fields = map[string]bool{"avatar-cap": true, "theme": true}
+	slots = map[string]bool{"avatar": true}
+	for _, cat := range s.Categories {
+		for _, n := range cat.Nominations {
+			if !n.Enabled {
+				continue
+			}
+			for _, key := range AnswerKeys(n) {
+				slots[key] = true
+				for _, f := range acceptedFields(n, key) {
+					fields[f] = true
+				}
+			}
+		}
+	}
+	return fields, slots
+}
+
 // ResolveAnsweredSlugs maps raw ballot text keys back to nomination slugs using exact AnswerKeys.
 func ResolveAnsweredSlugs(s SeasonSchema, textKeys []string) map[string]bool {
 	keyToSlug := make(map[string]string)
@@ -491,8 +542,8 @@ func ResolveAnsweredSlugs(s SeasonSchema, textKeys []string) map[string]bool {
 		for _, nom := range cat.Nominations {
 			for _, ak := range AnswerKeys(nom) {
 				keyToSlug[ak] = nom.Slug
-				for _, suffix := range []string{"-artist", "-name", "-cap", "-note"} {
-					keyToSlug[ak+suffix] = nom.Slug
+				for _, field := range acceptedFields(nom, ak) {
+					keyToSlug[field] = nom.Slug
 				}
 			}
 		}
@@ -515,13 +566,34 @@ func FillItems(s SeasonSchema) [][]string {
 				continue
 			}
 			for _, key := range AnswerKeys(n) {
-				if n.AnswerType == AnswerTypeRelease {
-					items = append(items, []string{key + "-artist", key + "-name"})
-				} else {
-					items = append(items, []string{key + "-cap"})
-				}
+				items = append(items, RequiredFields(n.AnswerType, key))
 			}
 		}
 	}
 	return items
+}
+
+// CategoryItems is FillItems for one category of the localized schema.
+func CategoryItems(cat LocalizedCategory) [][]string {
+	var items [][]string
+	for _, n := range cat.Nominations {
+		if !n.Enabled {
+			continue
+		}
+		for _, key := range localizedAnswerKeys(n) {
+			items = append(items, RequiredFields(n.AnswerType, key))
+		}
+	}
+	return items
+}
+
+// CountFilled returns how many items have every field filled.
+func CountFilled(items [][]string, texts map[string]string) int {
+	done := 0
+	for _, item := range items {
+		if !slices.ContainsFunc(item, func(f string) bool { return strings.TrimSpace(texts[f]) == "" }) {
+			done++
+		}
+	}
+	return done
 }

@@ -1,0 +1,130 @@
+// Package awards assembles live ballots and frozen results for the site and importer.
+package awards
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/rawizhere/pabochan/internal/kpop"
+	"github.com/rawizhere/pabochan/internal/kpopmaxxing"
+	"github.com/rawizhere/pabochan/internal/store"
+)
+
+func Schema(se store.KpopSeason) (kpopmaxxing.SeasonSchema, error) {
+	var sc kpopmaxxing.SeasonSchema
+	if err := json.Unmarshal(se.Schema, &sc); err != nil {
+		return sc, err
+	}
+	sc.Slug, sc.Rev, sc.MinFill = se.Slug, se.SchemaRev, se.MinFill
+	if sc.SeasonID == "" {
+		sc.SeasonID = strconv.FormatInt(se.ID, 10)
+	}
+	return sc, nil
+}
+
+func Build(ctx context.Context, db *store.Store, catalog *kpop.Service, se store.KpopSeason, lang string) (*kpopmaxxing.FrozenSnapshot, error) {
+	if catalog == nil {
+		return nil, fmt.Errorf("season %s: catalog unavailable", se.Slug)
+	}
+	in, err := db.SeasonInputs(ctx, se.ID)
+	if err != nil {
+		return nil, err
+	}
+	return build(se, in, catalog.Catalog(), lang)
+}
+
+func build(se store.KpopSeason, in store.SeasonInputs, cat *kpop.Catalog, lang string) (*kpopmaxxing.FrozenSnapshot, error) {
+	sc, err := Schema(se)
+	if err != nil {
+		return nil, err
+	}
+	ballots := make([]kpopmaxxing.Ballot, 0, len(in.Ballots))
+	for _, r := range in.Ballots {
+		b := kpopmaxxing.Ballot{ID: r.PublicID, Excluded: r.Excluded}
+		if err := json.Unmarshal(r.State, &b.State); err != nil {
+			return nil, fmt.Errorf("ballot %d: %w", r.ID, err)
+		}
+		if len(in.Files[r.ID]) > 0 {
+			b.Images = make(map[string]string)
+		}
+		for _, f := range in.Files[r.ID] {
+			if f.SrcURL != "" {
+				key := strings.TrimSuffix(f.Slot, "-img")
+				b.Images[key], b.Images[key+"-img"] = f.SrcURL, f.SrcURL
+			}
+		}
+		ballots = append(ballots, b)
+	}
+	var cur kpopmaxxing.CurationConfig
+	if err := json.Unmarshal(se.Curations, &cur); err != nil {
+		return nil, err
+	}
+	wrapped, err := kpopmaxxing.ComputeWrapped(sc, ballots, kpop.NewCatalogAdapterWithMatches(cat, in.Matches), cur)
+	if err != nil {
+		return nil, err
+	}
+	return render(se, sc, wrapped, kpopmaxxing.BuildDetails(sc, wrapped), lang)
+}
+
+func Restore(se store.KpopSeason, row store.KpopSeasonSnapshot, lang string) (*kpopmaxxing.FrozenSnapshot, error) {
+	var sc kpopmaxxing.SeasonSchema
+	var w kpopmaxxing.WrappedResult
+	var details kpopmaxxing.DetailsView
+	if err := json.Unmarshal(row.SchemaJSON, &sc); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(row.WrappedJSON, &w); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(row.DetailsJSON, &details); err != nil {
+		return nil, err
+	}
+	sc.Slug, sc.Rev = se.Slug, se.SchemaRev
+	return render(se, sc, w, details, lang)
+}
+
+func render(se store.KpopSeason, sc kpopmaxxing.SeasonSchema, w kpopmaxxing.WrappedResult, d kpopmaxxing.DetailsView, lang string) (*kpopmaxxing.FrozenSnapshot, error) {
+	if lang == "" {
+		lang = "en"
+	}
+	layout, err := kpopmaxxing.BuildLayout(kpopmaxxing.ResolveLocale(sc, lang), kpopmaxxing.LayoutOptions{Strategy: sc.Layout.Strategy})
+	if err != nil {
+		return nil, err
+	}
+	var slides kpopmaxxing.SlidesConfig
+	if err := json.Unmarshal(se.SlidesConfig, &slides); err != nil {
+		return nil, err
+	}
+	deck, err := kpopmaxxing.BuildDeck(sc, w, slides, lang)
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(se.MusicConfig, &deck.Music); err != nil {
+		return nil, err
+	}
+	return kpopmaxxing.BuildFrozenSnapshot(sc, layout, w, kpopmaxxing.LocalizeDetails(sc, d, lang), deck, kpopmaxxing.BuildCues(deck))
+}
+
+func Save(ctx context.Context, db *store.Store, catalog *kpop.Service, se store.KpopSeason, publish bool) (int, error) {
+	if catalog == nil {
+		return 0, fmt.Errorf("season %s: catalog unavailable", se.Slug)
+	}
+	if err := catalog.Reload(ctx); err != nil {
+		return 0, err
+	}
+	cat := catalog.Catalog()
+	return db.SaveSeasonSnapshot(ctx, se, publish, func(in store.SeasonInputs) (store.KpopSeasonSnapshot, error) {
+		snap, err := build(se, in, cat, "en")
+		if err != nil {
+			return store.KpopSeasonSnapshot{}, err
+		}
+		return store.KpopSeasonSnapshot{
+			RulesVersion: fmt.Sprintf("rev-%d", se.SchemaRev),
+			SchemaJSON:   snap.Schema.Raw, LayoutJSON: snap.Layout.Raw, WrappedJSON: snap.Wrapped.Raw,
+			DetailsJSON: snap.Details.Raw, CuesJSON: snap.Cues.Raw,
+		}, nil
+	})
+}

@@ -100,9 +100,11 @@ func (s *Store) SeasonByID(ctx context.Context, id int64) (KpopSeason, error) {
 
 func (s *Store) CreateSeason(ctx context.Context, season KpopSeason) (int64, error) {
 	seasonDefaults(&season)
+	if season.PublicResults() {
+		return 0, board.Invalid("Use the Wrapped tab to freeze and publish a season.")
+	}
 	var id int64
-	err := s.pagesTx(ctx, func(tx *pageTx) error {
-		tx.lists()
+	err := s.seasonTx(ctx, func(tx *pageTx) error {
 		var err error
 		id, err = value[int64](ctx, tx, `INSERT INTO kpop_seasons (
 			slug, title, status, opens_at, deadline_at, timezone, min_fill, avatar_open_until_publish,
@@ -117,31 +119,55 @@ func (s *Store) CreateSeason(ctx context.Context, season KpopSeason) (int64, err
 
 func (s *Store) UpdateSeason(ctx context.Context, season KpopSeason) error {
 	seasonDefaults(&season)
-	return s.pagesTx(ctx, func(tx *pageTx) error {
-		tx.lists()
+	return s.seasonTx(ctx, func(tx *pageTx) error {
 		return mustAffect(tx.Exec(ctx, `UPDATE kpop_seasons SET
 			slug = $2, title = $3, status = $4, opens_at = $5, deadline_at = $6, timezone = $7, min_fill = $8,
 			avatar_open_until_publish = $9, schema = $10, layout_config = $11, slides_config = $12, music_config = $13,
 			curations = $14, playlist_id = $15, playlist_url = $16, schema_rev = $17, published_at = $18, updated_at = now()
-			WHERE id = $1`,
+			WHERE id = $1 AND status=$4 AND status NOT IN ('published','archived')`,
 			season.ID, season.Slug, season.Title, season.Status, season.OpensAt, season.DeadlineAt, season.Timezone, season.MinFill,
 			season.AvatarOpenUntilPub, season.Schema, season.LayoutConfig, season.SlidesConfig, season.MusicConfig,
 			season.Curations, season.PlaylistID, season.PlaylistURL, season.SchemaRev, season.PublishedAt))
 	})
 }
 
-func (s *Store) SetSeasonStatus(ctx context.Context, id int64, status string, publishedAt *time.Time) error {
+func (se KpopSeason) PublicResults() bool { return se.Status == "published" || se.Status == "archived" }
+
+func (se KpopSeason) CanSetStatus(next string) bool {
+	switch next {
+	case "draft", "open", "closed":
+		return !se.PublicResults()
+	case "archived":
+		return se.PublicResults()
+	default:
+		return false
+	}
+}
+
+// Only committed changes to season metadata or frozen results invalidate public artifacts.
+func (s *Store) SeasonEpoch() uint64 { return s.seasonEpoch.Load() }
+
+func (s *Store) seasonTx(ctx context.Context, fn func(*pageTx) error) error {
 	return s.pagesTx(ctx, func(tx *pageTx) error {
-		cur, err := value[string](ctx, tx, `SELECT status FROM kpop_seasons WHERE id = $1 FOR UPDATE`, id)
+		tx.lists()
+		tx.publish = func() { s.seasonEpoch.Add(1) }
+		return fn(tx)
+	})
+}
+
+func (s *Store) SetSeasonStatus(ctx context.Context, id int64, status string) error {
+	return s.seasonTx(ctx, func(tx *pageTx) error {
+		cur, err := value[string](ctx, tx, `SELECT status FROM kpop_seasons WHERE id=$1 FOR UPDATE`, id)
 		if err != nil {
 			return err
 		}
-		if (cur == "published" || cur == "archived") && (status == "draft" || status == "open") {
-			return board.Invalid("Published seasons cannot be reopened.")
+		if cur == status {
+			return nil
 		}
-		tx.lists()
-		return mustAffect(tx.Exec(ctx, `UPDATE kpop_seasons SET
-			status = $2, published_at = COALESCE($3, published_at), updated_at = now() WHERE id = $1`, id, status, publishedAt))
+		if !(KpopSeason{Status: cur}).CanSetStatus(status) {
+			return board.Invalid("Invalid season transition. Publish results from the Wrapped tab before archiving.")
+		}
+		return mustAffect(tx.Exec(ctx, `UPDATE kpop_seasons SET status=$2, updated_at=now() WHERE id=$1`, id, status))
 	})
 }
 
@@ -150,8 +176,7 @@ func (s *Store) UpdateSeasonSchema(ctx context.Context, id int64, expectedRev in
 		schema = json.RawMessage(`{}`)
 	}
 	var rev int
-	err := s.pagesTx(ctx, func(tx *pageTx) error {
-		tx.lists()
+	err := s.seasonTx(ctx, func(tx *pageTx) error {
 		var err error
 		rev, err = value[int](ctx, tx, `UPDATE kpop_seasons SET
 			schema = $3, schema_rev = schema_rev + 1, updated_at = now()
@@ -166,9 +191,8 @@ func (s *Store) UpdateSeasonCurations(ctx context.Context, id int64, curations j
 	if len(curations) == 0 {
 		curations = json.RawMessage(`{}`)
 	}
-	return s.pagesTx(ctx, func(tx *pageTx) error {
-		tx.lists()
-		return mustAffect(tx.Exec(ctx, `UPDATE kpop_seasons SET curations = $2, updated_at = now() WHERE id = $1 AND status NOT IN ('published', 'archived')`, id, curations))
+	return s.seasonTx(ctx, func(tx *pageTx) error {
+		return mustAffect(tx.Exec(ctx, `UPDATE kpop_seasons SET curations = $2, schema_rev = schema_rev + 1, updated_at = now() WHERE id = $1 AND status NOT IN ('published', 'archived')`, id, curations))
 	})
 }
 
@@ -176,8 +200,7 @@ func (s *Store) UpdateSeasonSlides(ctx context.Context, id int64, slides json.Ra
 	if len(slides) == 0 {
 		slides = json.RawMessage(`{}`)
 	}
-	return s.pagesTx(ctx, func(tx *pageTx) error {
-		tx.lists()
+	return s.seasonTx(ctx, func(tx *pageTx) error {
 		return mustAffect(tx.Exec(ctx, `UPDATE kpop_seasons SET slides_config = $2, schema_rev = schema_rev + 1, updated_at = now() WHERE id = $1 AND status NOT IN ('published', 'archived')`, id, slides))
 	})
 }
@@ -186,8 +209,7 @@ func (s *Store) UpdateSeasonMusic(ctx context.Context, id int64, music json.RawM
 	if len(music) == 0 {
 		music = json.RawMessage(`{}`)
 	}
-	return s.pagesTx(ctx, func(tx *pageTx) error {
-		tx.lists()
+	return s.seasonTx(ctx, func(tx *pageTx) error {
 		return mustAffect(tx.Exec(ctx, `UPDATE kpop_seasons SET music_config = $2, schema_rev = schema_rev + 1, updated_at = now() WHERE id = $1`, id, music))
 	})
 }
@@ -218,33 +240,63 @@ func upsertSeasonSnapshot(ctx context.Context, tx pgx.Tx, snap KpopSeasonSnapsho
 	return err
 }
 
-func (s *Store) FreezeSeasonSnapshot(ctx context.Context, snap KpopSeasonSnapshot) error {
-	return s.pagesTx(ctx, func(tx *pageTx) error {
-		tx.lists()
-		if err := upsertSeasonSnapshot(ctx, tx, snap); err != nil {
-			return err
-		}
-		return mustAffect(tx.Exec(ctx, `UPDATE kpop_seasons SET schema_rev = schema_rev + 1, updated_at = now() WHERE id = $1`, snap.SeasonID))
-	})
+type SeasonInputs struct {
+	Ballots []KpopBallot
+	Files   map[int64][]KpopBallotFile
+	Matches []KpopSeasonMatch
 }
 
-func (s *Store) PublishSeason(ctx context.Context, snap KpopSeasonSnapshot) (int, error) {
+func (s *Store) SeasonInputs(ctx context.Context, id int64) (SeasonInputs, error) {
+	return readSeasonInputs(ctx, s.pool, id, false)
+}
+
+func readSeasonInputs(ctx context.Context, q querier, id int64, lock bool) (SeasonInputs, error) {
+	var in SeasonInputs
+	var err error
+	suffix := ""
+	if lock {
+		suffix = " FOR SHARE"
+	}
+	in.Ballots, err = list[KpopBallot](ctx, q, `SELECT `+kpopBallotColumns+` FROM kpop_ballots WHERE season_id=$1 AND deleted_at IS NULL ORDER BY id`+suffix, id)
+	if err != nil {
+		return in, err
+	}
+	in.Files, err = seasonFiles(ctx, q, id, suffix)
+	if err != nil {
+		return in, err
+	}
+	in.Matches, err = list[KpopSeasonMatch](ctx, q, `SELECT season_id, kind, key, uri, tracks, how, updated_at
+ FROM kpop_season_matches WHERE season_id=$1 ORDER BY kind,key`+suffix, id)
+	return in, err
+}
+
+// Lock the season before its ballots so edits and moderation cannot race publication.
+func (s *Store) SaveSeasonSnapshot(ctx context.Context, se KpopSeason, publish bool, build func(SeasonInputs) (KpopSeasonSnapshot, error)) (int, error) {
 	var rev int
-	err := s.pagesTx(ctx, func(tx *pageTx) error {
-		status, err := value[string](ctx, tx, `SELECT status FROM kpop_seasons WHERE id = $1 FOR UPDATE`, snap.SeasonID)
+	err := s.seasonTx(ctx, func(tx *pageTx) error {
+		status, err := value[string](ctx, tx, `SELECT status FROM kpop_seasons WHERE id=$1 AND schema_rev=$2 FOR UPDATE`, se.ID, se.SchemaRev)
 		if err != nil {
 			return err
 		}
-		if status != "closed" && status != "published" {
+		if publish && status != "closed" && status != "published" {
 			return board.Invalid("Close the season before publishing.")
 		}
-		tx.lists()
+		in, err := readSeasonInputs(ctx, tx, se.ID, true)
+		if err != nil {
+			return err
+		}
+		snap, err := build(in)
+		if err != nil {
+			return err
+		}
+		snap.SeasonID = se.ID
 		if err := upsertSeasonSnapshot(ctx, tx, snap); err != nil {
 			return err
 		}
 		rev, err = value[int](ctx, tx, `UPDATE kpop_seasons SET
-			status = 'published', published_at = COALESCE(published_at, now()), schema_rev = schema_rev + 1, updated_at = now()
-			WHERE id = $1 AND status IN ('closed', 'published') RETURNING schema_rev`, snap.SeasonID)
+ status=CASE WHEN $2 THEN 'published' ELSE status END,
+ published_at=CASE WHEN $2 THEN COALESCE(published_at,now()) ELSE published_at END,
+ schema_rev=schema_rev+1,updated_at=now() WHERE id=$1 RETURNING schema_rev`, se.ID, publish)
 		return err
 	})
 	return rev, err
@@ -256,8 +308,14 @@ func (s *Store) SeasonSnapshot(ctx context.Context, seasonID int64) (KpopSeasonS
 }
 
 func (s *Store) DeleteSeasonSnapshot(ctx context.Context, seasonID int64) error {
-	return s.pagesTx(ctx, func(tx *pageTx) error {
-		tx.lists()
+	return s.seasonTx(ctx, func(tx *pageTx) error {
+		status, err := value[string](ctx, tx, `SELECT status FROM kpop_seasons WHERE id=$1 FOR UPDATE`, seasonID)
+		if err != nil {
+			return err
+		}
+		if (KpopSeason{Status: status}).PublicResults() {
+			return board.Invalid("Cannot unfreeze public results.")
+		}
 		return mustAffect(tx.Exec(ctx, `DELETE FROM kpop_season_snapshots WHERE season_id = $1`, seasonID))
 	})
 }
@@ -315,38 +373,93 @@ func (s *Store) ListSeasonBallots(ctx context.Context, seasonID int64, includeDe
 		WHERE season_id = $1 AND ($2 OR deleted_at IS NULL) ORDER BY id`, seasonID, includeDeleted)
 }
 
-func (s *Store) SaveBallotState(ctx context.Context, id int64, version int, authorNick string, state json.RawMessage, stateHash []byte) (newVersion int, changed bool, err error) {
-	if len(state) == 0 {
-		state = json.RawMessage(`{}`)
-	}
-	if stateHash == nil {
-		stateHash = []byte{}
-	}
+// BallotWrite is one change to a ballot. It is applied whole or not at all.
+type BallotWrite struct {
+	ID    int64
+	Actor []byte
+	// Allow rejects the write by the season as it is now.
+	Allow func(KpopSeason) error
+	// Version, when set, must match the stored one.
+	Version *int
+
+	// State is nil when the texts do not change.
+	State     json.RawMessage
+	StateHash []byte
+	Nick      string
+
+	Put    []KpopBallotFile
+	Delete []string
+	Poster *int64
+}
+
+type BallotWritten struct {
+	Version       int
+	PosterVersion int
+	// Changed reports a new ballot version.
+	Changed bool
+}
+
+// WriteBallot checks the ban, the season and the version, then writes state, files and poster together.
+func (s *Store) WriteBallot(ctx context.Context, w BallotWrite) (out BallotWritten, err error) {
 	err = s.runTx(ctx, func(tx pgx.Tx) error {
-		cur, err := one[struct {
-			Version   int    `db:"version"`
-			StateHash []byte `db:"state_hash"`
-		}](ctx, tx, `SELECT version, state_hash FROM kpop_ballots WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, id)
+		if err := checkBan(ctx, tx, w.Actor, ""); err != nil {
+			return err
+		}
+		// The season lock keeps a publish or close from passing between the check and the write.
+		se, err := one[KpopSeason](ctx, tx, `SELECT `+kpopSeasonColumns+` FROM kpop_seasons
+			WHERE id = (SELECT season_id FROM kpop_ballots WHERE id = $1) FOR SHARE`, w.ID)
 		if err != nil {
 			return err
 		}
-		if cur.Version != version {
+		if err := w.Allow(se); err != nil {
+			return err
+		}
+		cur, err := one[struct {
+			Version       int    `db:"version"`
+			PosterVersion int    `db:"poster_version"`
+			StateHash     []byte `db:"state_hash"`
+		}](ctx, tx, `SELECT version, poster_version, state_hash FROM kpop_ballots WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, w.ID)
+		if err != nil {
+			return err
+		}
+		if w.Version != nil && *w.Version != cur.Version {
 			return ErrBallotConflict
 		}
-		if bytes.Equal(cur.StateHash, stateHash) {
-			newVersion = cur.Version
+		out = BallotWritten{Version: cur.Version, PosterVersion: cur.PosterVersion}
+		for _, f := range w.Put {
+			if err := putBallotFile(ctx, tx, w.ID, f.Slot, f.FileID, f.SrcURL); err != nil {
+				return err
+			}
+		}
+		if len(w.Delete) > 0 {
+			if _, err := tx.Exec(ctx, `DELETE FROM kpop_ballot_files WHERE ballot_id = $1 AND slot = ANY($2)`, w.ID, w.Delete); err != nil {
+				return err
+			}
+		}
+		if w.Poster != nil {
+			out.PosterVersion, err = value[int](ctx, tx, `UPDATE kpop_ballots SET poster_file_id = $2, poster_version = poster_version + 1, updated_at = now()
+				WHERE id = $1 RETURNING poster_version`, w.ID, *w.Poster)
+			if err != nil {
+				return err
+			}
+		}
+		if w.State == nil {
 			return nil
 		}
-		newVersion, err = value[int](ctx, tx, `UPDATE kpop_ballots SET
-			author_nick = $2, state = $3, state_hash = $4, version = version + 1, updated_at = now()
-			WHERE id = $1 AND version = $5 RETURNING version`, id, authorNick, state, stateHash, version)
-		if errors.Is(err, board.ErrNotFound) {
-			return ErrBallotConflict
+		// Files sent with a form are part of the edit, so other tabs must see it as one.
+		out.Changed = len(w.Put) > 0 || !bytes.Equal(cur.StateHash, w.StateHash)
+		if !out.Changed {
+			return nil
 		}
-		changed = err == nil
+		out.Version, err = value[int](ctx, tx, `UPDATE kpop_ballots SET
+			author_nick = $2, state = $3, state_hash = $4, version = version + 1, updated_at = now()
+			WHERE id = $1 RETURNING version`, w.ID, w.Nick, w.State, w.StateHash)
 		return err
 	})
-	return newVersion, changed, err
+	if err != nil {
+		return BallotWritten{}, err
+	}
+	return out, nil
 }
 
 func (s *Store) SetBallotExcluded(ctx context.Context, by *board.Staff, id int64, excluded bool) error {
@@ -377,11 +490,6 @@ func (s *Store) SoftDeleteBallot(ctx context.Context, by *board.Staff, id int64)
 	})
 }
 
-func (s *Store) SaveBallotPoster(ctx context.Context, id int64, fileID *int64) (int, error) {
-	return value[int](ctx, s.pool, `UPDATE kpop_ballots SET poster_file_id = $2, poster_version = poster_version + 1, updated_at = now()
-		WHERE id = $1 RETURNING poster_version`, id, fileID)
-}
-
 type KpopBallotFile struct {
 	BallotID int64  `db:"ballot_id"`
 	Slot     string `db:"slot"`
@@ -389,15 +497,15 @@ type KpopBallotFile struct {
 	SrcURL   string `db:"src_url"`
 }
 
+// PutBallotFile is for the importer. Visitor writes go through WriteBallot.
 func (s *Store) PutBallotFile(ctx context.Context, ballotID int64, slot string, fileID int64, srcURL string) error {
-	_, err := s.pool.Exec(ctx, `INSERT INTO kpop_ballot_files (ballot_id, slot, file_id, src_url)
-		VALUES ($1, $2, $3, $4)
-		ON CONFLICT (ballot_id, slot) DO UPDATE SET file_id = excluded.file_id, src_url = excluded.src_url`, ballotID, slot, fileID, srcURL)
-	return err
+	return putBallotFile(ctx, s.pool, ballotID, slot, fileID, srcURL)
 }
 
-func (s *Store) DeleteBallotFile(ctx context.Context, ballotID int64, slot string) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM kpop_ballot_files WHERE ballot_id = $1 AND slot = $2`, ballotID, slot)
+func putBallotFile(ctx context.Context, q querier, ballotID int64, slot string, fileID int64, srcURL string) error {
+	_, err := q.Exec(ctx, `INSERT INTO kpop_ballot_files (ballot_id, slot, file_id, src_url)
+		VALUES ($1, $2, $3, $4)
+		ON CONFLICT (ballot_id, slot) DO UPDATE SET file_id = excluded.file_id, src_url = excluded.src_url`, ballotID, slot, fileID, srcURL)
 	return err
 }
 
@@ -405,12 +513,12 @@ func (s *Store) ListBallotFiles(ctx context.Context, ballotID int64) ([]KpopBall
 	return list[KpopBallotFile](ctx, s.pool, `SELECT ballot_id, slot, file_id, src_url FROM kpop_ballot_files WHERE ballot_id = $1 ORDER BY slot`, ballotID)
 }
 
-func (s *Store) ListSeasonBallotFiles(ctx context.Context, seasonID int64) (map[int64][]KpopBallotFile, error) {
-	rows, err := list[KpopBallotFile](ctx, s.pool, `SELECT bf.ballot_id, bf.slot, bf.file_id, bf.src_url
+func seasonFiles(ctx context.Context, q querier, seasonID int64, suffix string) (map[int64][]KpopBallotFile, error) {
+	rows, err := list[KpopBallotFile](ctx, q, `SELECT bf.ballot_id, bf.slot, bf.file_id, bf.src_url
 		FROM kpop_ballot_files bf
 		JOIN kpop_ballots b ON b.id = bf.ballot_id
 		WHERE b.season_id = $1 AND b.deleted_at IS NULL
-		ORDER BY bf.ballot_id, bf.slot`, seasonID)
+		ORDER BY bf.ballot_id, bf.slot`+suffix, seasonID)
 	if err != nil {
 		return nil, err
 	}
@@ -437,11 +545,6 @@ type KpopSeasonMatch struct {
 	Tracks    json.RawMessage `db:"tracks"`
 	How       string          `db:"how"`
 	UpdatedAt time.Time       `db:"updated_at"`
-}
-
-func (s *Store) ListSeasonMatches(ctx context.Context, seasonID int64) ([]KpopSeasonMatch, error) {
-	return list[KpopSeasonMatch](ctx, s.pool, `SELECT season_id, kind, key, uri, tracks, how, updated_at
-		FROM kpop_season_matches WHERE season_id = $1 ORDER BY kind, key`, seasonID)
 }
 
 func (s *Store) UpsertSeasonMatch(ctx context.Context, m KpopSeasonMatch) error {
