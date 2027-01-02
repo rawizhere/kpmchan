@@ -10,6 +10,8 @@ type DetailsNomination struct {
 	Kind        string        `json:"kind"`
 	Weight      int           `json:"weight,omitempty"`
 	Respondents int           `json:"respondents"`
+	MaxPoints   int           `json:"max_points,omitempty"`
+	Ranks       []int         `json:"ranks,omitempty"`
 	Top         []RankedEntry `json:"top"`
 }
 
@@ -44,6 +46,53 @@ type DetailsView struct {
 	Matches []MatchResult   `json:"matches"`
 }
 
+// LocalizeDetails overlays localized category and nomination titles onto a precomputed DetailsView.
+func LocalizeDetails(s SeasonSchema, d DetailsView, lang string) DetailsView {
+	loc := ResolveLocale(s, lang)
+	catNames := make(map[string]string, len(loc.Categories))
+	nomTitles := make(map[string]string)
+	nomShorts := make(map[string]string)
+	for _, cat := range loc.Categories {
+		catNames[cat.Slug] = cat.Name
+		for _, nom := range cat.Nominations {
+			nomTitles[nom.Slug] = nom.Title
+			if nom.ShortTitle != "" {
+				nomShorts[nom.Slug] = nom.ShortTitle
+			}
+		}
+	}
+	groupLabels := map[string]LocalizedText{
+		"music":   {En: "Music", Ru: "Музыка", Ko: "음악"},
+		"artists": {En: "Artists", Ru: "Артисты", Ko: "아티스트"},
+		"idols":   {En: "Idols", Ru: "Айдолы", Ko: "아이돌"},
+		"awards":  {En: "Awards", Ru: "Номинации", Ko: "시상"},
+		"other":   {En: "Other", Ru: "Другое", Ko: "기타"},
+	}
+	out := d
+	out.Groups = make([]DetailsGroup, len(d.Groups))
+	for i, g := range d.Groups {
+		ng := g
+		if lbl, ok := groupLabels[g.Key]; ok {
+			ng.Title = lbl.Resolve(lang)
+		} else if name, ok := catNames[g.Key]; ok && name != "" {
+			ng.Title = name
+		}
+		ng.Nominations = make([]DetailsNomination, len(g.Nominations))
+		for j, nm := range g.Nominations {
+			nnm := nm
+			if t, ok := nomTitles[nm.Slug]; ok && t != "" {
+				nnm.Title = t
+			}
+			if st, ok := nomShorts[nm.Slug]; ok && st != "" {
+				nnm.ShortTitle = st
+			}
+			ng.Nominations[j] = nnm
+		}
+		out.Groups[i] = ng
+	}
+	return out
+}
+
 func BuildDetails(_ SeasonSchema, w WrappedResult) DetailsView {
 	groupOrder := make([]string, 0)
 	groupMap := make(map[string]*DetailsGroup)
@@ -62,6 +111,17 @@ func BuildDetails(_ SeasonSchema, w WrappedResult) DetailsView {
 		if short == "" {
 			short = nm.Title
 		}
+		var maxPts int
+		var ranks []int
+		if len(nm.Top) > 0 {
+			ranks = make([]int, len(nm.Top))
+			for i, e := range nm.Top {
+				ranks[i] = i + 1
+				if e.Points > maxPts {
+					maxPts = e.Points
+				}
+			}
+		}
 		g.Nominations = append(g.Nominations, DetailsNomination{
 			Slug:        nm.Slug,
 			Title:       nm.Title,
@@ -70,6 +130,8 @@ func BuildDetails(_ SeasonSchema, w WrappedResult) DetailsView {
 			Kind:        nm.Kind,
 			Weight:      nm.Weight,
 			Respondents: nm.Respondents,
+			MaxPoints:   maxPts,
+			Ranks:       ranks,
 			Top:         nm.Top,
 		})
 	}

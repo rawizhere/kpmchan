@@ -65,6 +65,7 @@ var pastTx = map[string]string{
 	"SetBallotExcluded":          "ballots are not on cached pages",
 	"SoftDeleteBallot":           "ballots are not on cached pages",
 	"PutBallotFile":              "ballot files are not on cached pages",
+	"DeleteBallotFile":           "ballot uploads are private and not on cached pages",
 	"UpsertSeasonMatch":          "season matches are not on cached board pages",
 	"DeleteSeasonMatch":          "season matches are not on cached board pages",
 }

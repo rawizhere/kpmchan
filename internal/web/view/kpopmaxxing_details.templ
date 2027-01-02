@@ -2,6 +2,7 @@ package view
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/rawizhere/pabochan/internal/kpopmaxxing"
@@ -15,7 +16,25 @@ type KpopDetailsFilter struct {
 	Query  string
 }
 
-templ KpopDetailsPage(p Page, seasonSlug, seasonTitle string, rev int, data kpopmaxxing.DetailsView, filter KpopDetailsFilter) {
+type KpopDetailsData struct {
+	Details          kpopmaxxing.DetailsView
+	Generations      []kpopmaxxing.GenerationResult
+	Agencies         []kpopmaxxing.AgencyResult
+	Matches          []kpopmaxxing.MatchResult
+	TotalAnswers     int
+	TotalArtists     int
+	TotalNominations int
+}
+
+type kpopVoterPick struct {
+	NomTitle string
+	Name     string
+	Artist   string
+	Place    int
+	Image    string
+}
+
+templ KpopDetailsPage(p Page, seasonSlug, seasonTitle string, rev int, data KpopDetailsData, filter KpopDetailsFilter) {
 	@Layout(p) {
 		<div class="banner">
 			<h1>{ seasonTitle } — { tr(ctx, "Details") }</h1>
@@ -29,89 +48,593 @@ templ KpopDetailsPage(p Page, seasonSlug, seasonTitle string, rev int, data kpop
 			class="kpm-details"
 			data-season={ seasonSlug }
 			data-details-url={ "/kpopmaxxing/" + seasonSlug + "/details.json" + kpopVersionQuery(rev, LangOf(ctx)) }
+			data-server-filtered?={ hasServerFilter(filter) }
 		>
-			<form method="get" action={ templ.SafeURL("/kpopmaxxing/" + seasonSlug + "/details") } class="panel kpm-filters">
+			<form method="get" action={ templ.SafeURL("/kpopmaxxing/" + seasonSlug + "/details") } class="panel kpm-details-bar kpm-filters">
 				<label>
-					{ tr(ctx, "Search") }
+					<span class="sr-only">{ tr(ctx, "Search") }</span>
 					<input type="search" name="q" value={ filter.Query } placeholder={ tr(ctx, "Filter results") }/>
 				</label>
 				<label>
-					{ tr(ctx, "Voter") }
-					<input name="voter" value={ filter.Voter }/>
-				</label>
-				<label>
-					{ tr(ctx, "Artist") }
-					<input name="artist" value={ filter.Artist }/>
-				</label>
-				<label>
-					{ tr(ctx, "Idol") }
-					<input name="idol" value={ filter.Idol }/>
-				</label>
-				<label>
-					{ tr(ctx, "Generation") }
-					<input
-						type="number"
-						name="gen"
-						min="0"
-						max="6"
-						value={ fmtIntOrEmpty(filter.Gen) }
-					/>
-				</label>
-				<button type="submit">{ tr(ctx, "Apply") }</button>
-			</form>
-			<p class="hint">{ fmt.Sprintf("%d", data.Forms) } { tr(ctx, "counted ballots") }</p>
-			<div id="kpop-details-root">
-				for _, g := range data.Groups {
-					<section class="panel" data-details-section="1">
-						<h2>{ g.Title }</h2>
-						for _, nm := range g.Nominations {
-							<article>
-								<h3>{ nm.Title } <small>({ fmt.Sprintf("%d", nm.Respondents) })</small></h3>
-								if len(nm.Top) == 0 {
-									<p class="empty">{ tr(ctx, "No matching entries.") }</p>
-								} else {
-									<ol>
-										for _, entry := range nm.Top {
-											<li
-												class="kpm-rank-row"
-												data-artist={ entry.Artist + " " + entry.Group }
-												data-idol={ entry.Stage }
-												data-gen={ fmtIntOrEmpty(entry.Gen) }
-												data-voters={ joinVoters(entry.Voters) }
-											>
-												<strong>{ entry.Name }</strong>
-												if entry.Artist != "" && entry.Artist != entry.Name {
-													<span>— { entry.Artist }</span>
-												}
-												<small>({ fmt.Sprintf("%d", entry.Points) } { tr(ctx, "pts") }, { fmt.Sprintf("%d", entry.Votes) } { tr(ctx, "votes") })</small>
-											</li>
-										}
-									</ol>
-								}
-							</article>
+					<span class="sr-only">{ tr(ctx, "Voter") }</span>
+					<select name="voter">
+						<option value="" selected?={ filter.Voter == "" }>{ tr(ctx, "All participants") }</option>
+						for _, person := range data.Details.People {
+							<option value={ person.Nick } selected?={ strings.EqualFold(filter.Voter, person.Nick) }>{ person.Nick }</option>
 						}
+					</select>
+				</label>
+				<label>
+					<span class="sr-only">{ tr(ctx, "Artist") }</span>
+					<input type="search" name="artist" value={ filter.Artist } placeholder={ tr(ctx, "Artist") }/>
+				</label>
+				<label>
+					<span class="sr-only">{ tr(ctx, "Idol") }</span>
+					<input type="search" name="idol" value={ filter.Idol } placeholder={ tr(ctx, "Idol") }/>
+				</label>
+				<label>
+					<span class="sr-only">{ tr(ctx, "Generation") }</span>
+					<select name="gen">
+						<option value="" selected?={ filter.Gen == 0 }>{ tr(ctx, "All generations") }</option>
+						<option value="5" selected?={ filter.Gen == 5 }>{ tr(ctx, "5th gen") }</option>
+						<option value="4" selected?={ filter.Gen == 4 }>{ tr(ctx, "4th gen") }</option>
+						<option value="3" selected?={ filter.Gen == 3 }>{ tr(ctx, "3rd gen") }</option>
+						<option value="2" selected?={ filter.Gen == 2 }>{ tr(ctx, "2nd gen") }</option>
+						<option value="1" selected?={ filter.Gen == 1 }>{ tr(ctx, "1st gen") }</option>
+					</select>
+				</label>
+				<button type="submit" class="kpm-btn kpm-btn-primary">{ tr(ctx, "Apply") }</button>
+				<a class="kpm-btn" href={ templ.SafeURL("/kpopmaxxing/" + seasonSlug + "/details") } data-filter-reset="1">{ tr(ctx, "Reset") }</a>
+			</form>
+			<div class="kpm-details-shell">
+				<aside class="kpm-toc">
+					<nav class="panel kpm-toc-nav" aria-label={ tr(ctx, "Details") }>
+						<a href="#sec-overview">{ tr(ctx, "Overview") }</a>
+						if len(data.Generations) > 0 {
+							<a href="#sec-generations">{ tr(ctx, "Generations") }</a>
+						}
+						if len(data.Agencies) > 0 {
+							<a href="#sec-agencies">{ tr(ctx, "Agencies") }</a>
+						}
+						if len(data.Matches) > 0 {
+							<a href="#sec-matches">{ tr(ctx, "Taste matches") }</a>
+						}
+						if len(data.Details.Artists) > 0 {
+							<a href="#sec-artists">{ tr(ctx, "Artists") }</a>
+						}
+						if len(data.Details.Idols) > 0 {
+							<a href="#sec-idols">{ tr(ctx, "Idols") }</a>
+						}
+						for _, g := range data.Details.Groups {
+							<a href={ templ.SafeURL("#group-" + g.Key) }>{ g.Title }</a>
+						}
+						if len(data.Details.People) > 0 {
+							<a href="#sec-people">{ tr(ctx, "Participants") }</a>
+						}
+						<a href="#sec-method">{ tr(ctx, "Methodology") }</a>
+					</nav>
+				</aside>
+				<div id="kpop-details-root" class="kpm-details-main">
+					<section id="sec-overview" class="kpm-kpis">
+						<div class="panel kpm-kpi">
+							<strong>{ fmt.Sprintf("%d", data.Details.Forms) }</strong>
+							<small>{ tr(ctx, "Ballots") }</small>
+						</div>
+						<div class="panel kpm-kpi">
+							<strong>{ fmt.Sprintf("%d", data.TotalAnswers) }</strong>
+							<small>{ tr(ctx, "Answers") }</small>
+						</div>
+						<div class="panel kpm-kpi">
+							<strong>{ fmt.Sprintf("%d", data.TotalNominations) }</strong>
+							<small>{ tr(ctx, "Nominations") }</small>
+						</div>
+						<div class="panel kpm-kpi">
+							<strong>{ fmt.Sprintf("%d", data.TotalArtists) }</strong>
+							<small>{ tr(ctx, "Artists") }</small>
+						</div>
 					</section>
-				}
-				if len(data.People) > 0 {
-					<section class="panel">
-						<h2>{ tr(ctx, "Participants") }</h2>
-						<ul class="rows">
-							for _, person := range data.People {
-								<li>
-									<a href={ templ.SafeURL("/kpopmaxxing/" + seasonSlug + "/details?voter=" + person.Nick) }><b>{ person.Nick }</b></a>
-									<small>{ fmt.Sprintf("%d", person.Answers) }</small>
-									if person.ClosestPeer != "" {
-										<small>{ tr(ctx, "Closest match") }: { person.ClosestPeer } ({ fmt.Sprintf("%d%%", person.ClosestScore) })</small>
+					if profile, ok := findDetailsPerson(data.Details.People, filter.Voter); ok {
+						{{ picks := voterTopPicks(data.Details.Groups, profile.Nick, 12) }}
+						{{ fillPct := pctOf(profile.Noms, data.TotalNominations) }}
+						<section class="panel kpm-profile">
+							<div class="kpm-profile-head">
+								if profile.Image != "" {
+									<img src={ profile.Image } class="kpm-profile-avatar" width="64" height="64" alt={ profile.Nick } loading="lazy" decoding="async"/>
+								}
+								<div>
+									<h2>{ profile.Nick }</h2>
+									<p class="kpm-profile-meta">
+										<span>{ tr(ctx, "Answers") }: <strong>{ fmt.Sprintf("%d", profile.Answers) }</strong></span>
+										if data.TotalNominations > 0 {
+											<span>{ tr(ctx, "Fill") }: <strong>{ fmt.Sprintf("%d%%", fillPct) }</strong></span>
+										}
+										if profile.ClosestPeer != "" {
+											<span>
+												{ tr(ctx, "Closest match") }:
+												<a href={ templ.SafeURL("/kpopmaxxing/" + seasonSlug + "/details?voter=" + url.QueryEscape(profile.ClosestPeer)) }><b>{ profile.ClosestPeer }</b></a>
+												({ fmt.Sprintf("%d%%", profile.ClosestScore) })
+											</span>
+										}
+									</p>
+								</div>
+							</div>
+							if len(picks) > 0 {
+								<h3>{ tr(ctx, "Top votes") }</h3>
+								<ul class="kpm-profile-picks">
+									for _, pick := range picks {
+										<li>
+											<span class="kpm-pick-nom">{ pick.NomTitle }</span>
+											<strong>{ pick.Name }</strong>
+											if pick.Artist != "" && pick.Artist != pick.Name {
+												<span>— { pick.Artist }</span>
+											}
+										</li>
 									}
-								</li>
+								</ul>
 							}
-						</ul>
+						</section>
+					}
+					if len(data.Generations) > 0 {
+						{{ genTotal := totalGenPoints(data.Generations) }}
+						{{ genMax := maxGenPoints(data.Generations) }}
+						<section id="sec-generations" class="panel">
+							<h2>{ tr(ctx, "Generations") }</h2>
+							<div class="kpm-bars">
+								for _, gen := range data.Generations {
+									<div class="kpm-bar-row">
+										<a class="kpm-bar-label" href={ templ.SafeURL(fmt.Sprintf("/kpopmaxxing/%s/details?gen=%d", seasonSlug, gen.Gen)) }>
+											{ fmt.Sprintf("%dG", gen.Gen) }
+										</a>
+										<progress class="kpm-score-bar" value={ fmt.Sprint(gen.Points) } max={ fmt.Sprint(max(genMax, 1)) }></progress>
+										<span class="kpm-bar-val">
+											<strong>{ fmt.Sprintf("%d", gen.Points) }</strong> { tr(ctx, "pts") }
+											<small>({ fmt.Sprintf("%d%%", pctOf(gen.Points, genTotal)) })</small>
+										</span>
+									</div>
+								}
+							</div>
+						</section>
+					}
+					if len(data.Agencies) > 0 {
+						{{ topAgencies := sliceAgencies(data.Agencies, 10) }}
+						{{ agencyMax := maxAgencyPoints(topAgencies) }}
+						<section id="sec-agencies" class="panel">
+							<h2>{ tr(ctx, "Agencies") }</h2>
+							<div class="kpm-bars">
+								for _, ag := range topAgencies {
+									<div class="kpm-bar-row kpm-agency-row">
+										<span class="kpm-bar-label">
+											<strong>{ ag.Name }</strong>
+											if artists := joinSumEntries(ag.List, 4); artists != "" {
+												<small class="kpm-agency-artists">{ artists }</small>
+											}
+										</span>
+										<progress class="kpm-score-bar" value={ fmt.Sprint(ag.Points) } max={ fmt.Sprint(max(agencyMax, 1)) }></progress>
+										<span class="kpm-bar-val">
+											<strong>{ fmt.Sprintf("%d", ag.Points) }</strong> { tr(ctx, "pts") }
+										</span>
+									</div>
+								}
+							</div>
+						</section>
+					}
+					if len(data.Matches) > 0 {
+						{{ topMatches := sliceMatches(data.Matches, 15) }}
+						<section id="sec-matches" class="panel">
+							<h2>{ tr(ctx, "Taste matches") }</h2>
+							<div class="kpm-bars">
+								for _, m := range topMatches {
+									<div class="kpm-bar-row kpm-match-row">
+										<span class="kpm-bar-label">
+											<a href={ templ.SafeURL("/kpopmaxxing/" + seasonSlug + "/details?voter=" + url.QueryEscape(m.Pair[0])) }><b>{ m.Pair[0] }</b></a>
+											<span>×</span>
+											<a href={ templ.SafeURL("/kpopmaxxing/" + seasonSlug + "/details?voter=" + url.QueryEscape(m.Pair[1])) }><b>{ m.Pair[1] }</b></a>
+										</span>
+										<progress class="kpm-score-bar" value={ fmt.Sprint(m.Score) } max="100"></progress>
+										<span class="kpm-bar-val">
+											<strong>{ fmt.Sprintf("%d%%", m.Score) }</strong>
+											<small>{ fmt.Sprintf("%d", m.Shared) } { tr(ctx, "Shared artists") }</small>
+										</span>
+									</div>
+								}
+							</div>
+						</section>
+					}
+					if len(data.Details.Artists) > 0 {
+						{{ artistHead, artistTail := splitArtists(data.Details.Artists, 15) }}
+						{{ artistMax := maxArtistPoints(data.Details.Artists) }}
+						<section id="sec-artists" class="panel">
+							<h2>{ tr(ctx, "Artists") }</h2>
+							<div class="kpm-bars">
+								for _, ar := range artistHead {
+									<div class="kpm-bar-row">
+										<a class="kpm-bar-label" href={ templ.SafeURL("/kpopmaxxing/" + seasonSlug + "/details?artist=" + url.QueryEscape(ar.Name)) }>
+											<strong>{ ar.Name }</strong>
+										</a>
+										<progress class="kpm-score-bar" value={ fmt.Sprint(ar.Points) } max={ fmt.Sprint(max(artistMax, 1)) }></progress>
+										<span class="kpm-bar-val">
+											<strong>{ fmt.Sprintf("%d", ar.Points) }</strong> { tr(ctx, "pts") }
+										</span>
+									</div>
+								}
+							</div>
+							if len(artistTail) > 0 {
+								<details class="kpm-tail">
+									<summary>{ tr(ctx, "Show more") } (+{ fmt.Sprintf("%d", len(artistTail)) })</summary>
+									<div class="kpm-bars">
+										for _, ar := range artistTail {
+											<div class="kpm-bar-row">
+												<a class="kpm-bar-label" href={ templ.SafeURL("/kpopmaxxing/" + seasonSlug + "/details?artist=" + url.QueryEscape(ar.Name)) }>
+													<strong>{ ar.Name }</strong>
+												</a>
+												<progress class="kpm-score-bar" value={ fmt.Sprint(ar.Points) } max={ fmt.Sprint(max(artistMax, 1)) }></progress>
+												<span class="kpm-bar-val">
+													<strong>{ fmt.Sprintf("%d", ar.Points) }</strong> { tr(ctx, "pts") }
+												</span>
+											</div>
+										}
+									</div>
+								</details>
+							}
+						</section>
+					}
+					if len(data.Details.Idols) > 0 {
+						{{ idolHead, idolTail := splitIdols(data.Details.Idols, 15) }}
+						{{ idolMax := maxIdolPoints(data.Details.Idols) }}
+						<section id="sec-idols" class="panel">
+							<h2>{ tr(ctx, "Idols") }</h2>
+							<div class="kpm-bars">
+								for _, idl := range idolHead {
+									<div class="kpm-bar-row">
+										<a class="kpm-bar-label" href={ templ.SafeURL("/kpopmaxxing/" + seasonSlug + "/details?idol=" + url.QueryEscape(idl.Name)) }>
+											<strong>{ idl.Name }</strong>
+											if idl.Group != "" {
+												<small class="kpm-agency-artists">{ idl.Group }</small>
+											}
+										</a>
+										<progress class="kpm-score-bar" value={ fmt.Sprint(idl.Points) } max={ fmt.Sprint(max(idolMax, 1)) }></progress>
+										<span class="kpm-bar-val">
+											<strong>{ fmt.Sprintf("%d", idl.Points) }</strong> { tr(ctx, "pts") }
+										</span>
+									</div>
+								}
+							</div>
+							if len(idolTail) > 0 {
+								<details class="kpm-tail">
+									<summary>{ tr(ctx, "Show more") } (+{ fmt.Sprintf("%d", len(idolTail)) })</summary>
+									<div class="kpm-bars">
+										for _, idl := range idolTail {
+											<div class="kpm-bar-row">
+												<a class="kpm-bar-label" href={ templ.SafeURL("/kpopmaxxing/" + seasonSlug + "/details?idol=" + url.QueryEscape(idl.Name)) }>
+													<strong>{ idl.Name }</strong>
+													if idl.Group != "" {
+														<small class="kpm-agency-artists">{ idl.Group }</small>
+													}
+												</a>
+												<progress class="kpm-score-bar" value={ fmt.Sprint(idl.Points) } max={ fmt.Sprint(max(idolMax, 1)) }></progress>
+												<span class="kpm-bar-val">
+													<strong>{ fmt.Sprintf("%d", idl.Points) }</strong> { tr(ctx, "pts") }
+												</span>
+											</div>
+										}
+									</div>
+								</details>
+							}
+						</section>
+					}
+					for _, g := range data.Details.Groups {
+						<section id={ "group-" + g.Key } class="panel" data-details-section="1">
+							<h2>{ g.Title }</h2>
+							for _, nm := range g.Nominations {
+								<article class="kpm-nom-results" data-nom-article="1">
+									<h3>{ nm.Title } <small>({ fmt.Sprintf("%d", nm.Respondents) })</small></h3>
+									if len(nm.Top) == 0 {
+										<p class="empty">{ tr(ctx, "No matching entries.") }</p>
+									} else if nm.Kind == "free" {
+										<ul class="kpm-free-list">
+											for _, entry := range nm.Top {
+												<li
+													data-artist={ entry.Artist + " " + entry.Group }
+													data-idol={ entry.Stage }
+													data-gen={ fmtIntOrEmpty(entry.Gen) }
+													data-voters={ joinVoters(entry.Voters) }
+												>
+													<strong>{ entry.Name }</strong>
+													if entry.Artist != "" && entry.Artist != entry.Name {
+														<span class="kpm-rank-artist">— { entry.Artist }</span>
+													}
+													if len(entry.Voters) > 0 {
+														<span class="kpm-rank-voters">
+															for _, vr := range entry.Voters {
+																<a class="kpm-voter-chip" href={ templ.SafeURL("/kpopmaxxing/" + seasonSlug + "/details?voter=" + url.QueryEscape(vr.Nick)) }>{ vr.Nick }</a>
+															}
+														</span>
+													}
+												</li>
+											}
+										</ul>
+									} else {
+										{{ maxPts := nm.MaxPoints }}
+										if maxPts <= 0 {
+											{{ maxPts = maxEntryPoints(nm.Top) }}
+										}
+										{{ head, tail := splitEntries(nm.Top, 10) }}
+										<div class="kpm-table">
+											<div class="kpm-table-head">
+												<span>{ tr(ctx, "Rank") }</span>
+												<span>{ tr(ctx, "Entry") }</span>
+												<span>{ tr(ctx, "Score") }</span>
+												<span>{ tr(ctx, "Voters") }</span>
+											</div>
+											for i, entry := range head {
+												@kpopRankRow(seasonSlug, entryRank(nm.Ranks, i), entry, maxPts)
+											}
+										</div>
+										if len(tail) > 0 {
+											<details class="kpm-tail">
+												<summary>{ tr(ctx, "Show more") } (+{ fmt.Sprintf("%d", len(tail)) })</summary>
+												<div class="kpm-table">
+													for i, entry := range tail {
+														@kpopRankRow(seasonSlug, entryRank(nm.Ranks, len(head)+i), entry, maxPts)
+													}
+												</div>
+											</details>
+										}
+									}
+								</article>
+							}
+						</section>
+					}
+					if len(data.Details.People) > 0 {
+						<section id="sec-people" class="panel">
+							<h2>{ tr(ctx, "Participants") }</h2>
+							<table class="kpm-people-table">
+								<thead>
+									<tr>
+										<th>{ tr(ctx, "Voter") }</th>
+										<th>{ tr(ctx, "Answers") }</th>
+										<th>{ tr(ctx, "Closest match") }</th>
+									</tr>
+								</thead>
+								<tbody>
+									for _, person := range data.Details.People {
+										<tr>
+											<td>
+												<a href={ templ.SafeURL("/kpopmaxxing/" + seasonSlug + "/details?voter=" + url.QueryEscape(person.Nick)) }><b>{ person.Nick }</b></a>
+											</td>
+											<td>{ fmt.Sprintf("%d", person.Answers) }</td>
+											<td>
+												if person.ClosestPeer != "" {
+													<a href={ templ.SafeURL("/kpopmaxxing/" + seasonSlug + "/details?voter=" + url.QueryEscape(person.ClosestPeer)) }>{ person.ClosestPeer }</a>
+													<small>({ fmt.Sprintf("%d%%", person.ClosestScore) })</small>
+												}
+											</td>
+										</tr>
+									}
+								</tbody>
+							</table>
+						</section>
+					}
+					<section id="sec-method" class="panel">
+						<details class="kpm-method">
+							<summary>{ tr(ctx, "Methodology") }</summary>
+							<ul>
+								<li>{ tr(ctx, "Points are awarded by placement using the season's place_points scale.") }</li>
+								<li>{ Format(LangOf(ctx), "Only ballots with at least %d%% fill count toward community totals.", data.Details.MinFill) }</li>
+								<li>{ tr(ctx, "Soloists and subunits can credit their parent group when matched in catalog.") }</li>
+							</ul>
+						</details>
 					</section>
-				}
+				</div>
 			</div>
 			<script type="module" src={ p.KpopScript("details.js") }></script>
 		</main>
 	}
+}
+
+templ kpopRankRow(seasonSlug string, rank int, entry kpopmaxxing.RankedEntry, maxPts int) {
+	<div
+		class={ "kpm-rank-row", templ.KV("kpm-rank-1", rank == 1) }
+		data-artist={ entry.Artist + " " + entry.Group }
+		data-idol={ entry.Stage }
+		data-gen={ fmtIntOrEmpty(entry.Gen) }
+		data-voters={ joinVoters(entry.Voters) }
+	>
+		<span class="kpm-rank-num">#{ fmt.Sprintf("%d", rank) }</span>
+		<div class="kpm-rank-entry">
+			if thumb := entryThumb(entry); thumb != "" {
+				<img src={ thumb } class="kpm-rank-thumb" width="36" height="36" alt={ entry.Name } loading="lazy" decoding="async"/>
+			}
+			<div class="kpm-rank-text">
+				<strong>{ entry.Name }</strong>
+				if entry.Artist != "" && entry.Artist != entry.Name {
+					<span class="kpm-rank-artist">{ entry.Artist }</span>
+				}
+			</div>
+		</div>
+		<div class="kpm-rank-score">
+			<progress class="kpm-score-bar" value={ fmt.Sprint(entry.Points) } max={ fmt.Sprint(max(maxPts, 1)) }></progress>
+			<small>{ fmt.Sprintf("%d", entry.Points) } { tr(ctx, "pts") } · { fmt.Sprintf("%d", entry.Votes) } { tr(ctx, "votes") }</small>
+		</div>
+		<div class="kpm-rank-voters">
+			for _, vr := range entry.Voters {
+				<a class="kpm-voter-chip" href={ templ.SafeURL("/kpopmaxxing/" + seasonSlug + "/details?voter=" + url.QueryEscape(vr.Nick)) }>{ vr.Nick }</a>
+			}
+		</div>
+	</div>
+}
+
+func hasServerFilter(f KpopDetailsFilter) bool {
+	return f.Voter != "" || f.Artist != "" || f.Idol != "" || f.Gen > 0 || f.Query != ""
+}
+
+func entryRank(ranks []int, i int) int {
+	if i >= 0 && i < len(ranks) && ranks[i] > 0 {
+		return ranks[i]
+	}
+	return i + 1
+}
+
+func splitArtists(artists []kpopmaxxing.ArtistResult, limit int) (head, tail []kpopmaxxing.ArtistResult) {
+	if len(artists) <= limit {
+		return artists, nil
+	}
+	return artists[:limit], artists[limit:]
+}
+
+func maxArtistPoints(artists []kpopmaxxing.ArtistResult) int {
+	m := 0
+	for _, a := range artists {
+		if a.Points > m {
+			m = a.Points
+		}
+	}
+	return m
+}
+
+func splitIdols(idols []kpopmaxxing.IdolResult, limit int) (head, tail []kpopmaxxing.IdolResult) {
+	if len(idols) <= limit {
+		return idols, nil
+	}
+	return idols[:limit], idols[limit:]
+}
+
+func maxIdolPoints(idols []kpopmaxxing.IdolResult) int {
+	m := 0
+	for _, idl := range idols {
+		if idl.Points > m {
+			m = idl.Points
+		}
+	}
+	return m
+}
+
+func entryThumb(e kpopmaxxing.RankedEntry) string {
+	if e.Image != "" {
+		return e.Image
+	}
+	return e.Photo
+}
+
+func maxEntryPoints(entries []kpopmaxxing.RankedEntry) int {
+	m := 0
+	for _, e := range entries {
+		if e.Points > m {
+			m = e.Points
+		}
+	}
+	return m
+}
+
+func splitEntries(entries []kpopmaxxing.RankedEntry, limit int) (head, tail []kpopmaxxing.RankedEntry) {
+	if len(entries) <= limit {
+		return entries, nil
+	}
+	return entries[:limit], entries[limit:]
+}
+
+func totalGenPoints(gens []kpopmaxxing.GenerationResult) int {
+	total := 0
+	for _, g := range gens {
+		total += g.Points
+	}
+	return total
+}
+
+func maxGenPoints(gens []kpopmaxxing.GenerationResult) int {
+	m := 0
+	for _, g := range gens {
+		if g.Points > m {
+			m = g.Points
+		}
+	}
+	return m
+}
+
+func maxAgencyPoints(agencies []kpopmaxxing.AgencyResult) int {
+	m := 0
+	for _, a := range agencies {
+		if a.Points > m {
+			m = a.Points
+		}
+	}
+	return m
+}
+
+func sliceAgencies(agencies []kpopmaxxing.AgencyResult, limit int) []kpopmaxxing.AgencyResult {
+	if len(agencies) <= limit {
+		return agencies
+	}
+	return agencies[:limit]
+}
+
+func sliceMatches(matches []kpopmaxxing.MatchResult, limit int) []kpopmaxxing.MatchResult {
+	if len(matches) <= limit {
+		return matches
+	}
+	return matches[:limit]
+}
+
+func joinSumEntries(list []kpopmaxxing.SumEntry, limit int) string {
+	if len(list) == 0 {
+		return ""
+	}
+	if len(list) > limit {
+		list = list[:limit]
+	}
+	names := make([]string, len(list))
+	for i, e := range list {
+		names[i] = e.Name
+	}
+	return strings.Join(names, ", ")
+}
+
+func pctOf(part, total int) int {
+	if total <= 0 || part <= 0 {
+		return 0
+	}
+	return (part*100 + total/2) / total
+}
+
+func findDetailsPerson(people []kpopmaxxing.DetailsPerson, nick string) (kpopmaxxing.DetailsPerson, bool) {
+	if nick == "" {
+		return kpopmaxxing.DetailsPerson{}, false
+	}
+	for _, p := range people {
+		if strings.EqualFold(p.Nick, nick) {
+			return p, true
+		}
+	}
+	return kpopmaxxing.DetailsPerson{}, false
+}
+
+func voterTopPicks(groups []kpopmaxxing.DetailsGroup, nick string, limit int) []kpopVoterPick {
+	if nick == "" || limit <= 0 {
+		return nil
+	}
+	picks := make([]kpopVoterPick, 0, limit)
+	for _, g := range groups {
+		for _, nm := range g.Nominations {
+			for _, e := range nm.Top {
+				for _, vr := range e.Voters {
+					if strings.EqualFold(vr.Nick, nick) {
+						picks = append(picks, kpopVoterPick{
+							NomTitle: nm.ShortTitle,
+							Name:     e.Name,
+							Artist:   e.Artist,
+							Place:    vr.Place,
+							Image:    entryThumb(e),
+						})
+						if len(picks) >= limit {
+							return picks
+						}
+						break
+					}
+				}
+			}
+		}
+	}
+	return picks
 }
 
 func fmtIntOrEmpty(n int) string {

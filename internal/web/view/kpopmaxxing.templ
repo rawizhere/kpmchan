@@ -2,6 +2,8 @@ package view
 
 import (
 	"fmt"
+	"strings"
+
 	"github.com/rawizhere/pabochan/internal/kpopmaxxing"
 )
 
@@ -41,6 +43,34 @@ type KpopEditorData struct {
 	Error        string
 	ReadOnly     bool
 	AvatarOnly   bool
+	FillPercent  int
+	FilledSlots  int
+	TotalSlots   int
+	MinFill      int
+}
+
+func kpopCategoryProgress(cat kpopmaxxing.LocalizedCategory, texts map[string]string) (filled, total int) {
+	for _, nom := range cat.Nominations {
+		if !nom.Enabled {
+			continue
+		}
+		count := max(nom.SlotsCount, 1)
+		for i := range count {
+			total++
+			key := nom.Slug
+			if count > 1 {
+				key = fmt.Sprintf("%s-%d", nom.Slug, i+1)
+			}
+			if nom.AnswerType == kpopmaxxing.AnswerTypeRelease {
+				if strings.TrimSpace(texts[key+"-artist"]) != "" && strings.TrimSpace(texts[key+"-name"]) != "" {
+					filled++
+				}
+			} else if strings.TrimSpace(texts[key+"-cap"]) != "" {
+				filled++
+			}
+		}
+	}
+	return filled, total
 }
 
 func kpopVersionQuery(rev int, lang string) string {
@@ -51,6 +81,13 @@ func kpopVersionQuery(rev int, lang string) string {
 		return "?lang=" + lang
 	}
 	return fmt.Sprintf("?v=%d&lang=%s", rev, lang)
+}
+
+func kpopCurrentTab(active bool) string {
+	if active {
+		return "true"
+	}
+	return ""
 }
 
 func kpopACKind(t kpopmaxxing.AnswerType) string {
@@ -207,95 +244,153 @@ templ KpopEditor(p Page, d KpopEditorData) {
 				data-search-url="/kpopmaxxing/api/search"
 				data-readonly?={ d.ReadOnly && !d.AvatarOnly }
 			>
-				<p class="kpm-status" aria-live="polite"></p>
-				<form
-					method="post"
-					enctype="multipart/form-data"
-					action={ templ.SafeURL("/kpopmaxxing/" + d.SeasonSlug + "/edit/" + d.PublicID) }
-					class="kpop-ballot-form"
-					data-kpm-editor="1"
-					data-version={ fmt.Sprint(d.Version) }
-					data-layout-url={ "/kpopmaxxing/" + d.SeasonSlug + "/layout.json" + kpopVersionQuery(d.SchemaRev, LangOf(ctx)) }
-				>
-					<input type="hidden" name="version" value={ fmt.Sprint(d.Version) }/>
-					<section class="panel">
-						<label>
-							{ tr(ctx, "Nickname") }
-							<input name="avatar-cap" value={ d.Texts["avatar-cap"] } maxlength="64" disabled?={ d.ReadOnly && !d.AvatarOnly }/>
-						</label>
-						<label>
-							{ tr(ctx, "Avatar") }
-							<input type="file" name="file-avatar" accept="image/jpeg,image/png,image/webp" data-slot="avatar" disabled?={ d.ReadOnly && !d.AvatarOnly }/>
-						</label>
-						if img := d.SlotFiles["avatar"]; img != "" {
-							<img src={ img } data-slot-preview="avatar" width="72" height="72" alt="avatar" loading="lazy" decoding="async"/>
+				<div class="kpm-ed-bar panel">
+					<div class="kpm-ed-progress">
+						<progress class="kpm-progress-bar" value={ fmt.Sprint(d.FillPercent) } max="100"></progress>
+						<strong data-kpm-fill-pct>{ fmt.Sprintf("%d%%", d.FillPercent) }</strong>
+						<span data-kpm-fill-count>{ fmt.Sprintf("%d/%d", d.FilledSlots, d.TotalSlots) }</span>
+						if d.MinFill > 0 {
+							<small class="kpm-min-fill">({ tr(ctx, "min") } { fmt.Sprintf("%d%%", d.MinFill) })</small>
 						}
+					</div>
+					<span class="kpm-status" aria-live="polite"></span>
+					<div class="kpm-ed-actions">
 						if len(d.Themes) > 0 {
-							<label>
-								{ tr(ctx, "Theme") }
-								<select name="theme" disabled?={ d.ReadOnly }>
+							<label class="kpm-theme-pick">
+								<span class="sr-only">{ tr(ctx, "Theme") }</span>
+								<select name="theme" form="kpm-ballot-form" disabled?={ d.ReadOnly }>
 									for _, th := range d.Themes {
 										<option value={ th.Slug } selected?={ d.Theme == th.Slug }>{ th.Name.Resolve(LangOf(ctx)) }</option>
 									}
 								</select>
 							</label>
 						}
-					</section>
-					for _, cat := range d.Categories {
-						<section class="panel">
-							<h2>{ cat.Name }</h2>
-							for _, nom := range cat.Nominations {
-								if nom.Enabled {
-									<fieldset>
-										<legend>{ nom.Title }</legend>
-										for i := range max(nom.SlotsCount, 1) {
-											{{ key := nom.Slug }}
-											if max(nom.SlotsCount, 1) > 1 {
-												{{ key = fmt.Sprintf("%s-%d", nom.Slug, i+1) }}
-											}
-											if nom.AnswerType == kpopmaxxing.AnswerTypeRelease {
-												<label>
-													{ tr(ctx, "Artist") } { fmt.Sprintf("#%d", i+1) }
-													<input name={ key + "-artist" } value={ d.Texts[key+"-artist"] } placeholder={ nom.Placeholder } data-ac-kind="artist" disabled?={ d.ReadOnly }/>
-												</label>
-												<label>
-													{ tr(ctx, "Title") } { fmt.Sprintf("#%d", i+1) }
-													<input name={ key + "-name" } value={ d.Texts[key+"-name"] } data-ac-kind="mv" data-ac-artist-target={ key + "-artist" } disabled?={ d.ReadOnly }/>
-												</label>
-											} else {
-												<label>
-													{ nom.ShortTitle } { fmt.Sprintf("#%d", i+1) }
-													<input name={ key + "-cap" } value={ d.Texts[key+"-cap"] } placeholder={ nom.Placeholder } data-ac-kind={ kpopACKind(nom.AnswerType) } disabled?={ d.ReadOnly }/>
-												</label>
-											}
-											<label>
-												<input type="file" name={ "file-" + key } accept="image/jpeg,image/png,image/webp" data-slot={ key } disabled?={ d.ReadOnly }/>
-											</label>
-											if img := d.SlotFiles[key]; img != "" {
-												<img src={ img } data-slot-preview={ key } width="72" height="72" alt={ key } loading="lazy" decoding="async"/>
-											}
-											if nom.HasNote {
-												<label>
-													{ tr(ctx, "Note") }
-													<input name={ key + "-note" } value={ d.Texts[key+"-note"] } maxlength="120" disabled?={ d.ReadOnly }/>
-												</label>
+						<button type="button" class="kpm-btn" data-kpm-open-preview="1">{ tr(ctx, "Poster preview") }</button>
+						if !d.ReadOnly || d.AvatarOnly {
+							<button type="button" class="kpm-btn kpm-btn-primary" data-kpm-export-poster="1">{ tr(ctx, "Export poster") }</button>
+							<button type="submit" form="kpm-ballot-form" class="kpm-btn">{ tr(ctx, "Save ballot") }</button>
+						}
+					</div>
+				</div>
+				<div class="kpm-ed-shell">
+					<aside class="kpm-ed-side">
+						<div class="panel kpm-author-card">
+							<div class="kpm-avatar-row">
+								<div class="kpm-slot-media">
+									<label class="kpm-slot-frame kpm-avatar-frame" data-drop-slot="avatar">
+										if img := d.SlotFiles["avatar"]; img != "" {
+											<img src={ img } data-slot-preview="avatar" alt={ tr(ctx, "Avatar") } loading="lazy" decoding="async"/>
+										} else {
+											<span class="kpm-slot-placeholder">{ tr(ctx, "+ Avatar") }</span>
+										}
+										<input type="file" name="file-avatar" form="kpm-ballot-form" data-slot="avatar" accept="image/*" disabled?={ d.ReadOnly && !d.AvatarOnly }/>
+									</label>
+									<button type="button" class="kpm-slot-clear" data-clear-slot="avatar" aria-label={ tr(ctx, "Clear image") } disabled?={ d.ReadOnly && !d.AvatarOnly }>×</button>
+								</div>
+							</div>
+							<label class="kpm-author-nick">
+								{ tr(ctx, "Nickname") }
+								<input name="avatar-cap" form="kpm-ballot-form" value={ d.Texts["avatar-cap"] } maxlength="64" disabled?={ d.ReadOnly && !d.AvatarOnly }/>
+							</label>
+						</div>
+						<nav class="kpm-cat-nav panel" aria-label={ tr(ctx, "Categories") }>
+							for i, cat := range d.Categories {
+								{{ filled, total := kpopCategoryProgress(cat, d.Texts) }}
+								<a href={ templ.SafeURL("#cat-" + cat.Slug) } class="kpm-cat-tab" data-cat-tab={ cat.Slug } aria-current={ kpopCurrentTab(i == 0) }>
+									<span class="kpm-cat-idx">{ fmt.Sprintf("%02d", i+1) }</span>
+									<span class="kpm-cat-name">{ cat.Name }</span>
+									<small data-cat-count={ cat.Slug }>{ fmt.Sprintf("%d/%d", filled, total) }</small>
+								</a>
+							}
+						</nav>
+					</aside>
+					<div class="kpm-ed-main">
+						<form
+							id="kpm-ballot-form"
+							method="post"
+							enctype="multipart/form-data"
+							action={ templ.SafeURL("/kpopmaxxing/" + d.SeasonSlug + "/edit/" + d.PublicID) }
+							class="kpop-ballot-form"
+							data-kpm-editor="1"
+							data-version={ fmt.Sprint(d.Version) }
+							data-layout-url={ "/kpopmaxxing/" + d.SeasonSlug + "/layout.json" + kpopVersionQuery(d.SchemaRev, LangOf(ctx)) }
+						>
+							<input type="hidden" name="version" value={ fmt.Sprint(d.Version) }/>
+							for _, cat := range d.Categories {
+								<section id={ "cat-" + cat.Slug } class="panel kpm-cat-panel" data-cat-panel={ cat.Slug }>
+									<h2>{ cat.Name }</h2>
+									<div class="kpm-nom-grid">
+										for _, nom := range cat.Nominations {
+											if nom.Enabled {
+												<fieldset class="kpm-nom-card">
+													<legend>{ nom.Title }</legend>
+													for i := range max(nom.SlotsCount, 1) {
+														{{ key := nom.Slug }}
+														if max(nom.SlotsCount, 1) > 1 {
+															{{ key = fmt.Sprintf("%s-%d", nom.Slug, i+1) }}
+														}
+														<div class="kpm-slot-row" data-slot-group={ key }>
+															<div class="kpm-slot-media">
+																<label class="kpm-slot-frame" data-drop-slot={ key }>
+																	if img := d.SlotFiles[key]; img != "" {
+																		<img src={ img } data-slot-preview={ key } alt={ nom.ShortTitle } loading="lazy" decoding="async"/>
+																	} else {
+																		<span class="kpm-slot-placeholder">{ tr(ctx, "+ Cover") }</span>
+																	}
+																	<input type="file" name={ "file-" + key } data-slot={ key } accept="image/*" disabled?={ d.ReadOnly }/>
+																</label>
+																<button type="button" class="kpm-slot-clear" data-clear-slot={ key } aria-label={ tr(ctx, "Clear image") } disabled?={ d.ReadOnly }>×</button>
+															</div>
+															<div class="kpm-slot-inputs">
+																if nom.AnswerType == kpopmaxxing.AnswerTypeRelease {
+																	<label>
+																		{ tr(ctx, "Artist") } { fmt.Sprintf("#%d", i+1) }
+																		<input name={ key + "-artist" } value={ d.Texts[key+"-artist"] } placeholder={ nom.Placeholder } data-ac-kind="artist" disabled?={ d.ReadOnly }/>
+																	</label>
+																	<label>
+																		{ tr(ctx, "Title") } { fmt.Sprintf("#%d", i+1) }
+																		<input name={ key + "-name" } value={ d.Texts[key+"-name"] } data-ac-kind="mv" data-ac-artist-target={ key + "-artist" } disabled?={ d.ReadOnly }/>
+																	</label>
+																} else {
+																	<label>
+																		{ nom.ShortTitle } { fmt.Sprintf("#%d", i+1) }
+																		<input name={ key + "-cap" } value={ d.Texts[key+"-cap"] } placeholder={ nom.Placeholder } data-ac-kind={ kpopACKind(nom.AnswerType) } disabled?={ d.ReadOnly }/>
+																	</label>
+																}
+																if nom.HasNote {
+																	<label>
+																		{ tr(ctx, "Note") }
+																		<input name={ key + "-note" } value={ d.Texts[key+"-note"] } maxlength="120" disabled?={ d.ReadOnly }/>
+																	</label>
+																}
+															</div>
+														</div>
+													}
+												</fieldset>
 											}
 										}
-									</fieldset>
-								}
+									</div>
+								</section>
 							}
-						</section>
-					}
-					if !d.ReadOnly || d.AvatarOnly {
-						<p class="links">
-							<button type="submit">{ tr(ctx, "Save ballot") }</button>
-							<button type="button" data-kpm-export-poster="1">{ tr(ctx, "Export poster") }</button>
-						</p>
-					}
-				</form>
-				<div class="kpm-poster-wrap">
-					<canvas id="kpop-poster-canvas" class="kpm-poster-canvas" aria-label={ tr(ctx, "Poster preview") }></canvas>
+						</form>
+					</div>
 				</div>
+				<dialog id="kpm-poster-dialog" class="kpm-poster-dialog">
+					<div class="kpm-poster-dialog-head">
+						<h2>{ tr(ctx, "Poster preview") }</h2>
+						<div class="kpm-poster-dialog-actions">
+							if !d.ReadOnly || d.AvatarOnly {
+								<button type="button" class="kpm-btn kpm-btn-primary" data-kpm-export-poster="1">{ tr(ctx, "Export poster") }</button>
+							}
+							<form method="dialog">
+								<button type="submit" class="kpm-btn" data-kpm-close-preview="1">{ tr(ctx, "Close") }</button>
+							</form>
+						</div>
+					</div>
+					<div class="kpm-poster-wrap">
+						<canvas id="kpop-poster-canvas" class="kpm-poster-canvas" aria-label={ tr(ctx, "Poster preview") }></canvas>
+					</div>
+				</dialog>
 				<script type="module" src={ p.KpopScript("editor.js") }></script>
 				<script type="module" src={ p.KpopScript("poster.js") }></script>
 			</div>

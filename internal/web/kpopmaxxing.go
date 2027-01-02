@@ -540,6 +540,20 @@ func (s *Server) buildEditorData(ctx context.Context, se store.KpopSeason, b sto
 	}
 	fullEdit := canEditBallotFields(se, v, now)
 	avatarOnly := canEditAvatarOnly(se, v, now)
+	fillItems := kpopmaxxing.FillItems(sc)
+	filledSlots := 0
+	for _, group := range fillItems {
+		allFilled := true
+		for _, field := range group {
+			if strings.TrimSpace(st.Texts[field]) == "" {
+				allFilled = false
+				break
+			}
+		}
+		if allFilled {
+			filledSlots++
+		}
+	}
 	return view.KpopEditorData{
 		SeasonSlug:   se.Slug,
 		SeasonTitle:  resolveSeasonTitle(se, v.lang),
@@ -558,6 +572,10 @@ func (s *Server) buildEditorData(ctx context.Context, se store.KpopSeason, b sto
 		Error:        errMsg,
 		ReadOnly:     !fullEdit,
 		AvatarOnly:   avatarOnly,
+		FillPercent:  kpopmaxxing.ComputeFillPercent(sc, st),
+		FilledSlots:  filledSlots,
+		TotalSlots:   len(fillItems),
+		MinFill:      sc.MinFill,
 	}
 }
 
@@ -882,6 +900,29 @@ func (s *Server) kpopUploadSlotFile(w http.ResponseWriter, r *http.Request, v *v
 	return nil
 }
 
+func (s *Server) kpopDeleteSlotFile(w http.ResponseWriter, r *http.Request, v *visitor) error {
+	if err := s.Store.CheckBan(r.Context(), v.actor, ""); err != nil {
+		return err
+	}
+	se, b, err := s.loadEditableBallot(r, v)
+	if err != nil {
+		return err
+	}
+	slot := strings.TrimSpace(r.PathValue("slot"))
+	if slot == "" || len(slot) > 64 || !validBallotSlots(decodeSeasonSchema(se))[slot] {
+		return board.Invalid("Invalid slot name.")
+	}
+	now := time.Now().UTC()
+	if !canEditBallotFields(se, v, now) && (slot != "avatar" || !canEditAvatarOnly(se, v, now)) {
+		return board.Invalid("This season is closed for editing.")
+	}
+	if err := s.Store.DeleteBallotFile(r.Context(), b.ID, slot); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
 func (s *Server) kpopWrapped(w http.ResponseWriter, r *http.Request, v *visitor) error {
 	se, err := s.Store.SeasonBySlug(r.Context(), r.PathValue("season"))
 	if err != nil {
@@ -1019,6 +1060,7 @@ func snapshotFromRow(se store.KpopSeason, row store.KpopSeasonSnapshot, lang str
 	}
 	deck.Music = musicCfg
 	cues := kpopmaxxing.BuildCues(deck)
+	details = kpopmaxxing.LocalizeDetails(sc, details, lang)
 	return kpopmaxxing.BuildFrozenSnapshot(sc, layout, wrapped, details, deck, cues)
 }
 
@@ -1059,14 +1101,21 @@ func (s *Server) kpopDetails(w http.ResponseWriter, r *http.Request, v *visitor)
 		return board.ErrNotFound
 	}
 	var details kpopmaxxing.DetailsView
+	var wrapped kpopmaxxing.WrappedResult
 	if snap := s.kpopCache.get(se.Slug, v.lang); snap != nil && isFrozenPublic {
 		_ = json.Unmarshal(snap.Details.Raw, &details)
+		_ = json.Unmarshal(snap.Wrapped.Raw, &wrapped)
 	} else if row, err := s.Store.SeasonSnapshot(r.Context(), se.ID); err == nil {
 		_ = json.Unmarshal(row.DetailsJSON, &details)
+		_ = json.Unmarshal(row.WrappedJSON, &wrapped)
 	} else {
-		_, details, err = s.buildSeasonSnapshot(r.Context(), se, v.lang)
+		var snap *kpopmaxxing.FrozenSnapshot
+		snap, details, err = s.buildSeasonSnapshot(r.Context(), se, v.lang)
 		if err != nil {
 			return err
+		}
+		if snap != nil {
+			_ = json.Unmarshal(snap.Wrapped.Raw, &wrapped)
 		}
 	}
 	q := r.URL.Query()
@@ -1078,10 +1127,31 @@ func (s *Server) kpopDetails(w http.ResponseWriter, r *http.Request, v *visitor)
 		Gen:    gen,
 		Query:  strings.TrimSpace(q.Get("q")),
 	}
-	filtered := filterDetails(details, filter)
+	filtered := filterDetails(kpopmaxxing.LocalizeDetails(decodeSeasonSchema(se), details, v.lang), filter)
+	totalAnswers := 0
+	for _, person := range details.People {
+		totalAnswers += person.Answers
+	}
+	totalNominations := 0
+	for _, g := range details.Groups {
+		totalNominations += len(g.Nominations)
+	}
+	matches := details.Matches
+	if len(matches) == 0 {
+		matches = wrapped.Matches
+	}
+	viewData := view.KpopDetailsData{
+		Details:          filtered,
+		Generations:      wrapped.Generations,
+		Agencies:         wrapped.Agencies,
+		Matches:          matches,
+		TotalAnswers:     totalAnswers,
+		TotalArtists:     len(details.Artists),
+		TotalNominations: totalNominations,
+	}
 	p := s.page(v, resolveSeasonTitle(se, v.lang))
 	p.Current = "kpopmaxxing"
-	return s.show(w, r, http.StatusOK, view.KpopDetailsPage(p, se.Slug, resolveSeasonTitle(se, v.lang), se.SchemaRev, filtered, filter))
+	return s.show(w, r, http.StatusOK, view.KpopDetailsPage(p, se.Slug, resolveSeasonTitle(se, v.lang), se.SchemaRev, viewData, filter))
 }
 
 func filterDetails(d kpopmaxxing.DetailsView, f view.KpopDetailsFilter) kpopmaxxing.DetailsView {
@@ -1098,8 +1168,17 @@ func filterDetails(d kpopmaxxing.DetailsView, f view.KpopDetailsFilter) kpopmaxx
 		ng := kpopmaxxing.DetailsGroup{Key: g.Key, Title: g.Title}
 		for _, nm := range g.Nominations {
 			nnm := nm
+			if nnm.MaxPoints <= 0 {
+				for _, e := range nm.Top {
+					if e.Points > nnm.MaxPoints {
+						nnm.MaxPoints = e.Points
+					}
+				}
+			}
+			hasRanks := len(nm.Ranks) == len(nm.Top)
 			nnm.Top = make([]kpopmaxxing.RankedEntry, 0, len(nm.Top))
-			for _, e := range nm.Top {
+			nnm.Ranks = make([]int, 0, len(nm.Top))
+			for i, e := range nm.Top {
 				if f.Gen > 0 && e.Gen != f.Gen {
 					continue
 				}
@@ -1125,6 +1204,11 @@ func filterDetails(d kpopmaxxing.DetailsView, f view.KpopDetailsFilter) kpopmaxx
 					}
 				}
 				nnm.Top = append(nnm.Top, e)
+				if hasRanks {
+					nnm.Ranks = append(nnm.Ranks, nm.Ranks[i])
+				} else {
+					nnm.Ranks = append(nnm.Ranks, i+1)
+				}
 			}
 			ng.Nominations = append(ng.Nominations, nnm)
 		}

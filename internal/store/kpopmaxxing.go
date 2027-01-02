@@ -396,6 +396,11 @@ func (s *Store) PutBallotFile(ctx context.Context, ballotID int64, slot string, 
 	return err
 }
 
+func (s *Store) DeleteBallotFile(ctx context.Context, ballotID int64, slot string) error {
+	_, err := s.pool.Exec(ctx, `DELETE FROM kpop_ballot_files WHERE ballot_id = $1 AND slot = $2`, ballotID, slot)
+	return err
+}
+
 func (s *Store) ListBallotFiles(ctx context.Context, ballotID int64) ([]KpopBallotFile, error) {
 	return list[KpopBallotFile](ctx, s.pool, `SELECT ballot_id, slot, file_id, src_url FROM kpop_ballot_files WHERE ballot_id = $1 ORDER BY slot`, ballotID)
 }

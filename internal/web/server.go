@@ -200,6 +200,7 @@ func (s *Server) register(add func(string, http.Handler)) {
 	upload("POST /kpopmaxxing/{season}/edit/{public_id}", s.kpopOnly(s.kpopSaveBallot))
 	upload("POST /kpopmaxxing/{season}/edit/{public_id}/poster", s.kpopOnly(s.kpopUploadPoster))
 	upload("POST /kpopmaxxing/{season}/edit/{public_id}/file/{slot}", s.kpopOnly(s.kpopUploadSlotFile))
+	handle("DELETE /kpopmaxxing/{season}/edit/{public_id}/file/{slot}", s.kpopOnly(s.kpopDeleteSlotFile))
 	handle("GET /kpopmaxxing/{season}/wrapped", s.kpopOnly(s.kpopWrapped))
 	handle("GET /kpopmaxxing/{season}/wrapped.json", s.kpopOnly(s.kpopArtifact("wrapped")))
 	handle("GET /kpopmaxxing/{season}/deck.json", s.kpopOnly(s.kpopArtifact("deck")))
