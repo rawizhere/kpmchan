@@ -20,6 +20,15 @@ func assetURL(name string) string {
 	return "/static/" + name + "?v=" + hex.EncodeToString(sum[:6])
 }
 
+// kpopStoryCSS is the style of a season that plays its own story. It is empty for a season that uses the shared slides.
+func kpopStoryCSS(slug string) string {
+	name := "kpopmaxxing/slides/seasons/" + slug + "/story.css"
+	if _, err := fs.Stat(assets, "static/"+name); err != nil {
+		return ""
+	}
+	return assetURL(name)
+}
+
 // All relative module imports share the entry point's version directory.
 func scriptURL() string {
 	names, err := fs.Glob(assets, "static/*.js")

@@ -137,7 +137,7 @@ func render(se store.KpopSeason, sc kpopmaxxing.SeasonSchema, w kpopmaxxing.Wrap
 	if err := json.Unmarshal(se.MusicConfig, &deck.Music); err != nil {
 		return nil, err
 	}
-	return kpopmaxxing.BuildFrozenSnapshot(sc, layout, w, kpopmaxxing.LocalizeDetails(sc, d, lang), deck, kpopmaxxing.BuildCues(deck))
+	return kpopmaxxing.BuildFrozenSnapshot(sc, layout, kpopmaxxing.LocalizeWrapped(sc, w, lang), kpopmaxxing.LocalizeDetails(sc, d, lang), deck, kpopmaxxing.BuildCues(deck))
 }
 
 // Save freezes the results and, with publish, shows them to everyone.

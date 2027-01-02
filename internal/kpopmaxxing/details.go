@@ -145,6 +145,53 @@ func LocalizeDetails(s SeasonSchema, d DetailsView, lang string) DetailsView {
 	return out
 }
 
+// LocalizeWrapped puts the nomination titles of one language into results that were counted in another. Artists and idols hold titles too.
+func LocalizeWrapped(s SeasonSchema, w WrappedResult, lang string) WrappedResult {
+	type names struct{ category, title, short string }
+	bySlug := make(map[string]names)
+	for _, cat := range ResolveLocale(s, lang).Categories {
+		for _, nom := range cat.Nominations {
+			bySlug[nom.Slug] = names{cat.Name, nom.Title, nom.ShortTitle}
+		}
+	}
+	titles := make(map[string]string)
+	noms := make([]NominationResult, len(w.Nominations))
+	for i, nm := range w.Nominations {
+		if n, ok := bySlug[nm.Slug]; ok {
+			titles[nm.Title] = cmp.Or(n.title, nm.Title)
+			nm.Category, nm.Title, nm.ShortTitle = cmp.Or(n.category, nm.Category), cmp.Or(n.title, nm.Title), cmp.Or(n.short, nm.ShortTitle)
+		}
+		noms[i] = nm
+	}
+	cats := func(list []CatCount) []CatCount {
+		out := make([]CatCount, len(list))
+		for i, c := range list {
+			out[i] = CatCount{Title: cmp.Or(titles[c.Title], c.Title), Count: c.Count}
+		}
+		return out
+	}
+	by := func(shares map[string]Share) map[string]Share {
+		out := make(map[string]Share, len(shares))
+		for nick, sh := range shares {
+			out[nick] = Share{Points: sh.Points, Cats: cats(sh.Cats)}
+		}
+		return out
+	}
+	w.Nominations = noms
+	w.Artists, w.Idols = slices.Clone(w.Artists), slices.Clone(w.Idols)
+	for i, a := range w.Artists {
+		pts := make(map[string]int, len(a.Pts))
+		for title, n := range a.Pts {
+			pts[cmp.Or(titles[title], title)] += n
+		}
+		w.Artists[i].Cats, w.Artists[i].By, w.Artists[i].Pts = cats(a.Cats), by(a.By), pts
+	}
+	for i, x := range w.Idols {
+		w.Idols[i].Cats, w.Idols[i].By = cats(x.Cats), by(x.By)
+	}
+	return w
+}
+
 func BuildDetails(s SeasonSchema, w WrappedResult) DetailsView {
 	categories := make(map[string]string)
 	for _, cat := range s.Categories {

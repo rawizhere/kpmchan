@@ -206,7 +206,7 @@ func (s *Server) kpopSeason(w http.ResponseWriter, r *http.Request, v *visitor) 
 		}
 		row := view.KpopBallotSummary{
 			PublicID: b.ID, AuthorNick: in.Ballots[i].AuthorNick, FillPercent: kpopmaxxing.ComputeFillPercent(sc, b.State),
-			Excluded: b.Excluded, Uncounted: !counted && !b.Excluded,
+			Excluded: b.Excluded, Counted: counted,
 		}
 		if id := in.Ballots[i].PosterFileID; id != nil {
 			if f, ok := files[*id]; ok {
@@ -265,6 +265,9 @@ func (s *Server) kpopWrapped(w http.ResponseWriter, r *http.Request, v *visitor)
 		return board.ErrNotFound
 	}
 	p := s.kpopPage(v, resolveSeasonTitle(se, v.lang))
+	if css := kpopStoryCSS(se.Slug); css != "" {
+		return s.show(w, r, http.StatusOK, view.KpopStoryPage(p, seasonSummary(se, v.lang), css, wantsTestData(r, v)))
+	}
 	return s.show(w, r, http.StatusOK, view.KpopWrappedPage(p, se.Slug, resolveSeasonTitle(se, v.lang), se.SchemaRev, wantsTestData(r, v)))
 }
 

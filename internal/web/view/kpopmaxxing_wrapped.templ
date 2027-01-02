@@ -34,3 +34,38 @@ templ KpopWrappedPage(p Page, seasonSlug, seasonTitle string, rev int, testData 
 		</main>
 	}
 }
+
+// KpopStoryPage has no site layout, because a story brings its own styles for the whole screen.
+templ KpopStoryPage(p Page, s KpopSeasonSummary, css string, testData bool) {
+	{{ base := "/kpopmaxxing/" + s.Slug }}
+	{{ query := kpopPreviewQuery(s.Rev, LangOf(ctx), testData) }}
+	<!DOCTYPE html>
+	<html lang={ LangOf(ctx) }>
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
+			<meta name="color-scheme" content="dark"/>
+			<title>{ p.fullTitle() }</title>
+			<link rel="icon" href={ p.Icon } type="image/svg+xml"/>
+			<link rel="stylesheet" href={ css }/>
+			<script type="module" src={ p.KpopScript("slides/seasons/" + s.Slug + "/story.js") }></script>
+		</head>
+		<body>
+			<main
+				id="app"
+				data-season={ base }
+				data-details={ base + "/details" }
+				data-playlist={ s.Playlist }
+				data-wrapped={ base + "/wrapped.json" + query }
+				data-deck={ base + "/deck.json" + query }
+			>
+				<div class="closed">
+					<h1>{ s.Title }</h1>
+					<noscript><p>{ tr(ctx, "Enable JavaScript to play the animated Wrapped presentation, or open the static details page.") }</p></noscript>
+					<a href={ templ.SafeURL(base + "/details") }>{ tr(ctx, "Details") }</a>
+					<a href={ templ.SafeURL(base) }>{ tr(ctx, "Back to season") }</a>
+				</div>
+			</main>
+		</body>
+	</html>
+}

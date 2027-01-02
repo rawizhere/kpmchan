@@ -427,7 +427,7 @@ func (s *Server) showKpopWrapped(w http.ResponseWriter, r *http.Request, v *visi
 	}
 	return s.show(w, r, status, view.StaffKpopWrapped(s.page(v, "Kpopmaxxing wrapped"), view.KpopWrappedData{
 		Season: se, Slides: kpopmaxxing.SlideSpecs(decodeSeasonSchema(se), decodeSlides(se.SlidesConfig)),
-		SlidesJSON: slides, Frozen: err == nil, Message: message,
+		SlidesJSON: slides, Frozen: err == nil, Message: message, OwnStory: kpopStoryCSS(se.Slug) != "",
 	}))
 }
 
