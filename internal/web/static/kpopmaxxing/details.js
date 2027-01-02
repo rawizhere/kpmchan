@@ -1,6 +1,5 @@
 import { tr } from '../ui.js';
 
-// Progressive client-side filter over server-rendered details sections.
 function initDetails() {
   const root = document.querySelector('.kpm-details');
   if (!root) return;

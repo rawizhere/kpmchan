@@ -9,7 +9,6 @@ import (
 // Rect is an integer-or-float rectangle [x, y, w, h] on the poster canvas.
 type Rect [4]float64
 
-// Element is one drawable primitive emitted by the layout engine.
 type Element struct {
 	ID      string     `json:"id"`
 	Kind    string     `json:"k"`
@@ -32,13 +31,11 @@ type Element struct {
 	Narrow  bool       `json:"narrow,omitempty"`
 }
 
-// Canvas describes the logical poster dimensions.
 type Canvas struct {
 	Width  float64 `json:"width"`
 	Height float64 `json:"height"`
 }
 
-// LayoutOptions adjusts layout generation without changing the schema.
 type LayoutOptions struct {
 	Strategy LayoutStrategy
 	Width    float64
@@ -174,6 +171,22 @@ func addHeader(els *[]Element, s LocalizedSchema, canvasW, pad float64) {
 	)
 }
 
+func releasesCategoryIndex(cats []LocalizedCategory) int {
+	for i, c := range cats {
+		if c.LayoutKind == string(LayoutTracks) || c.LayoutKind == "album" {
+			return i
+		}
+	}
+	for i, c := range cats {
+		for _, n := range c.Nominations {
+			if n.LayoutKind == LayoutTracks || n.LayoutKind == LayoutCovers {
+				return i
+			}
+		}
+	}
+	return 0
+}
+
 func buildClassic2026(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error) {
 	posterW := float64(s.Layout.Width)
 	if opts.Width > 0 {
@@ -241,8 +254,8 @@ func buildClassic2026(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error)
 	els := make([]Element, 0, 320)
 	addHeader(&els, s, posterW, pad)
 
-	// Left column mirrors layout.js releases geometry driven strictly by category index 0.
-	first := s.Categories[0]
+	relIdx := releasesCategoryIndex(s.Categories)
+	first := s.Categories[relIdx]
 	var covers, side []LocalizedNomination
 	var tracks *LocalizedNomination
 	for i := range first.Nominations {
@@ -324,8 +337,12 @@ func buildClassic2026(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error)
 		}
 	}
 
-	// Right grid packs remaining categories as contiguous rectangular blocks via DFS.
-	rest := s.Categories[1:]
+	rest := make([]LocalizedCategory, 0, len(s.Categories)-1)
+	for i, cat := range s.Categories {
+		if i != relIdx {
+			rest = append(rest, cat)
+		}
+	}
 	if len(rest) > 0 {
 		gx := pad + lw + 80
 		gw := posterW - pad - gx
@@ -496,7 +513,6 @@ func packBlocks(cats []LocalizedCategory, cols, rows int) ([]blockPos, bool) {
 	return blocks, place(0)
 }
 
-// buildGridFlow deterministically flows arbitrary categories/nominations with zero overlaps.
 func buildGridFlow(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error) {
 	posterW := float64(s.Layout.Width)
 	if opts.Width > 0 {
@@ -544,7 +560,6 @@ func buildGridFlow(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error) {
 	els := make([]Element, 0, 128)
 	addHeader(&els, s, posterW, pad)
 
-	// Flatten nominations in deterministic reading order.
 	type entry struct {
 		cat string
 		nom LocalizedNomination
@@ -607,7 +622,6 @@ func buildGridFlow(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error) {
 		}
 		switch {
 		case slots > 1 && cellW < float64(slots)*24:
-			// Pack multi-slot nominations into a compact sub-grid inside the cell.
 			sCols := int(math.Ceil(math.Sqrt(float64(slots))))
 			sRows := (slots + sCols - 1) / sCols
 			sw := math.Max(2, (cellW-float64(sCols-1)*2)/float64(sCols))

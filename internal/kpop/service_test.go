@@ -75,7 +75,6 @@ func TestCoalescedEnrichArtist(t *testing.T) {
 	var sparqlCalls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		sparqlCalls.Add(1)
-		// Return Q1 only; Q2 is a negative miss.
 		_, _ = w.Write([]byte(`{"results":{"bindings":[{
 			"item":{"value":"http://www.wikidata.org/entity/Q1"},
 			"itemLabel":{"value":"aespa"},
@@ -96,7 +95,6 @@ func TestCoalescedEnrichArtist(t *testing.T) {
 		Now:         func() time.Time { return now },
 	})
 
-	// Queue ID 1 twice to verify deduping.
 	if !svc.EnrichArtist(1) {
 		t.Fatal("first EnrichArtist(1) should enqueue")
 	}
@@ -122,7 +120,6 @@ func TestCoalescedEnrichArtist(t *testing.T) {
 	if len(results) != 2 {
 		t.Fatalf("expected 2 results (manual + updated), got %+v", results)
 	}
-	// Artist 2 missed; re-enqueueing within backoff must be skipped.
 	if svc.EnrichArtist(2) {
 		t.Fatal("artist 2 should be in negative-miss backoff")
 	}

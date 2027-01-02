@@ -28,7 +28,6 @@ type FrozenSnapshot struct {
 	Cues       GzipArtifact
 }
 
-// BuildFrozenSnapshot marshals and pre-gzips all read-heavy season artifacts once.
 func BuildFrozenSnapshot(s SeasonSchema, layout LayoutPlan, w WrappedResult, details DetailsView, deck SlideDeck, cues CueSheet) (*FrozenSnapshot, error) {
 	schemaArt, err := makeGzipArtifact(s)
 	if err != nil {
@@ -101,7 +100,6 @@ func (c *SnapshotCache) Load() *FrozenSnapshot {
 	return c.ptr.Load()
 }
 
-// Store atomically replaces the cached snapshot.
 func (c *SnapshotCache) Store(snap *FrozenSnapshot) {
 	c.ptr.Store(snap)
 }

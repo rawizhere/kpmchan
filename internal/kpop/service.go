@@ -36,10 +36,11 @@ type ServiceOptions struct {
 	MissBackoff  time.Duration
 	EnrichWait   time.Duration
 	SyncInterval time.Duration
+	Enabled      func() bool
+	SyncHours    func() int
 	Now          func() time.Time
 }
 
-// Service owns the immutable Catalog snapshot, coalesced enrichment queue, and sync runners.
 type Service struct {
 	store   Store
 	covers  CoverStore
@@ -57,6 +58,8 @@ type Service struct {
 	missBackoff  time.Duration
 	enrichWait   time.Duration
 	syncInterval time.Duration
+	enabled      func() bool
+	syncHours    func() int
 	now          func() time.Time
 
 	mediaSem *semaphore.Weighted
@@ -112,6 +115,8 @@ func NewService(store Store, covers CoverStore, opts ServiceOptions) *Service {
 		missBackoff:  opts.MissBackoff,
 		enrichWait:   opts.EnrichWait,
 		syncInterval: opts.SyncInterval,
+		enabled:      opts.Enabled,
+		syncHours:    opts.SyncHours,
 		now:          opts.Now,
 		mediaSem:     semaphore.NewWeighted(maxMediaDownloads),
 		pending:      make(map[int64]struct{}),
@@ -143,6 +148,9 @@ func (s *Service) Reload(ctx context.Context) error {
 // EnrichArtist queues an artist ID for coalesced batch enrichment, skipping negative-miss backoff.
 func (s *Service) EnrichArtist(artistID int64) bool {
 	if artistID <= 0 {
+		return false
+	}
+	if s.enabled != nil && !s.enabled() {
 		return false
 	}
 	now := s.now()
@@ -181,6 +189,8 @@ func (s *Service) DrainEnrichBatch(ctx context.Context) ([]EnrichResult, error) 
 
 	var qids []string
 	qidToID := make(map[string]int64, len(artists))
+	mbFallback := make(map[int64]EnrichResult)
+	var toSave []EnrichResult
 	results := make([]EnrichResult, 0, len(ids))
 	for _, id := range ids {
 		a, ok := byID[id]
@@ -188,57 +198,95 @@ func (s *Service) DrainEnrichBatch(ctx context.Context) ([]EnrichResult, error) 
 			s.markMiss(id)
 			continue
 		}
-		// Tier 1: never overwrite staff manual overrides.
 		if a.ManualOverride {
 			results = append(results, EnrichResult{ArtistID: id, ManualOverride: true, Source: SourceManual})
 			continue
 		}
 		if a.WikidataID == "" {
-			s.markMiss(id)
+			mbRes, found := s.discoverViaMusicBrainz(ctx, a)
+			if !found {
+				s.markMiss(id)
+				continue
+			}
+			if mbRes.WikidataID != "" {
+				mbFallback[id] = mbRes
+				qids = append(qids, mbRes.WikidataID)
+				qidToID[mbRes.WikidataID] = a.ID
+				continue
+			}
+			toSave = append(toSave, mbRes)
+			results = append(results, mbRes)
 			continue
 		}
 		qids = append(qids, a.WikidataID)
 		qidToID[a.WikidataID] = a.ID
 	}
 
-	if len(qids) == 0 {
-		return results, nil
-	}
-	fetched, err := s.wikidata.FetchArtists(ctx, qids)
-	if err != nil {
-		for _, id := range qidToID {
-			s.markMiss(id)
+	if len(qids) > 0 {
+		fetched, err := s.wikidata.FetchArtists(ctx, qids)
+		if err != nil {
+			for qid, id := range qidToID {
+				if mbRes, ok := mbFallback[id]; ok {
+					toSave = append(toSave, mbRes)
+					results = append(results, mbRes)
+					delete(qidToID, qid)
+				} else {
+					s.markMiss(id)
+				}
+			}
+			if len(toSave) > 0 {
+				_ = s.store.SaveEnrichResults(ctx, toSave)
+				_ = s.Reload(ctx)
+			}
+			return results, err
 		}
-		return results, err
-	}
 
-	seenQID := make(map[string]struct{}, len(fetched))
-	var toSave []EnrichResult
-	for _, wa := range fetched {
-		id, ok := qidToID[wa.QID]
-		if !ok {
-			continue
+		seenQID := make(map[string]struct{}, len(fetched))
+		for _, wa := range fetched {
+			id, ok := qidToID[wa.QID]
+			if !ok {
+				continue
+			}
+			seenQID[wa.QID] = struct{}{}
+			res := EnrichResult{
+				ArtistID:      id,
+				Name:          wa.Name,
+				NameKO:        wa.NameKO,
+				DebutDate:     wa.DebutDate,
+				DisbandedDate: wa.DisbandedDate,
+				Fandom:        wa.Fandom,
+				WikidataID:    wa.QID,
+				MusicBrainzID: wa.MusicBrainzID,
+				SpotifyID:     wa.SpotifyID,
+				YouTubeID:     wa.YouTubeID,
+				Source:        SourceWikidata,
+			}
+			if mbRes, ok := mbFallback[id]; ok {
+				if res.MusicBrainzID == "" {
+					res.MusicBrainzID = mbRes.MusicBrainzID
+				}
+				if len(res.Aliases) == 0 {
+					res.Aliases = mbRes.Aliases
+				}
+				if res.DebutDate == "" {
+					res.DebutDate = mbRes.DebutDate
+				}
+				if res.DisbandedDate == "" {
+					res.DisbandedDate = mbRes.DisbandedDate
+				}
+			}
+			toSave = append(toSave, res)
+			results = append(results, res)
 		}
-		seenQID[wa.QID] = struct{}{}
-		res := EnrichResult{
-			ArtistID:      id,
-			Name:          wa.Name,
-			NameKO:        wa.NameKO,
-			DebutDate:     wa.DebutDate,
-			DisbandedDate: wa.DisbandedDate,
-			Fandom:        wa.Fandom,
-			WikidataID:    wa.QID,
-			MusicBrainzID: wa.MusicBrainzID,
-			SpotifyID:     wa.SpotifyID,
-			YouTubeID:     wa.YouTubeID,
-			Source:        SourceWikidata,
-		}
-		toSave = append(toSave, res)
-		results = append(results, res)
-	}
-	for qid, id := range qidToID {
-		if _, found := seenQID[qid]; !found {
-			s.markMiss(id)
+		for qid, id := range qidToID {
+			if _, found := seenQID[qid]; !found {
+				if mbRes, ok := mbFallback[id]; ok {
+					toSave = append(toSave, mbRes)
+					results = append(results, mbRes)
+				} else {
+					s.markMiss(id)
+				}
+			}
 		}
 	}
 	if len(toSave) > 0 {
@@ -250,6 +298,39 @@ func (s *Service) DrainEnrichBatch(ctx context.Context) ([]EnrichResult, error) 
 		}
 	}
 	return results, nil
+}
+
+func (s *Service) discoverViaMusicBrainz(ctx context.Context, a Artist) (EnrichResult, bool) {
+	if s.musicbrainz == nil {
+		return EnrichResult{}, false
+	}
+	mbid := a.MusicBrainzID
+	if mbid == "" {
+		if a.Name == "" {
+			return EnrichResult{}, false
+		}
+		found, err := s.musicbrainz.SearchArtistByName(ctx, a.Name)
+		if err != nil || found == "" {
+			return EnrichResult{}, false
+		}
+		mbid = found
+	}
+	mb, err := s.musicbrainz.LookupArtist(ctx, mbid)
+	if err != nil {
+		return EnrichResult{ArtistID: a.ID, MusicBrainzID: mbid, Source: SourceMusicBrainz}, mbid != a.MusicBrainzID
+	}
+	return EnrichResult{
+		ArtistID:      a.ID,
+		Name:          mb.Name,
+		Aliases:       mb.Aliases,
+		DebutDate:     mb.BeginDate,
+		DisbandedDate: mb.EndDate,
+		WikidataID:    mb.WikidataID,
+		MusicBrainzID: mb.MBID,
+		SpotifyID:     mb.SpotifyID,
+		YouTubeID:     mb.YouTubeID,
+		Source:        SourceMusicBrainz,
+	}, true
 }
 
 func (s *Service) popPending(limit int) []int64 {
@@ -315,12 +396,22 @@ func (s *Service) fetchBytes(ctx context.Context, rawURL string) ([]byte, int, e
 	return data, resp.StatusCode, err
 }
 
+func (s *Service) currentSyncInterval() time.Duration {
+	if s.syncHours != nil {
+		if h := s.syncHours(); h > 0 {
+			return time.Duration(h) * time.Hour
+		}
+	}
+	return s.syncInterval
+}
+
 // Run runs the coalesced enrichment loop and periodic catalog reload until ctx is cancelled.
 func (s *Service) Run(ctx context.Context) {
 	if err := s.Reload(ctx); err != nil && ctx.Err() == nil {
 		slog.WarnContext(ctx, "kpop: initial catalog load failed", "err", err)
 	}
-	syncTicker := time.NewTicker(s.syncInterval)
+	interval := s.currentSyncInterval()
+	syncTicker := time.NewTicker(interval)
 	defer syncTicker.Stop()
 	for {
 		select {
@@ -334,10 +425,20 @@ func (s *Service) Run(ctx context.Context) {
 				return
 			case <-timer.C:
 			}
+			if s.enabled != nil && !s.enabled() {
+				continue
+			}
 			if _, err := s.DrainEnrichBatch(ctx); err != nil && ctx.Err() == nil {
 				slog.WarnContext(ctx, "kpop: enrich batch failed", "err", err)
 			}
 		case <-syncTicker.C:
+			if next := s.currentSyncInterval(); next != interval {
+				interval = next
+				syncTicker.Reset(interval)
+			}
+			if s.enabled != nil && !s.enabled() {
+				continue
+			}
 			if err := s.Reload(ctx); err != nil && ctx.Err() == nil {
 				slog.WarnContext(ctx, "kpop: catalog reload failed", "err", err)
 			}

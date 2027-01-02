@@ -6,8 +6,6 @@ import (
 	"errors"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/rawizhere/pabochan/internal/board"
 )
 
@@ -156,14 +154,34 @@ func (s *Store) ListKpopTracks(ctx context.Context) ([]KpopTrack, error) {
 		FROM kpop_tracks ORDER BY artist, name, song_key`)
 }
 
-func (s *Store) UpdateTrackPlays(ctx context.Context, songKey string, plays *int64, status, source, date, failure string, meta json.RawMessage) error {
+type TrackPlaysUpdate struct {
+	SongKey        string
+	Plays          *int64
+	Status         string
+	Source         string
+	Date           string
+	Failure        string
+	Meta           json.RawMessage
+	ManualOverride bool
+}
+
+func (s *Store) UpdateTrackPlays(ctx context.Context, u TrackPlaysUpdate) error {
+	meta := u.Meta
 	if len(meta) == 0 {
 		meta = json.RawMessage(`{}`)
 	}
-	return mustAffect(s.pool.Exec(ctx, `UPDATE kpop_tracks SET
+	if u.ManualOverride {
+		return mustAffect(s.pool.Exec(ctx, `UPDATE kpop_tracks SET
+			plays = $2, plays_status = $3, plays_source = $4, plays_date = $5,
+			plays_checked_at = now(), plays_error = $6, plays_meta = $7,
+			manual_override = true, updated_at = now()
+			WHERE song_key = $1`, u.SongKey, u.Plays, u.Status, u.Source, u.Date, u.Failure, meta))
+	}
+	_, err := s.pool.Exec(ctx, `UPDATE kpop_tracks SET
 		plays = $2, plays_status = $3, plays_source = $4, plays_date = $5,
 		plays_checked_at = now(), plays_error = $6, plays_meta = $7, updated_at = now()
-		WHERE song_key = $1`, songKey, plays, status, source, date, failure, meta))
+		WHERE song_key = $1 AND NOT manual_override`, u.SongKey, u.Plays, u.Status, u.Source, u.Date, u.Failure, meta)
+	return err
 }
 
 type KpopArtist struct {
@@ -211,7 +229,7 @@ func (s *Store) UpsertKpopArtist(ctx context.Context, a KpopArtist) (int64, erro
 		a.Source = "releases"
 	}
 	var id int64
-	err := s.runTx(ctx, func(tx pgx.Tx) error {
+	err := s.pagesTx(ctx, func(tx *pageTx) error {
 		if a.ID == 0 {
 			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('kpop_artist_id'))`); err != nil {
 				return err
@@ -269,19 +287,46 @@ func (s *Store) UpsertKpopArtist(ctx context.Context, a KpopArtist) (int64, erro
 			id = a.ID
 			return nil
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		tx.lists()
+		return nil
 	})
 	return id, err
 }
 
-func (s *Store) UpdateKpopArtistEnrichment(ctx context.Context, id int64, mbid, wikidataID string, spotifyPop *int, popAt *time.Time, enrichedAt time.Time) error {
-	return mustAffect(s.pool.Exec(ctx, `UPDATE release_artists SET
+type KpopArtistEnrichment struct {
+	ID             int64
+	MBID           string
+	WikidataID     string
+	Aliases        []string
+	Generation     *int
+	ParentArtistID *int64
+	CompanyRaw     string
+	SpotifyPop     *int
+	SpotifyPopAt   *time.Time
+	EnrichedAt     time.Time
+}
+
+func (s *Store) UpdateKpopArtistEnrichment(ctx context.Context, e KpopArtistEnrichment) error {
+	var aliases []string
+	if len(e.Aliases) > 0 {
+		aliases = e.Aliases
+	}
+	_, err := s.pool.Exec(ctx, `UPDATE release_artists SET
 		mbid = CASE WHEN $2 <> '' THEN $2 ELSE mbid END,
 		wikidata_id = CASE WHEN $3 <> '' THEN $3 ELSE wikidata_id END,
-		spotify_pop = COALESCE($4, spotify_pop),
-		spotify_pop_at = COALESCE($5, spotify_pop_at),
-		enriched_at = $6
-		WHERE id = $1`, id, mbid, wikidataID, spotifyPop, popAt, enrichedAt))
+		aliases = CASE WHEN $4::text[] IS NOT NULL AND array_length($4::text[], 1) > 0 THEN $4::text[] ELSE aliases END,
+		generation = COALESCE($5, generation),
+		parent_artist_id = COALESCE($6, parent_artist_id),
+		company_raw = CASE WHEN $7 <> '' THEN $7 ELSE company_raw END,
+		spotify_pop = COALESCE($8, spotify_pop),
+		spotify_pop_at = COALESCE($9, spotify_pop_at),
+		enriched_at = $10
+		WHERE id = $1 AND NOT manual_override`,
+		e.ID, e.MBID, e.WikidataID, aliases, e.Generation, e.ParentArtistID, e.CompanyRaw, e.SpotifyPop, e.SpotifyPopAt, e.EnrichedAt)
+	return err
 }
 
 func (s *Store) ListUnenrichedArtistIDs(ctx context.Context, limit int) ([]int64, error) {
@@ -318,14 +363,25 @@ func (s *Store) UpsertKpopMV(ctx context.Context, mv KpopMV) (int64, error) {
 	if mv.MVAliases == nil {
 		mv.MVAliases = []string{}
 	}
-	if mv.ID > 0 {
-		return value[int64](ctx, s.pool, `UPDATE releases SET
-			day = $2, at = $3, artist = $4, artist_id = $5, kind = $6, title = $7, track = $8,
-			youtube = $9, spotify = $10, mv_cover_file_id = $11, mv_aliases = $12, in_playlist = $13
-			WHERE id = $1 RETURNING id`,
-			mv.ID, mv.Day, mv.At, mv.Artist, mv.ArtistID, mv.Kind, mv.Title, mv.Track, mv.YouTube, mv.Spotify, mv.MVCoverFileID, mv.MVAliases, mv.InPlaylist)
-	}
-	return value[int64](ctx, s.pool, `INSERT INTO releases (post_id, position, day, at, artist, artist_id, kind, title, track, youtube, spotify, mv_cover_file_id, mv_aliases, in_playlist)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id`,
-		mv.PostID, mv.Position, mv.Day, mv.At, mv.Artist, mv.ArtistID, mv.Kind, mv.Title, mv.Track, mv.YouTube, mv.Spotify, mv.MVCoverFileID, mv.MVAliases, mv.InPlaylist)
+	var id int64
+	err := s.pagesTx(ctx, func(tx *pageTx) error {
+		var err error
+		if mv.ID > 0 {
+			id, err = value[int64](ctx, tx, `UPDATE releases SET
+				day = $2, at = $3, artist = $4, artist_id = $5, kind = $6, title = $7, track = $8,
+				youtube = $9, spotify = $10, mv_cover_file_id = $11, mv_aliases = $12, in_playlist = $13
+				WHERE id = $1 RETURNING id`,
+				mv.ID, mv.Day, mv.At, mv.Artist, mv.ArtistID, mv.Kind, mv.Title, mv.Track, mv.YouTube, mv.Spotify, mv.MVCoverFileID, mv.MVAliases, mv.InPlaylist)
+		} else {
+			id, err = value[int64](ctx, tx, `INSERT INTO releases (post_id, position, day, at, artist, artist_id, kind, title, track, youtube, spotify, mv_cover_file_id, mv_aliases, in_playlist)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id`,
+				mv.PostID, mv.Position, mv.Day, mv.At, mv.Artist, mv.ArtistID, mv.Kind, mv.Title, mv.Track, mv.YouTube, mv.Spotify, mv.MVCoverFileID, mv.MVAliases, mv.InPlaylist)
+		}
+		if err != nil {
+			return err
+		}
+		tx.lists()
+		return nil
+	})
+	return id, err
 }

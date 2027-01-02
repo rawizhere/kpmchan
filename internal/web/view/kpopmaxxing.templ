@@ -12,6 +12,7 @@ type KpopSeasonSummary struct {
 	Status      string
 	BallotCount int
 	MinFill     int
+	Rev         int
 }
 
 type KpopBallotSummary struct {
@@ -26,11 +27,13 @@ type KpopEditorData struct {
 	SeasonSlug   string
 	SeasonTitle  string
 	SeasonStatus string
+	SchemaRev    int
 	PublicID     string
 	AuthorNick   string
 	Version      int
 	Theme        string
 	Texts        map[string]string
+	SlotFiles    map[string]string
 	Themes       []kpopmaxxing.Theme
 	Categories   []kpopmaxxing.LocalizedCategory
 	RecoveryURL  string
@@ -38,6 +41,27 @@ type KpopEditorData struct {
 	Saved        bool
 	Error        string
 	ReadOnly     bool
+	AvatarOnly   bool
+}
+
+func kpopVersionQuery(rev int) string {
+	if rev <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("?v=%d", rev)
+}
+
+func kpopACKind(t kpopmaxxing.AnswerType) string {
+	switch t {
+	case kpopmaxxing.AnswerTypeArtist:
+		return "artist"
+	case kpopmaxxing.AnswerTypeIdol:
+		return "idol"
+	case kpopmaxxing.AnswerTypeRelease:
+		return "mv"
+	default:
+		return ""
+	}
 }
 
 templ KpopHomeCard(seasons []KpopSeasonSummary) {
@@ -45,7 +69,7 @@ templ KpopHomeCard(seasons []KpopSeasonSummary) {
 		for _, s := range seasons {
 			<li>
 				<a href={ templ.SafeURL("/kpopmaxxing/" + s.Slug) }><b>{ s.Title }</b></a>
-				<span class="tag">{ s.Status }</span>
+				<span class="tag">{ tr(ctx, s.Status) }</span>
 				<small>{ fmt.Sprintf("%d", s.BallotCount) } { tr(ctx, "ballots") }</small>
 			</li>
 		}
@@ -68,7 +92,7 @@ templ KpopSeasons(p Page, seasons []KpopSeasonSummary) {
 						for _, s := range seasons {
 							<li>
 								<a href={ templ.SafeURL("/kpopmaxxing/" + s.Slug) }><strong>{ s.Title }</strong></a>
-								<span class="tag">{ s.Status }</span>
+								<span class="tag">{ tr(ctx, s.Status) }</span>
 								<small>{ fmt.Sprintf("%d", s.BallotCount) } { tr(ctx, "ballots") }</small>
 								if s.Status == "published" {
 									<a href={ templ.SafeURL("/kpopmaxxing/" + s.Slug + "/wrapped") }>[{ tr(ctx, "Wrapped") }]</a>
@@ -88,7 +112,7 @@ templ KpopSeasonPage(p Page, s KpopSeasonSummary, ballots []KpopBallotSummary, e
 		<div class="banner">
 			<h1>{ s.Title }</h1>
 			<p>
-				<span class="tag">{ s.Status }</span>
+				<span class="tag">{ tr(ctx, s.Status) }</span>
 				if s.Status == "published" {
 					<a href={ templ.SafeURL("/kpopmaxxing/" + s.Slug + "/wrapped") }>[{ tr(ctx, "Wrapped") }]</a>
 					<a href={ templ.SafeURL("/kpopmaxxing/" + s.Slug + "/details") }>[{ tr(ctx, "Details") }]</a>
@@ -175,11 +199,11 @@ templ KpopEditor(p Page, d KpopEditorData) {
 				data-season={ d.SeasonSlug }
 				data-ballot={ d.PublicID }
 				data-version={ fmt.Sprint(d.Version) }
-				data-layout-url={ "/kpopmaxxing/" + d.SeasonSlug + "/layout.json" }
+				data-layout-url={ "/kpopmaxxing/" + d.SeasonSlug + "/layout.json" + kpopVersionQuery(d.SchemaRev) }
 				data-save-url={ "/kpopmaxxing/" + d.SeasonSlug + "/edit/" + d.PublicID }
 				data-poster-url={ "/kpopmaxxing/" + d.SeasonSlug + "/edit/" + d.PublicID + "/poster" }
 				data-search-url="/kpopmaxxing/api/search"
-				data-readonly?={ d.ReadOnly }
+				data-readonly?={ d.ReadOnly && !d.AvatarOnly }
 			>
 				<p class="kpm-status" aria-live="polite"></p>
 				<form
@@ -188,14 +212,21 @@ templ KpopEditor(p Page, d KpopEditorData) {
 					class="kpop-ballot-form"
 					data-kpm-editor="1"
 					data-version={ fmt.Sprint(d.Version) }
-					data-layout-url={ "/kpopmaxxing/" + d.SeasonSlug + "/layout.json" }
+					data-layout-url={ "/kpopmaxxing/" + d.SeasonSlug + "/layout.json" + kpopVersionQuery(d.SchemaRev) }
 				>
 					<input type="hidden" name="version" value={ fmt.Sprint(d.Version) }/>
 					<section class="panel">
 						<label>
 							{ tr(ctx, "Nickname") }
-							<input name="avatar-cap" value={ d.Texts["avatar-cap"] } maxlength="64" disabled?={ d.ReadOnly }/>
+							<input name="avatar-cap" value={ d.Texts["avatar-cap"] } maxlength="64" disabled?={ d.ReadOnly && !d.AvatarOnly }/>
 						</label>
+						<label>
+							{ tr(ctx, "Avatar") }
+							<input type="file" accept="image/jpeg,image/png,image/webp" data-slot="avatar" disabled?={ d.ReadOnly && !d.AvatarOnly }/>
+						</label>
+						if img := d.SlotFiles["avatar"]; img != "" {
+							<img src={ img } width="72" height="72" alt="avatar" loading="lazy" decoding="async"/>
+						}
 						if len(d.Themes) > 0 {
 							<label>
 								{ tr(ctx, "Theme") }
@@ -222,17 +253,23 @@ templ KpopEditor(p Page, d KpopEditorData) {
 											if nom.AnswerType == kpopmaxxing.AnswerTypeRelease {
 												<label>
 													{ tr(ctx, "Artist") } { fmt.Sprintf("#%d", i+1) }
-													<input name={ key + "-artist" } value={ d.Texts[key+"-artist"] } placeholder={ nom.Placeholder } disabled?={ d.ReadOnly }/>
+													<input name={ key + "-artist" } value={ d.Texts[key+"-artist"] } placeholder={ nom.Placeholder } data-ac-kind="artist" disabled?={ d.ReadOnly }/>
 												</label>
 												<label>
 													{ tr(ctx, "Title") } { fmt.Sprintf("#%d", i+1) }
-													<input name={ key + "-name" } value={ d.Texts[key+"-name"] } disabled?={ d.ReadOnly }/>
+													<input name={ key + "-name" } value={ d.Texts[key+"-name"] } data-ac-kind="mv" disabled?={ d.ReadOnly }/>
 												</label>
 											} else {
 												<label>
 													{ nom.ShortTitle } { fmt.Sprintf("#%d", i+1) }
-													<input name={ key + "-cap" } value={ d.Texts[key+"-cap"] } placeholder={ nom.Placeholder } disabled?={ d.ReadOnly }/>
+													<input name={ key + "-cap" } value={ d.Texts[key+"-cap"] } placeholder={ nom.Placeholder } data-ac-kind={ kpopACKind(nom.AnswerType) } disabled?={ d.ReadOnly }/>
 												</label>
+											}
+											<label>
+												<input type="file" accept="image/jpeg,image/png,image/webp" data-slot={ key } disabled?={ d.ReadOnly }/>
+											</label>
+											if img := d.SlotFiles[key]; img != "" {
+												<img src={ img } width="72" height="72" alt={ key } loading="lazy" decoding="async"/>
 											}
 											if nom.HasNote {
 												<label>
@@ -246,15 +283,18 @@ templ KpopEditor(p Page, d KpopEditorData) {
 							}
 						</section>
 					}
-					if !d.ReadOnly {
-						<button type="submit">{ tr(ctx, "Save ballot") }</button>
+					if !d.ReadOnly || d.AvatarOnly {
+						<p class="links">
+							<button type="submit">{ tr(ctx, "Save ballot") }</button>
+							<button type="button" data-kpm-export-poster="1">{ tr(ctx, "Export poster") }</button>
+						</p>
 					}
 				</form>
 				<div class="kpm-poster-wrap">
 					<canvas id="kpop-poster-canvas" class="kpm-poster-canvas" aria-label={ tr(ctx, "Poster preview") }></canvas>
 				</div>
-				<script type="module" src="/static/kpopmaxxing/editor.js"></script>
-				<script type="module" src="/static/kpopmaxxing/poster.js"></script>
+				<script type="module" src={ p.KpopScript("editor.js") }></script>
+				<script type="module" src={ p.KpopScript("poster.js") }></script>
 			</div>
 			if d.PosterPath != "" {
 				<section class="panel">

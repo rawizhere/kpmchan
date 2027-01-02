@@ -22,7 +22,6 @@ CREATE TABLE kpop_seasons (
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 
--- No GIN index on state because ballots are queried by season and updated with CAS.
 CREATE TABLE kpop_ballots (
     id bigserial PRIMARY KEY,
     season_id bigint NOT NULL REFERENCES kpop_seasons(id) ON DELETE CASCADE,

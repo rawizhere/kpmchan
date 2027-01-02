@@ -75,6 +75,7 @@ type Server struct {
 	admission    *admission
 	cache        fragments
 	kpopCache    *kpopSnapshots
+	kpopRecovery *kpopRecoveryStore
 	builds       *gate
 	players      previewCache
 	yandex       yandexClient
@@ -102,6 +103,7 @@ func New(d Deps) (http.Handler, error) {
 		admission:    &admission{store: d.Store, captcha: d.Captcha, hasher: hasher, risk: newRisk()},
 		cache:        fragments{builds: builds, pageChanges: d.Store.PageChanges},
 		kpopCache:    newKpopSnapshots(),
+		kpopRecovery: newKpopRecoveryStore(),
 		builds:       builds,
 		players:      previewCache{fetcher: defaultPreviewFetcher(d.Config.PreviewUserAgent)},
 		site: view.Site{
@@ -214,6 +216,7 @@ func (s *Server) register(add func(string, http.Handler)) {
 	handle("GET /captcha/{file}", s.captchaFile)
 	add("GET /static/{name}", http.HandlerFunc(static))
 	add("GET /static/kpopmaxxing/{name...}", http.HandlerFunc(staticKpopmaxxing))
+	add("GET /static/js/{version}/kpopmaxxing/{name...}", http.HandlerFunc(staticKpopmaxxing))
 	add("GET /static/js/{version}/{name}", http.HandlerFunc(static))
 	add("GET /static/icons/{name}", http.HandlerFunc(staticIcon))
 	add("GET /robots.txt", http.HandlerFunc(robots))

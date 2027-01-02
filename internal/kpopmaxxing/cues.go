@@ -2,7 +2,6 @@ package kpopmaxxing
 
 import "math"
 
-// Supported mood tags for the audio cue sheet.
 const (
 	MoodHype   = "hype"
 	MoodWarm   = "warm"
@@ -10,7 +9,6 @@ const (
 	MoodClimax = "climax"
 )
 
-// CueEntry stores exact timing and mood metadata for one slide.
 type CueEntry struct {
 	ID       string    `json:"id"`
 	Preset   string    `json:"preset"`
@@ -72,7 +70,6 @@ func BuildCues(deck SlideDeck) CueSheet {
 				continue
 			}
 			seenBan[key] = true
-			// Ban the winner on every slide through (including) its reveal slide.
 			bans = append(bans, SpoilerBan{
 				Key:              key,
 				RevealSlideID:    sl.ID,

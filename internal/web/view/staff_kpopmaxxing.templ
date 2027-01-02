@@ -104,6 +104,10 @@ templ StaffKpopSeasons(p Page, seasons []store.KpopSeason, message string) {
 				<input name="timezone" value="UTC"/>
 			</label>
 			<label>
+				Deadline (optional, YYYY-MM-DDTHH:MM)
+				<input type="datetime-local" name="deadline_at"/>
+			</label>
+			<label>
 				Min fill (%)
 				<input type="number" name="min_fill" value="85" min="0" max="100"/>
 			</label>
@@ -175,7 +179,7 @@ templ StaffKpopBuilder(p Page, season store.KpopSeason, schemaJSON, message stri
 					<canvas class="kpm-poster-canvas" aria-label="Layout preview"></canvas>
 				</div>
 			</div>
-			<script type="module" src="/static/kpopmaxxing/builder.js"></script>
+			<script type="module" src={ p.KpopScript("builder.js") }></script>
 		</section>
 	}
 }

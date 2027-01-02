@@ -1,11 +1,12 @@
 package kpopmaxxing
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
+	"strings"
 )
 
-// Built-in slide preset identifiers supported by the Wrapped player.
 const (
 	PresetGrid6       = "grid6"
 	PresetVinyl       = "vinyl"
@@ -50,7 +51,6 @@ var builtinPresets = map[string]bool{
 	PresetSummary:     true,
 }
 
-// Slide is one rendered card inside a Wrapped SlideDeck.
 type Slide struct {
 	ID          string         `json:"id"`
 	Preset      string         `json:"preset"`
@@ -64,14 +64,12 @@ type Slide struct {
 	Payload     map[string]any `json:"payload,omitempty"`
 }
 
-// SlideDeck is the ordered deck emitted for a season's Wrapped presentation.
 type SlideDeck struct {
 	SeasonSlug string  `json:"season_slug"`
 	TailSec    float64 `json:"tail_sec"`
 	Slides     []Slide `json:"slides"`
 }
 
-// IsBuiltinPreset reports whether preset is a built-in player preset.
 func IsBuiltinPreset(preset string) bool {
 	return builtinPresets[preset]
 }
@@ -81,12 +79,14 @@ func CustomAdapterPath(seasonSlug, slideID string) string {
 	return fmt.Sprintf("seasons/%s/%s.js", seasonSlug, slideID)
 }
 
-// BuildDeck constructs an ordered SlideDeck from a schema, wrapped result, and slide config.
-func BuildDeck(s SeasonSchema, w WrappedResult, cfg SlidesConfig) (SlideDeck, error) {
+func BuildDeck(s SeasonSchema, w WrappedResult, cfg SlidesConfig, lang string) (SlideDeck, error) {
 	if err := ValidateSchema(s); err != nil {
 		return SlideDeck{}, err
 	}
-	lang := s.DefaultLan
+	lang = strings.TrimSpace(lang)
+	if lang == "" {
+		lang = s.DefaultLang
+	}
 	if lang == "" {
 		lang = "en"
 	}
@@ -150,7 +150,7 @@ func BuildDeck(s SeasonSchema, w WrappedResult, cfg SlidesConfig) (SlideDeck, er
 
 func defaultSlideSpecs(s SeasonSchema) []SlideSpec {
 	specs := []SlideSpec{
-		{ID: "overview", Preset: PresetNumbers, Title: LocalizedText{En: "Year in Numbers"}, Mood: MoodWarm, Enabled: true},
+		{ID: "overview", Preset: PresetNumbers, Title: LocalizedText{En: "Year in Numbers", Ru: "Год в цифрах", Ko: "숫자로 보는 한 해"}, Mood: MoodWarm, Enabled: true},
 	}
 	for _, cat := range s.Categories {
 		for _, n := range cat.Nominations {
@@ -174,12 +174,12 @@ func defaultSlideSpecs(s SeasonSchema) []SlideSpec {
 		}
 	}
 	specs = append(specs,
-		SlideSpec{ID: "agency-board", Preset: PresetAgencies, Title: LocalizedText{En: "Agencies"}, Mood: MoodHype, Enabled: true},
-		SlideSpec{ID: "gen-battle", Preset: PresetGenerations, Title: LocalizedText{En: "Generations"}, Mood: MoodHype, Enabled: true},
-		SlideSpec{ID: "top-fans", Preset: PresetFans, Title: LocalizedText{En: "Biggest Fans"}, Mood: MoodWarm, Enabled: true},
-		SlideSpec{ID: "top-carry", Preset: PresetCarry, Title: LocalizedText{En: "Solo Carry"}, Mood: MoodWarm, Enabled: true},
-		SlideSpec{ID: "taste-matches", Preset: PresetMatches, Title: LocalizedText{En: "Matches"}, Mood: MoodWarm, Enabled: true},
-		SlideSpec{ID: "finale", Preset: PresetSummary, Title: LocalizedText{En: "Summary"}, Mood: MoodClimax, Enabled: true},
+		SlideSpec{ID: "agency-board", Preset: PresetAgencies, Title: LocalizedText{En: "Agencies", Ru: "Агентства", Ko: "소속사"}, Mood: MoodHype, Enabled: true},
+		SlideSpec{ID: "gen-battle", Preset: PresetGenerations, Title: LocalizedText{En: "Generations", Ru: "Поколения", Ko: "세대"}, Mood: MoodHype, Enabled: true},
+		SlideSpec{ID: "top-fans", Preset: PresetFans, Title: LocalizedText{En: "Biggest Fans", Ru: "Главные фанаты", Ko: "최고의 팬"}, Mood: MoodWarm, Enabled: true},
+		SlideSpec{ID: "top-carry", Preset: PresetCarry, Title: LocalizedText{En: "Solo Carry", Ru: "Соло-керри", Ko: "솔로 캐리"}, Mood: MoodWarm, Enabled: true},
+		SlideSpec{ID: "taste-matches", Preset: PresetMatches, Title: LocalizedText{En: "Matches", Ru: "Совпадения", Ko: "취향 매칭"}, Mood: MoodWarm, Enabled: true},
+		SlideSpec{ID: "finale", Preset: PresetSummary, Title: LocalizedText{En: "Summary", Ru: "Итоги", Ko: "요약"}, Mood: MoodClimax, Enabled: true},
 	)
 	return specs
 }
@@ -264,6 +264,62 @@ func slidePayloadAndSpoilers(spec SlideSpec, preset string, w WrappedResult, nom
 		}
 	case PresetGenerations:
 		payload["items"] = w.Generations
+	case PresetFans:
+		type fanItem struct {
+			Nick  string `json:"nick"`
+			Fav   string `json:"fav"`
+			Count int    `json:"count"`
+			Image string `json:"img,omitempty"`
+		}
+		fans := make([]fanItem, 0, len(w.People))
+		for nick, p := range w.People {
+			if p.Fav == "" || p.FavN <= 0 {
+				continue
+			}
+			fans = append(fans, fanItem{Nick: nick, Fav: p.Fav, Count: p.FavN, Image: p.Image})
+		}
+		slices.SortFunc(fans, func(a, b fanItem) int {
+			if a.Count != b.Count {
+				return b.Count - a.Count
+			}
+			return cmp.Compare(a.Nick, b.Nick)
+		})
+		if len(fans) > 6 {
+			fans = fans[:6]
+		}
+		payload["items"] = fans
+	case PresetCarry:
+		type carryItem struct {
+			Nick    string `json:"nick"`
+			Unique  int    `json:"unique"`
+			Answers int    `json:"answers"`
+			Sample  string `json:"sample,omitempty"`
+			Image   string `json:"img,omitempty"`
+		}
+		carries := make([]carryItem, 0, len(w.People))
+		for nick, p := range w.People {
+			if len(p.Own) == 0 && p.Answers == 0 {
+				continue
+			}
+			sample := ""
+			if len(p.Own) > 0 {
+				sample = p.Own[0].Label
+			}
+			carries = append(carries, carryItem{Nick: nick, Unique: len(p.Own), Answers: p.Answers, Sample: sample, Image: p.Image})
+		}
+		slices.SortFunc(carries, func(a, b carryItem) int {
+			if a.Unique != b.Unique {
+				return b.Unique - a.Unique
+			}
+			if a.Answers != b.Answers {
+				return b.Answers - a.Answers
+			}
+			return cmp.Compare(a.Nick, b.Nick)
+		})
+		if len(carries) > 6 {
+			carries = carries[:6]
+		}
+		payload["items"] = carries
 	case PresetMatches:
 		limit := min(6, len(w.Matches))
 		payload["items"] = w.Matches[:limit]

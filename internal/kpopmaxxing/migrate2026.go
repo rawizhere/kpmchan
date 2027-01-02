@@ -58,12 +58,12 @@ func ConvertLegacyBallots(seasonSlug string, forms []LegacyForm) ([]MigratedBall
 // Build2026Schema returns the canonical 2026 SeasonSchema matching categories.json and wrapped.py.
 func Build2026Schema() SeasonSchema {
 	return SeasonSchema{
-		SeasonID:   "2026",
-		Slug:       "2026",
-		Rev:        1,
-		Title:      LocalizedText{En: "kpopmaxxing 2026", Ru: "kpopmaxxing 2026", Ko: "kpopmaxxing 2026"},
-		MinFill:    0,
-		DefaultLan: "en",
+		SeasonID:    "2026",
+		Slug:        "2026",
+		Rev:         1,
+		Title:       LocalizedText{En: "kpopmaxxing 2026", Ru: "kpopmaxxing 2026", Ko: "kpopmaxxing 2026"},
+		MinFill:     0,
+		DefaultLang: "en",
 		Layout: LayoutConfig{
 			Strategy:   LayoutStrategyClassic2026,
 			Width:      6000,

@@ -117,7 +117,10 @@ func serve(ctx context.Context, cfg config.Config, db *store.Store) error {
 		background.Go(func() { bot.Run(ctx) })
 	}
 	background.Go(func() { upkeep(ctx, db, library) })
-	kpopSvc := kpop.NewService(kpop.NewStoreAdapter(db), library, kpop.ServiceOptions{})
+	kpopSvc := kpop.NewService(kpop.NewStoreAdapter(db), library, kpop.ServiceOptions{
+		Enabled:   func() bool { return db.Settings().KpopSyncEnabled },
+		SyncHours: func() int { return db.Settings().KpopSyncHours },
+	})
 	background.Go(func() { kpopSvc.Run(ctx) })
 	calendar := releases.New(db, library)
 	calendar.SetArtistHook(func(id int64) { kpopSvc.EnrichArtist(id) })
@@ -199,6 +202,8 @@ func importKpop2026(ctx context.Context, db *store.Store, path string) error {
 		if err != nil {
 			return err
 		}
+	} else {
+		schema.MinFill = se.MinFill
 	}
 	converted, err := kpopmaxxing.ConvertLegacyBallots(schema.Slug, legacy)
 	if err != nil {
@@ -236,7 +241,12 @@ func importKpop2026(ctx context.Context, db *store.Store, path string) error {
 		}
 		imported++
 	}
-	wrapped, err := kpopmaxxing.ComputeWrapped(schema, ballots, nil, kpopmaxxing.CurationConfig{})
+	kpopSvc := kpop.NewService(kpop.NewStoreAdapter(db), nil, kpop.ServiceOptions{})
+	var lookup kpopmaxxing.CatalogLookup
+	if err := kpopSvc.Reload(ctx); err == nil {
+		lookup = kpop.NewCatalogAdapter(kpopSvc.Catalog())
+	}
+	wrapped, err := kpopmaxxing.ComputeWrapped(schema, ballots, lookup, kpopmaxxing.CurationConfig{})
 	if err != nil {
 		return err
 	}
@@ -245,7 +255,7 @@ func importKpop2026(ctx context.Context, db *store.Store, path string) error {
 	if err != nil {
 		return err
 	}
-	deck, err := kpopmaxxing.BuildDeck(schema, wrapped, kpopmaxxing.SlidesConfig{})
+	deck, err := kpopmaxxing.BuildDeck(schema, wrapped, kpopmaxxing.SlidesConfig{}, "en")
 	if err != nil {
 		return err
 	}

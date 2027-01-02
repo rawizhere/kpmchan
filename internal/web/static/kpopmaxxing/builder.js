@@ -1,7 +1,13 @@
-import { tr } from '../ui.js';
 import { renderPoster } from './poster.js';
 
-// Thin progressive enhancement for the staff schema builder and layout preview.
+const ANSWER_TYPES = ['artist', 'idol', 'release', 'agency', 'text'];
+const LAYOUT_KINDS = ['covers', 'tracks', 'hero', 'wide', 'group', 'card'];
+const SLIDE_PRESETS = [
+  'grid6', 'vinyl', 'sideHero', 'heroBars', 'podium', 'rings', 'board', 'bias',
+  'heroIdol', 'agencies', 'generations', 'versus', 'numbers', 'fans', 'carry',
+  'mainstream', 'taste', 'matches', 'summary',
+];
+
 function el(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -14,6 +20,52 @@ function makeButton(label, onClick) {
   btn.type = 'button';
   btn.addEventListener('click', onClick);
   return btn;
+}
+
+function makeInput(value, placeholder, onInput, type = 'text') {
+  const input = el('input');
+  input.type = type;
+  if (placeholder) input.placeholder = placeholder;
+  input.value = value ?? '';
+  input.addEventListener('input', () => onInput(input.value));
+  return input;
+}
+
+function makeSelect(options, value, onChange, label) {
+  const select = el('select');
+  if (label) select.setAttribute('aria-label', label);
+  options.forEach((opt) => {
+    const o = el('option', '', opt);
+    o.value = opt;
+    select.append(o);
+  });
+  select.value = options.includes(value) ? value : options[0];
+  select.addEventListener('change', () => onChange(select.value));
+  return select;
+}
+
+function ensureLocalized(obj) {
+  if (typeof obj === 'string') return { en: obj, ru: '', ko: '' };
+  return {
+    en: obj?.en || '',
+    ru: obj?.ru || '',
+    ko: obj?.ko || '',
+  };
+}
+
+function defaultNomination(idx) {
+  return {
+    slug: `nom-${idx}`,
+    title: { en: '', ru: '', ko: '' },
+    short_title: { en: '', ru: '', ko: '' },
+    answer_type: 'release',
+    layout_kind: 'covers',
+    slots_count: 1,
+    enabled: true,
+    weight: 1,
+    sentiment: 'positive',
+    slide_preset: 'podium',
+  };
 }
 
 function parseSchema(textarea) {
@@ -50,6 +102,12 @@ function initBuilder() {
   let schema = parseSchema(textarea) || { categories: [] };
   let previewTimer = 0;
 
+  function setStatus(state, text) {
+    if (!statusEl) return;
+    statusEl.dataset.state = state;
+    statusEl.textContent = text;
+  }
+
   function syncText() {
     textarea.value = JSON.stringify(schema, null, 2);
     clearTimeout(previewTimer);
@@ -65,46 +123,87 @@ function initBuilder() {
         body: JSON.stringify(schema),
       });
       if (!res.ok) {
-        if (statusEl) {
-          statusEl.dataset.state = 'error';
-          statusEl.textContent = tr('Не удалось обновить превью схемы.', 'Failed to refresh layout preview.', '레이아웃 미리보기를 갱신하지 못했습니다.');
-        }
+        setStatus('error', 'Failed to refresh layout preview.');
         return;
       }
       const plan = await res.json();
       renderPoster(canvas, plan, {}, {});
-      if (statusEl) {
-        statusEl.dataset.state = 'saved';
-        statusEl.textContent = tr('Превью обновлено.', 'Preview updated.', '미리보기가 갱신되었습니다.');
-      }
+      setStatus('saved', 'Preview updated.');
     } catch {
-      if (statusEl) {
-        statusEl.dataset.state = 'error';
-        statusEl.textContent = tr('Ошибка сети при загрузке превью.', 'Network error loading preview.', '미리보기 로드 중 네트워크 오류가 발생했습니다.');
-      }
+      setStatus('error', 'Network error loading preview.');
     }
   }
 
   function renderNomination(cat, nom, idx) {
-    const row = el('div', 'kpm-nom-row');
-    const slugInput = el('input');
-    slugInput.type = 'text';
-    slugInput.placeholder = tr('код', 'slug', '슬러그');
-    slugInput.value = nom.slug || nom.id || '';
-    slugInput.addEventListener('input', () => {
-      nom.slug = slugInput.value.trim();
-      syncText();
-    });
+    nom.slug = nom.slug || nom.id || `nom-${idx + 1}`;
+    delete nom.id;
+    nom.title = ensureLocalized(nom.title);
+    nom.short_title = ensureLocalized(nom.short_title);
+    nom.answer_type = ANSWER_TYPES.includes(nom.answer_type) ? nom.answer_type : 'release';
+    nom.layout_kind = LAYOUT_KINDS.includes(nom.layout_kind) ? nom.layout_kind : 'covers';
+    nom.slots_count = Math.max(1, Math.min(40, Number(nom.slots_count ?? nom.slots ?? 1) || 1));
+    delete nom.slots;
+    nom.enabled = nom.enabled !== false;
+    nom.weight = Math.max(0, Math.min(1000, Number(nom.weight ?? 1) || 0));
+    nom.sentiment = nom.sentiment || 'positive';
+    nom.slide_preset = SLIDE_PRESETS.includes(nom.slide_preset) ? nom.slide_preset : 'podium';
 
-    const titleInput = el('input');
-    titleInput.type = 'text';
-    titleInput.placeholder = tr('название', 'title', '제목');
-    titleInput.value = typeof nom.title === 'string' ? nom.title : nom.title?.en || '';
-    titleInput.addEventListener('input', () => {
-      if (nom.title && typeof nom.title === 'object') nom.title.en = titleInput.value;
-      else nom.title = { en: titleInput.value };
+    const row = el('div', 'kpm-nom-row');
+    const slugInput = makeInput(nom.slug, 'slug', (v) => {
+      nom.slug = v.trim();
       syncText();
     });
+    const titleEn = makeInput(nom.title.en, 'Title (EN)', (v) => {
+      nom.title.en = v;
+      syncText();
+    });
+    const titleRu = makeInput(nom.title.ru, 'Title (RU)', (v) => {
+      nom.title.ru = v;
+      syncText();
+    });
+    const titleKo = makeInput(nom.title.ko, 'Title (KO)', (v) => {
+      nom.title.ko = v;
+      syncText();
+    });
+    const shortEn = makeInput(nom.short_title.en, 'Short (EN)', (v) => {
+      nom.short_title.en = v;
+      syncText();
+    });
+    const shortRu = makeInput(nom.short_title.ru, 'Short (RU)', (v) => {
+      nom.short_title.ru = v;
+      syncText();
+    });
+    const shortKo = makeInput(nom.short_title.ko, 'Short (KO)', (v) => {
+      nom.short_title.ko = v;
+      syncText();
+    });
+    const answerSel = makeSelect(ANSWER_TYPES, nom.answer_type, (v) => {
+      nom.answer_type = v;
+      syncText();
+    }, 'Answer type');
+    const layoutSel = makeSelect(LAYOUT_KINDS, nom.layout_kind, (v) => {
+      nom.layout_kind = v;
+      syncText();
+    }, 'Layout kind');
+    const slotsInput = makeInput(String(nom.slots_count), 'slots', (v) => {
+      nom.slots_count = Math.max(1, Math.min(40, parseInt(v, 10) || 1));
+      syncText();
+    }, 'number');
+    slotsInput.min = '1';
+    slotsInput.max = '40';
+    slotsInput.setAttribute('aria-label', 'Slots count');
+    const weightInput = makeInput(String(nom.weight), 'weight', (v) => {
+      const parsed = parseInt(v, 10);
+      nom.weight = Number.isNaN(parsed) ? 0 : Math.max(0, Math.min(1000, parsed));
+      syncText();
+    }, 'number');
+    weightInput.min = '0';
+    weightInput.max = '1000';
+    weightInput.setAttribute('aria-label', 'Weight');
+    const presetSel = makeSelect(SLIDE_PRESETS, nom.slide_preset, (v) => {
+      nom.slide_preset = v;
+      syncText();
+    }, 'Slide preset');
 
     const up = makeButton('↑', () => {
       moveItem(cat.nominations, idx, -1);
@@ -122,7 +221,10 @@ function initBuilder() {
       syncText();
     });
 
-    row.append(slugInput, titleInput, up, down, del);
+    row.append(
+      slugInput, titleEn, titleRu, titleKo, shortEn, shortRu, shortKo,
+      answerSel, layoutSel, slotsInput, weightInput, presetSel, up, down, del,
+    );
     return row;
   }
 
@@ -130,21 +232,37 @@ function initBuilder() {
     listWrap.replaceChildren();
     schema.categories.forEach((cat, cIdx) => {
       if (!Array.isArray(cat.nominations)) cat.nominations = [];
+      cat.slug = cat.slug || cat.key || `cat-${cIdx + 1}`;
+      delete cat.key;
+      cat.name = ensureLocalized(cat.name);
+      cat.layout_kind = LAYOUT_KINDS.includes(cat.layout_kind) ? cat.layout_kind : 'covers';
+
       const card = el('div', 'kpm-cat-card');
       const head = el('div', 'kpm-cat-head');
 
-      const nameInput = el('input');
-      nameInput.type = 'text';
-      nameInput.placeholder = tr('категория', 'category', '카테고리');
-      nameInput.value = typeof cat.name === 'string' ? cat.name : cat.name?.en || '';
-      nameInput.addEventListener('input', () => {
-        if (cat.name && typeof cat.name === 'object') cat.name.en = nameInput.value;
-        else cat.name = { en: nameInput.value };
+      const slugInput = makeInput(cat.slug, 'category-slug', (v) => {
+        cat.slug = v.trim();
         syncText();
       });
+      const nameEn = makeInput(cat.name.en, 'Category (EN)', (v) => {
+        cat.name.en = v;
+        syncText();
+      });
+      const nameRu = makeInput(cat.name.ru, 'Category (RU)', (v) => {
+        cat.name.ru = v;
+        syncText();
+      });
+      const nameKo = makeInput(cat.name.ko, 'Category (KO)', (v) => {
+        cat.name.ko = v;
+        syncText();
+      });
+      const layoutSel = makeSelect(LAYOUT_KINDS, cat.layout_kind, (v) => {
+        cat.layout_kind = v;
+        syncText();
+      }, 'Category layout kind');
 
-      const addNom = makeButton(tr('+ Номинация', '+ Nomination', '+ 부문 추가'), () => {
-        cat.nominations.push({ slug: `nom-${cat.nominations.length + 1}`, title: { en: '' }, enabled: true, slots: 1 });
+      const addNom = makeButton('+ Nomination', () => {
+        cat.nominations.push(defaultNomination(cat.nominations.length + 1));
         render();
         syncText();
       });
@@ -158,13 +276,13 @@ function initBuilder() {
         render();
         syncText();
       });
-      const del = makeButton(tr('Удалить', 'Remove', '삭제'), () => {
+      const del = makeButton('Remove', () => {
         schema.categories.splice(cIdx, 1);
         render();
         syncText();
       });
 
-      head.append(nameInput, addNom, up, down, del);
+      head.append(slugInput, nameEn, nameRu, nameKo, layoutSel, addNom, up, down, del);
       card.append(head);
 
       cat.nominations.forEach((nom, nIdx) => {
@@ -175,7 +293,13 @@ function initBuilder() {
   }
 
   addCatBtn?.addEventListener('click', () => {
-    schema.categories.push({ key: `cat-${schema.categories.length + 1}`, name: { en: '' }, nominations: [] });
+    const idx = schema.categories.length + 1;
+    schema.categories.push({
+      slug: `cat-${idx}`,
+      name: { en: '', ru: '', ko: '' },
+      layout_kind: 'covers',
+      nominations: [defaultNomination(1)],
+    });
     render();
     syncText();
   });
@@ -185,10 +309,7 @@ function initBuilder() {
   textarea.addEventListener('change', () => {
     const parsed = parseSchema(textarea);
     if (!parsed) {
-      if (statusEl) {
-        statusEl.dataset.state = 'error';
-        statusEl.textContent = tr('Неверный JSON схемы.', 'Invalid schema JSON.', '잘못된 스키마 JSON입니다.');
-      }
+      setStatus('error', 'Invalid schema JSON.');
       return;
     }
     schema = parsed;

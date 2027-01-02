@@ -86,7 +86,16 @@ const (
 	ScoreRoleTimeline    ScoreRole = "timeline_pick"
 )
 
-// LayoutStrategy selects the poster packing engine.
+type SeasonStatus string
+
+const (
+	StatusDraft     SeasonStatus = "draft"
+	StatusOpen      SeasonStatus = "open"
+	StatusClosed    SeasonStatus = "closed"
+	StatusPublished SeasonStatus = "published"
+	StatusArchived  SeasonStatus = "archived"
+)
+
 type LayoutStrategy string
 
 const (
@@ -94,7 +103,6 @@ const (
 	LayoutStrategyClassic2026 LayoutStrategy = "classic_2026"
 )
 
-// Theme describes poster colors for one selectable visual preset.
 type Theme struct {
 	Slug   string        `json:"slug"`
 	Name   LocalizedText `json:"name"`
@@ -111,7 +119,6 @@ type Theme struct {
 	Light  bool          `json:"light,omitempty"`
 }
 
-// Nomination is a single ballot question inside a category.
 type Nomination struct {
 	Slug         string         `json:"slug"`
 	Title        LocalizedText  `json:"title"`
@@ -140,7 +147,6 @@ type Category struct {
 	Nominations []Nomination  `json:"nominations"`
 }
 
-// LayoutConfig controls poster canvas geometry and packing strategy.
 type LayoutConfig struct {
 	Strategy   LayoutStrategy `json:"strategy"`
 	Width      int            `json:"width,omitempty"`
@@ -163,7 +169,6 @@ type LayoutConfig struct {
 	AuthorPH   LocalizedText  `json:"author_ph,omitempty"`
 }
 
-// SlideSpec defines one slide entry in a season's wrapped deck.
 type SlideSpec struct {
 	ID         string         `json:"id"`
 	Preset     string         `json:"preset"`
@@ -177,14 +182,12 @@ type SlideSpec struct {
 	Options    map[string]any `json:"options,omitempty"`
 }
 
-// SlidesConfig holds ordered slide definitions and per-slide toggles.
 type SlidesConfig struct {
 	Order   []SlideSpec     `json:"order,omitempty"`
 	Enabled map[string]bool `json:"enabled,omitempty"`
 	TailSec float64         `json:"tail_sec,omitempty"`
 }
 
-// MusicConfig controls song ranking and playlist integration for a season.
 type MusicConfig struct {
 	Enabled         bool     `json:"enabled"`
 	TopLimit        int      `json:"top_limit,omitempty"`
@@ -198,22 +201,20 @@ type CurationConfig struct {
 	Events  []string                  `json:"events,omitempty"`
 }
 
-// SeasonSchema is the complete portable definition of one voting season.
 type SeasonSchema struct {
-	SeasonID   string        `json:"season_id"`
-	Slug       string        `json:"slug"`
-	Rev        int           `json:"rev"`
-	Title      LocalizedText `json:"title"`
-	MinFill    int           `json:"min_fill"`
-	DefaultLan string        `json:"default_lang,omitempty"`
-	Themes     []Theme       `json:"themes,omitempty"`
-	Categories []Category    `json:"categories"`
-	Layout     LayoutConfig  `json:"layout"`
-	Slides     SlidesConfig  `json:"slides,omitempty"`
-	Music      MusicConfig   `json:"music,omitempty"`
+	SeasonID    string        `json:"season_id"`
+	Slug        string        `json:"slug"`
+	Rev         int           `json:"rev"`
+	Title       LocalizedText `json:"title"`
+	MinFill     int           `json:"min_fill"`
+	DefaultLang string        `json:"default_lang,omitempty"`
+	Themes      []Theme       `json:"themes,omitempty"`
+	Categories  []Category    `json:"categories"`
+	Layout      LayoutConfig  `json:"layout"`
+	Slides      SlidesConfig  `json:"slides,omitempty"`
+	Music       MusicConfig   `json:"music,omitempty"`
 }
 
-// LocalizedTheme is a Theme resolved to a single language.
 type LocalizedTheme struct {
 	Slug   string `json:"slug"`
 	Name   string `json:"name"`
@@ -230,7 +231,6 @@ type LocalizedTheme struct {
 	Light  bool   `json:"light,omitempty"`
 }
 
-// LocalizedNomination is a Nomination resolved to a single language.
 type LocalizedNomination struct {
 	Slug         string         `json:"slug"`
 	Title        string         `json:"title"`
@@ -251,7 +251,6 @@ type LocalizedNomination struct {
 	Enabled      bool           `json:"enabled"`
 }
 
-// LocalizedCategory is a Category resolved to a single language.
 type LocalizedCategory struct {
 	Slug        string                `json:"slug"`
 	Name        string                `json:"name"`
@@ -259,7 +258,6 @@ type LocalizedCategory struct {
 	Nominations []LocalizedNomination `json:"nominations"`
 }
 
-// LocalizedSchema is a SeasonSchema with every text field resolved for one locale.
 type LocalizedSchema struct {
 	SeasonID   string              `json:"season_id"`
 	Slug       string              `json:"slug"`
@@ -276,7 +274,6 @@ type LocalizedSchema struct {
 
 var slugRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,48}$`)
 
-// ValidateSchema checks structural invariants of a season schema.
 func ValidateSchema(s SeasonSchema) error {
 	if !slugRE.MatchString(s.Slug) {
 		return fmt.Errorf("invalid season slug %q", s.Slug)
@@ -347,13 +344,13 @@ func ValidateSchema(s SeasonSchema) error {
 }
 
 // CanMutate enforces state-gated schema evolution rules from issue #47.
-func CanMutate(prev, next SeasonSchema, status string, answeredSlugs map[string]bool) error {
+func CanMutate(prev, next SeasonSchema, status SeasonStatus, answeredSlugs map[string]bool) error {
 	switch status {
-	case "draft":
+	case StatusDraft:
 		return ValidateSchema(next)
-	case "published", "archived":
+	case StatusPublished, StatusArchived:
 		return fmt.Errorf("season in status %q is read-only", status)
-	case "open", "closed":
+	case StatusOpen, StatusClosed:
 		if err := ValidateSchema(next); err != nil {
 			return err
 		}

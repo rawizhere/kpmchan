@@ -65,7 +65,10 @@ func (cb *circuitBreaker) success(host string) {
 	}
 }
 
-func (cb *circuitBreaker) failure(host string, retryAfter time.Duration) {
+func (cb *circuitBreaker) openFor(host string, d time.Duration) {
+	if d <= 0 {
+		d = cb.cooldown
+	}
 	cb.mu.Lock()
 	defer cb.mu.Unlock()
 	st := cb.hosts[host]
@@ -74,11 +77,18 @@ func (cb *circuitBreaker) failure(host string, retryAfter time.Duration) {
 		cb.hosts[host] = st
 	}
 	st.failures++
-	// Any explicit Retry-After opens the circuit immediately so we respect upstream backoff.
-	if retryAfter > 0 {
-		st.openUntil = cb.now().Add(retryAfter)
-		return
+	st.openUntil = cb.now().Add(d)
+}
+
+func (cb *circuitBreaker) failure(host string) {
+	cb.mu.Lock()
+	defer cb.mu.Unlock()
+	st := cb.hosts[host]
+	if st == nil {
+		st = &hostState{}
+		cb.hosts[host] = st
 	}
+	st.failures++
 	if st.failures >= cb.threshold {
 		st.openUntil = cb.now().Add(cb.cooldown)
 	}

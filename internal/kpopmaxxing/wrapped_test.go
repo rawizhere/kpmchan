@@ -6,7 +6,6 @@ import (
 )
 
 func TestWrappedParity(t *testing.T) {
-	// Verify PlacePoints formula: 100 - 70*place // max(n-1, 1).
 	if got := PlacePoints(0, 1); got != 100 {
 		t.Fatalf("PlacePoints(0,1) = %d, want 100", got)
 	}
@@ -23,7 +22,6 @@ func TestWrappedParity(t *testing.T) {
 		t.Fatalf("PlacePoints(11,12) = %d, want 30", got)
 	}
 
-	// Verify IEEE 754 RoundToEven matches Python round().
 	if got := RoundToEvenInt(12.5); got != 12 {
 		t.Fatalf("RoundToEvenInt(12.5) = %d, want 12", got)
 	}
@@ -31,7 +29,6 @@ func TestWrappedParity(t *testing.T) {
 		t.Fatalf("RoundToEvenInt(13.5) = %d, want 14", got)
 	}
 
-	// Verify NFC + casefold equivalence (decomposed Hangul and German eszett).
 	nfd := "가"
 	nfc := "가"
 	if Squash(nfd) != Squash(nfc) {
@@ -41,7 +38,6 @@ func TestWrappedParity(t *testing.T) {
 		t.Fatalf("casefold mismatch: got %q, want %q", NormalizeText("Straße"), "strasse")
 	}
 
-	// Verify exact scoring rules on a targeted 2026 fixture.
 	schema := Build2026Schema()
 	cat := &StaticCatalog{
 		Groups: map[string]ArtistInfo{
@@ -123,12 +119,10 @@ func TestWrappedParity(t *testing.T) {
 		t.Fatalf("Forms = %d, want 3", res.Forms)
 	}
 
-	// #96: post-deadline avatar image attached to participant.
 	if got := res.People["Alice"].Image; got != "/img/alice.webp" {
 		t.Fatalf("Alice avatar = %q, want /img/alice.webp", got)
 	}
 
-	// #94: solo answer "Karina (aespa)" credits aespa in artist totals and nomination credit.
 	foundGroup := false
 	for _, nm := range res.Nominations {
 		if nm.Slug == "solo" && len(nm.Top) == 1 {
@@ -139,17 +133,14 @@ func TestWrappedParity(t *testing.T) {
 		t.Fatalf("expected solo answer Karina (aespa) to credit aespa")
 	}
 
-	// Negative nominations (flop/loss/shame-year) must NOT grant Artist of the Year points.
 	for _, a := range res.Artists {
 		if a.Name == "BABYMONSTER" {
-			// Only Charlie's group vote (100) + Alice's track #6 vote (round(69*10/100)=7).
 			if a.Points != 107 {
 				t.Fatalf("BABYMONSTER points = %d, want 107 (negative noms excluded)", a.Points)
 			}
 		}
 	}
 
-	// 10-answer pop cutoff: Alice has >=10 known-artist answers, Bob has <10.
 	if res.People["Alice"].Pop == nil {
 		t.Fatalf("expected Alice to have pop score with >=10 known-artist answers")
 	}
@@ -157,7 +148,6 @@ func TestWrappedParity(t *testing.T) {
 		t.Fatalf("expected Bob NOT to have pop score with <10 answers, got %d", *res.People["Bob"].Pop)
 	}
 
-	// Album track expansion adds Kill It at half of album points (50 per voter).
 	foundAlbumTrack := false
 	for _, s := range res.Songs {
 		if s.Name == "Kill It" {
@@ -168,7 +158,6 @@ func TestWrappedParity(t *testing.T) {
 		t.Fatalf("expected album track Kill It with 100 pts / 2 votes")
 	}
 
-	// Closest match (#97) must populate for matched participants in BuildDetails.
 	if len(res.Matches) != 1 || res.Matches[0].Pair != [2]string{"Alice", "Bob"} {
 		t.Fatalf("unexpected matches: %+v", res.Matches)
 	}
@@ -182,13 +171,12 @@ func TestWrappedParity(t *testing.T) {
 		}
 	}
 
-	// Schema mutation lock check: answered slug cannot change answer_type in open status.
 	mutated := CloneSchema(schema, schema.Slug)
 	mutated.Categories[0].Nominations[0].AnswerType = AnswerTypeText
-	if err := CanMutate(schema, mutated, "open", map[string]bool{"albums": true}); err == nil {
+	if err := CanMutate(schema, mutated, StatusOpen, map[string]bool{"albums": true}); err == nil {
 		t.Fatalf("expected CanMutate to reject answer_type change on answered slug")
 	}
-	if err := CanMutate(schema, schema, "published", nil); err == nil {
+	if err := CanMutate(schema, schema, StatusPublished, nil); err == nil {
 		t.Fatalf("expected CanMutate to reject edit in published status")
 	}
 }

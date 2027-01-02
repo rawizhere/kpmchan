@@ -56,7 +56,6 @@ func NewWikidataClient(endpoint, userAgent string, client *http.Client) *Wikidat
 	}
 }
 
-// BuildArtistsSPARQL creates an entity-split SPARQL query with SERVICE wikibase:label last.
 func BuildArtistsSPARQL(qids []string) string {
 	var vals strings.Builder
 	for _, q := range qids {
@@ -109,25 +108,22 @@ func (w *WikidataClient) query(ctx context.Context, sparql string) ([]byte, erro
 	req.Header.Set("User-Agent", w.UserAgent)
 	resp, err := w.client.Do(req)
 	if err != nil {
-		w.breaker.failure(host, 0)
+		w.breaker.failure(host)
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusTooManyRequests {
 		ra := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
-		if ra == 0 {
-			ra = defaultBreakerCooldown
-		}
-		w.breaker.failure(host, ra)
+		w.breaker.openFor(host, ra)
 		return nil, ErrWikidataRateLimit
 	}
 	if resp.StatusCode != http.StatusOK {
-		w.breaker.failure(host, 0)
+		w.breaker.failure(host)
 		return nil, fmt.Errorf("kpop: wikidata status %d", resp.StatusCode)
 	}
 	data, err := readLimited(resp.Body, maxResponseBytes)
 	if err != nil {
-		w.breaker.failure(host, 0)
+		w.breaker.failure(host)
 		return nil, err
 	}
 	w.breaker.success(host)

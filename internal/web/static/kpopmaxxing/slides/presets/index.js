@@ -1,6 +1,5 @@
 import { tr } from '../../../ui.js';
 
-// Built-in Wrapped slide preset adapters rendered strictly via DOM APIs and Web Animations.
 function el(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -151,18 +150,6 @@ function renderBarsList(ctx, payload) {
   items.forEach((item, idx) => ctx.root.append(barRow(ctx, item, idx, maxVal)));
 }
 
-function renderRings(ctx, payload) {
-  renderBarsList(ctx, payload);
-}
-
-function renderBoard(ctx, payload) {
-  renderBarsList(ctx, payload);
-}
-
-function renderBias(ctx, payload) {
-  renderBarsList(ctx, payload);
-}
-
 function renderHeroIdol(ctx, payload) {
   const winner = payload?.winner || itemsOf(payload)[0];
   if (!winner) return;
@@ -225,22 +212,6 @@ function renderNumbers(ctx, payload) {
   ctx.root.append(grid);
 }
 
-function renderFans(ctx, payload) {
-  renderBarsList(ctx, payload);
-}
-
-function renderCarry(ctx, payload) {
-  renderBarsList(ctx, payload);
-}
-
-function renderMainstream(ctx, payload) {
-  renderBarsList(ctx, payload);
-}
-
-function renderTaste(ctx, payload) {
-  renderBarsList(ctx, payload);
-}
-
 function renderMatches(ctx, payload) {
   itemsOf(payload).slice(0, 6).forEach((item, idx) => {
     const pair = Array.isArray(item.pair) ? `${item.pair[0]} × ${item.pair[1]}` : labelFor(item);
@@ -280,25 +251,26 @@ const PRESETS = {
   sideHero: renderSideHero,
   heroBars: renderHeroBars,
   podium: renderPodium,
-  rings: renderRings,
-  board: renderBoard,
-  bias: renderBias,
+  rings: renderBarsList,
+  board: renderBarsList,
+  bias: renderBarsList,
   heroIdol: renderHeroIdol,
   agencies: renderAgencies,
   generations: renderGenerations,
   versus: renderVersus,
   numbers: renderNumbers,
-  fans: renderFans,
-  carry: renderCarry,
-  mainstream: renderMainstream,
-  taste: renderTaste,
+  fans: renderBarsList,
+  carry: renderBarsList,
+  mainstream: renderBarsList,
+  taste: renderBarsList,
   matches: renderMatches,
   summary: renderSummary,
 };
 
 export function renderPreset(name, ctx, payload) {
-  const fn = PRESETS[name] || renderPodium;
-  fn(ctx, payload || {});
+  const key = Object.hasOwn(PRESETS, name) ? name : 'podium';
+  ctx?.root?.classList?.add(`kpm-preset-${key}`);
+  PRESETS[key](ctx, payload || {});
 }
 
 export { PRESETS };

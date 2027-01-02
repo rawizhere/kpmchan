@@ -5,6 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -244,12 +248,32 @@ func (s *Store) SaveBallotState(ctx context.Context, id int64, version int, auth
 	return newVersion, changed, err
 }
 
-func (s *Store) SetBallotExcluded(ctx context.Context, id int64, excluded bool) error {
-	return mustAffect(s.pool.Exec(ctx, `UPDATE kpop_ballots SET excluded = $2, updated_at = now() WHERE id = $1`, id, excluded))
+func (s *Store) SetBallotExcluded(ctx context.Context, by *board.Staff, id int64, excluded bool) error {
+	return s.runTx(ctx, func(tx pgx.Tx) error {
+		if err := mustAffect(tx.Exec(ctx, `UPDATE kpop_ballots SET excluded = $2, updated_at = now() WHERE id = $1`, id, excluded)); err != nil {
+			return err
+		}
+		if by != nil {
+			action := "Ballot included"
+			if excluded {
+				action = "Ballot excluded"
+			}
+			return logAction(ctx, tx, by, action, nil, nil, fmt.Sprintf("ballot: %d", id))
+		}
+		return nil
+	})
 }
 
-func (s *Store) SoftDeleteBallot(ctx context.Context, id int64) error {
-	return mustAffect(s.pool.Exec(ctx, `UPDATE kpop_ballots SET deleted_at = now(), updated_at = now() WHERE id = $1 AND deleted_at IS NULL`, id))
+func (s *Store) SoftDeleteBallot(ctx context.Context, by *board.Staff, id int64) error {
+	return s.runTx(ctx, func(tx pgx.Tx) error {
+		if err := mustAffect(tx.Exec(ctx, `UPDATE kpop_ballots SET deleted_at = now(), updated_at = now() WHERE id = $1 AND deleted_at IS NULL`, id)); err != nil {
+			return err
+		}
+		if by != nil {
+			return logAction(ctx, tx, by, "Ballot deleted", nil, nil, fmt.Sprintf("ballot: %d", id))
+		}
+		return nil
+	})
 }
 
 func (s *Store) SaveBallotPoster(ctx context.Context, id int64, fileID *int64) (int, error) {
@@ -275,9 +299,38 @@ func (s *Store) ListBallotFiles(ctx context.Context, ballotID int64) ([]KpopBall
 	return list[KpopBallotFile](ctx, s.pool, `SELECT ballot_id, slot, file_id, src_url FROM kpop_ballot_files WHERE ballot_id = $1 ORDER BY slot`, ballotID)
 }
 
+var answeredSlotRE = regexp.MustCompile(`-\d+$`)
+
 func (s *Store) AnsweredSlugs(ctx context.Context, seasonID int64) ([]string, error) {
-	return column[string](ctx, s.pool, `SELECT DISTINCT key FROM kpop_ballots, jsonb_object_keys(state) AS key
-		WHERE season_id = $1 AND deleted_at IS NULL AND NOT excluded AND jsonb_typeof(state) = 'object' ORDER BY key`, seasonID)
+	keys, err := column[string](ctx, s.pool, `SELECT DISTINCT e.key FROM kpop_ballots,
+		jsonb_each_text(CASE WHEN jsonb_typeof(state->'texts') = 'object' THEN state->'texts' ELSE '{}'::jsonb END) AS e(key, val)
+		WHERE season_id = $1 AND deleted_at IS NULL AND NOT excluded AND btrim(e.val) <> ''
+		ORDER BY e.key`, seasonID)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]struct{}, len(keys))
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		slug := k
+		for _, suffix := range []string{"-artist", "-name", "-cap", "-note"} {
+			if trimmed, ok := strings.CutSuffix(slug, suffix); ok {
+				slug = trimmed
+				break
+			}
+		}
+		slug = answeredSlotRE.ReplaceAllString(slug, "")
+		if slug == "" {
+			continue
+		}
+		if _, dup := seen[slug]; dup {
+			continue
+		}
+		seen[slug] = struct{}{}
+		out = append(out, slug)
+	}
+	slices.Sort(out)
+	return out, nil
 }
 
 type KpopSeasonMatch struct {

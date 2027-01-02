@@ -26,6 +26,16 @@ func scriptURL() string {
 	if err != nil {
 		panic(err)
 	}
+	err = fs.WalkDir(assets, "static/kpopmaxxing", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || len(path) <= 3 || path[len(path)-3:] != ".js" {
+			return err
+		}
+		names = append(names, path)
+		return nil
+	})
+	if err != nil {
+		panic(err)
+	}
 	h := sha256.New()
 	for _, name := range names {
 		data, err := assets.ReadFile(name)

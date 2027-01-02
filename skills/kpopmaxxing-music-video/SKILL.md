@@ -76,9 +76,17 @@ Run `plan.py` and the render checks (`chk.py`, `sq.py`) before finalizing:
    - True peak: `-1.00 dBFS` ceiling (zero clipping: `clip = 0`). Reference `mix.py` limits to `-1.6 dBFS` before final check so there is headroom for encoding.
    - Check `chk.py` output for half-bar jumps `> 4 dB`, joint steps `> 5 dB`, and squeaks `> 2.5 kHz`.
 
-## 6. Upload Final Audio
+## 6. Archive Master and Upload Web Audio
 
-Upload the final `48 kHz / 24-bit FLAC` (and web-playable derivative if configured) in `/staff/kpopmaxxing/wrapped`. Pabochan stores uploaded audio in `files` and serves it for the Wrapped player.
+Archive the `48 kHz / 24-bit FLAC` master locally or on LXC 108 (`audio-ai`). Because `internal/media` accepts MP3, OGG/Opus, and M4A (not raw FLAC), transcode a web-playable derivative before uploading in `/staff/kpopmaxxing/wrapped`:
+
+```bash
+ffmpeg -i master.flac -c:a libopus -b:a 192k master.ogg
+# or
+ffmpeg -i master.flac -c:a libmp3lame -q:a 0 master.mp3
+```
+
+Pabochan stores the uploaded file in `files` and serves it for the Wrapped player.
 
 ## 7. Headless 9:16 Video Capture (`1080x1920`, 30 fps)
 

@@ -1,7 +1,6 @@
 import { tr } from '../ui.js';
 import { exportPosterWebP, renderPoster } from './poster.js';
 
-// Progressive enhancement for ballot editing, autocomplete, autosave, and poster rendering.
 function readInlineJSON(id) {
   const node = document.getElementById(id);
   if (!node) return null;
@@ -186,7 +185,6 @@ async function initEditor() {
       const res = await fetch(layoutUrl);
       if (res.ok) plan = await res.json();
     } catch {
-      // Poster preview stays hidden if layout fetch fails.
     }
   }
 
@@ -323,6 +321,15 @@ async function initEditor() {
         const body = new FormData();
         body.append('poster', blob, 'poster.webp');
         const res = await fetch(posterUrl, { method: 'POST', body });
+        if (res.status === 409) {
+          conflicted = true;
+          setStatus(
+            statusEl,
+            'conflict',
+            tr('Бюллетень изменён в другой вкладке. Обновите страницу.', 'This ballot was updated elsewhere. Reload the page.', '다른 탭에서 투표가 수정되었습니다. 페이지를 새로고침하세요.'),
+          );
+          return;
+        }
         if (!res.ok) {
           setStatus(statusEl, 'error', tr('Не удалось сохранить постер.', 'Failed to upload poster.', '포스터 업로드에 실패했습니다.'));
           return;

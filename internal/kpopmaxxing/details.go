@@ -2,7 +2,6 @@ package kpopmaxxing
 
 import "sort"
 
-// DetailsNomination is a pre-ranked nomination block for the details HTML and filter UI.
 type DetailsNomination struct {
 	Slug        string        `json:"slug"`
 	Title       string        `json:"title"`
@@ -14,14 +13,12 @@ type DetailsNomination struct {
 	Top         []RankedEntry `json:"top"`
 }
 
-// DetailsGroup bundles nominations belonging to one section on the details page.
 type DetailsGroup struct {
 	Key         string              `json:"key"`
 	Title       string              `json:"title"`
 	Nominations []DetailsNomination `json:"nominations"`
 }
 
-// DetailsPerson is one participant entry for the details filter bar.
 type DetailsPerson struct {
 	Nick         string    `json:"nick"`
 	Answers      int       `json:"answers"`
@@ -47,7 +44,6 @@ type DetailsView struct {
 	Matches []MatchResult   `json:"matches"`
 }
 
-// BuildDetails transforms a WrappedResult into a pre-grouped DetailsView.
 func BuildDetails(_ SeasonSchema, w WrappedResult) DetailsView {
 	groupOrder := make([]string, 0)
 	groupMap := make(map[string]*DetailsGroup)
@@ -82,7 +78,6 @@ func BuildDetails(_ SeasonSchema, w WrappedResult) DetailsView {
 		groups = append(groups, *groupMap[k])
 	}
 
-	// Rule #97: compute each participant's closest match across all pairs.
 	closestPeer := make(map[string]string)
 	closestScore := make(map[string]int)
 	for _, m := range w.Matches {

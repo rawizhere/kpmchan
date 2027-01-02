@@ -6,7 +6,6 @@ import (
 	"strings"
 )
 
-// ArtistInfo is catalog metadata for a group or soloist returned by CatalogLookup.
 type ArtistInfo struct {
 	Key    string `json:"key"`
 	Name   string `json:"name,omitempty"`
@@ -15,7 +14,6 @@ type ArtistInfo struct {
 	Photo  string `json:"photo,omitempty"`
 }
 
-// IdolFacts carries biographical data for the idol passport slide.
 type IdolFacts struct {
 	Born    string `json:"born,omitempty"`
 	Height  int    `json:"height,omitempty"`
@@ -23,20 +21,17 @@ type IdolFacts struct {
 	Country string `json:"country,omitempty"`
 }
 
-// AlbumTrack is one track belonging to an album answer.
 type AlbumTrack struct {
 	Artist string `json:"artist"`
 	Name   string `json:"name"`
 }
 
-// PlayInfo carries cached play count metadata for a song.
 type PlayInfo struct {
 	Plays  int64  `json:"plays"`
 	Source string `json:"source"`
 	Date   string `json:"date"`
 }
 
-// CatalogLookup decouples Wrapped scoring from any database or filesystem backend.
 type CatalogLookup interface {
 	GroupsIn(text string) []ArtistInfo
 	StageGroup(squashedStage string) (groupName string, ok bool)
@@ -65,7 +60,6 @@ type NoteRef struct {
 	Image string `json:"img,omitempty"`
 }
 
-// RankedEntry is one ranked answer inside a NominationResult.
 type RankedEntry struct {
 	Key         string     `json:"key,omitempty"`
 	Name        string     `json:"name"`
@@ -85,7 +79,6 @@ type RankedEntry struct {
 	PlaysDate   string     `json:"plays_date,omitempty"`
 }
 
-// NominationResult holds the ranked answers for one nomination.
 type NominationResult struct {
 	Slug         string        `json:"id"`
 	Category     string        `json:"category"`
@@ -104,13 +97,11 @@ type NominationResult struct {
 	Picks        []string      `json:"picks,omitempty"`
 }
 
-// CatCount pairs a nomination title with a mention or point count.
 type CatCount struct {
 	Title string `json:"title"`
 	Count int    `json:"count"`
 }
 
-// Share records one participant's contribution to an artist or idol.
 type Share struct {
 	Points int        `json:"points"`
 	Cats   []CatCount `json:"cats"`
@@ -149,7 +140,6 @@ type IdolResult struct {
 	Country string           `json:"country,omitempty"`
 }
 
-// PopEntry records an artist name and popularity score.
 type PopEntry struct {
 	Name  string `json:"name"`
 	Score int    `json:"score"`
@@ -161,7 +151,6 @@ type OwnPick struct {
 	Label   string `json:"label"`
 }
 
-// PersonResult summarizes one participant's ballot and taste metrics.
 type PersonResult struct {
 	Answers int        `json:"answers"`
 	Noms    int        `json:"noms"`
@@ -174,13 +163,11 @@ type PersonResult struct {
 	Lo      []PopEntry `json:"lo,omitempty"`
 }
 
-// SumEntry pairs an artist name with its total points inside a group/agency bucket.
 type SumEntry struct {
 	Name   string `json:"name"`
 	Points int    `json:"points"`
 }
 
-// GenerationResult aggregates artists by generation.
 type GenerationResult struct {
 	Gen     int        `json:"gen"`
 	Artists int        `json:"artists"`
@@ -189,7 +176,6 @@ type GenerationResult struct {
 	List    []SumEntry `json:"list"`
 }
 
-// AgencyResult aggregates artists by agency.
 type AgencyResult struct {
 	Name    string     `json:"name"`
 	Image   string     `json:"img,omitempty"`
@@ -200,7 +186,6 @@ type AgencyResult struct {
 	List    []SumEntry `json:"list"`
 }
 
-// MatchResult records taste overlap between two participants.
 type MatchResult struct {
 	Pair   [2]string `json:"pair"`
 	Shared int       `json:"shared"`
@@ -209,7 +194,6 @@ type MatchResult struct {
 	Names  []string  `json:"names"`
 }
 
-// SongResult is one entry in the cross-nomination song ranking.
 type SongResult struct {
 	Key         string     `json:"key"`
 	Artist      string     `json:"artist"`
@@ -224,13 +208,11 @@ type SongResult struct {
 	PlaysDate   string     `json:"plays_date,omitempty"`
 }
 
-// ThemeCount records how many counted ballots selected a theme.
 type ThemeCount struct {
 	Theme string `json:"theme"`
 	Count int    `json:"count"`
 }
 
-// WrappedResult is the complete computed output of a season.
 type WrappedResult struct {
 	Forms       int                     `json:"forms"`
 	MinFill     int                     `json:"min_fill"`
@@ -271,7 +253,7 @@ func ComputeWrapped(s SeasonSchema, ballots []Ballot, cat CatalogLookup, curatio
 	if err := ValidateSchema(s); err != nil {
 		return WrappedResult{}, err
 	}
-	lang := s.DefaultLan
+	lang := s.DefaultLang
 	if lang == "" {
 		lang = "en"
 	}
@@ -605,7 +587,6 @@ func ComputeWrapped(s SeasonSchema, ballots []Ballot, cat CatalogLookup, curatio
 				top = append(top, entry)
 			}
 
-			// Feed songs chart from tracks, titles, and half-weighted album tracks.
 			if n.ScoreRole == ScoreRoleTrackChart || n.ScoreRole == ScoreRoleTitleChart {
 				for _, a := range given {
 					row := songs[a.Key]
@@ -1093,7 +1074,6 @@ func addAvatars(people map[string]PersonResult, ballots []Ballot) {
 	}
 }
 
-// addPopularity sets pop/hi/lo only for participants with at least 10 known-artist answers.
 func addPopularity(people map[string]PersonResult, artists []ArtistResult, cat CatalogLookup) {
 	if cat == nil {
 		return
@@ -1189,7 +1169,6 @@ func matchPeople(answers []Answer, nomMeta map[string]Nomination, artists []Arti
 		return NormalizeText(nicks[i]) < NormalizeText(nicks[j])
 	})
 
-	// Index artist keys and taste keys to dense ints for allocation-free pair intersection.
 	artistIdx := make(map[string]int, len(artists))
 	artistName := make([]string, len(artists))
 	for i, a := range artists {

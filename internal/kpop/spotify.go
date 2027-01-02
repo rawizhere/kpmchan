@@ -91,7 +91,7 @@ func (s *SpotifyClient) token(ctx context.Context) (string, error) {
 	req.SetBasicAuth(s.cfg.ClientID, s.cfg.ClientSecret)
 	resp, err := s.client.Do(req)
 	if err != nil {
-		s.breaker.failure(hostOf(s.cfg.TokenURL), 0)
+		s.breaker.failure(hostOf(s.cfg.TokenURL))
 		return "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -101,14 +101,11 @@ func (s *SpotifyClient) token(ctx context.Context) (string, error) {
 	}
 	if resp.StatusCode == http.StatusTooManyRequests {
 		ra := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
-		if ra == 0 {
-			ra = defaultBreakerCooldown
-		}
-		s.breaker.failure(hostOf(s.cfg.TokenURL), ra)
+		s.breaker.openFor(hostOf(s.cfg.TokenURL), ra)
 		return "", ErrSpotifyQuota
 	}
 	if resp.StatusCode != http.StatusOK {
-		s.breaker.failure(hostOf(s.cfg.TokenURL), 0)
+		s.breaker.failure(hostOf(s.cfg.TokenURL))
 		return "", fmt.Errorf("kpop: spotify token status %d", resp.StatusCode)
 	}
 	var out struct {
@@ -160,7 +157,7 @@ func (s *SpotifyClient) doJSON(ctx context.Context, method, path string, payload
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {
-		s.breaker.failure(host, 0)
+		s.breaker.failure(host)
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -170,14 +167,11 @@ func (s *SpotifyClient) doJSON(ctx context.Context, method, path string, payload
 	}
 	if resp.StatusCode == http.StatusTooManyRequests || bytes.Contains(data, []byte("QUOTA_EXCEEDED")) {
 		ra := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
-		if ra == 0 {
-			ra = defaultBreakerCooldown
-		}
-		s.breaker.failure(host, ra)
+		s.breaker.openFor(host, ra)
 		return nil, ErrSpotifyQuota
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		s.breaker.failure(host, 0)
+		s.breaker.failure(host)
 		return nil, fmt.Errorf("kpop: spotify %s %s status %d", method, path, resp.StatusCode)
 	}
 	s.breaker.success(host)

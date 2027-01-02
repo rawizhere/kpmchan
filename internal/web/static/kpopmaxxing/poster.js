@@ -1,4 +1,3 @@
-// Pure 2D canvas renderer driven strictly by Go-emitted LayoutPlan primitives.
 
 const PALETTE = {
   bg: '#14171b',

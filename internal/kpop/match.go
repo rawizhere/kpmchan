@@ -13,7 +13,6 @@ var (
 	parenRe        = regexp.MustCompile(`^(.+?)\s*\((.+)\)$`)
 )
 
-// shortcut: hand-maintained holding company mapping matching kpopmaxxing.
 var holdings = map[string]string{
 	"bighitmusic":           "HYBE Corporation",
 	"pledisentertainment":   "HYBE Corporation",
@@ -102,6 +101,15 @@ func TrackKey(c *Catalog, artist, title string) string {
 	return Normalize(first) + "|" + Normalize(cleanTitle)
 }
 
+// exactGroupMatch checks the full trimmed name first so groups with literal '&' stay intact.
+func exactGroupMatch(c *Catalog, name string) (*Artist, bool) {
+	a, ok := c.ResolveArtist(name)
+	if !ok {
+		return nil, false
+	}
+	return c.ParentArtist(a), true
+}
+
 // ResolveGroupsIn matches free-text answers to artists, crediting subunits to ParentArtistID.
 func ResolveGroupsIn(c *Catalog, text string) []*Artist {
 	if c == nil {
@@ -111,9 +119,8 @@ func ResolveGroupsIn(c *Catalog, text string) []*Artist {
 	if trimmed == "" {
 		return nil
 	}
-	// Check whole string first so names with "&" like "&TEAM" and "AMPERS&ONE" stay intact.
-	if a, ok := c.ResolveArtist(trimmed); ok {
-		return []*Artist{c.ParentArtist(a)}
+	if a, ok := exactGroupMatch(c, trimmed); ok {
+		return []*Artist{a}
 	}
 	var out []*Artist
 	seen := make(map[int64]struct{}, 4)
@@ -156,7 +163,7 @@ func ResolveGroupsIn(c *Catalog, text string) []*Artist {
 			add(a)
 			continue
 		}
-		if id, ok := c.idolByStage[Normalize(part)]; ok && id.ArtistID != 0 {
+		if id, ok := c.uniqueIdolByStage[Normalize(part)]; ok && id.ArtistID != 0 {
 			if a, ok := c.ArtistByID(id.ArtistID); ok {
 				add(a)
 			}
@@ -193,7 +200,7 @@ func MatchIdol(c *Catalog, stage, group string) (*Idol, bool) {
 		return id, true
 	}
 	if gk == "" {
-		if id, ok := c.idolByStage[sk]; ok {
+		if id, ok := c.uniqueIdolByStage[sk]; ok {
 			return id, true
 		}
 	}

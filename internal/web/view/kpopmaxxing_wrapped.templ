@@ -1,14 +1,14 @@
 package view
 
-templ KpopWrappedPage(p Page, seasonSlug, seasonTitle string) {
+templ KpopWrappedPage(p Page, seasonSlug, seasonTitle string, rev int) {
 	@Layout(p) {
 		<main
 			id="content"
 			class="kpm-wrapped"
 			data-season={ seasonSlug }
-			data-deck-url={ "/kpopmaxxing/" + seasonSlug + "/deck.json" }
-			data-wrapped-url={ "/kpopmaxxing/" + seasonSlug + "/wrapped.json" }
-			data-cues-url={ "/kpopmaxxing/" + seasonSlug + "/cues.json" }
+			data-deck-url={ "/kpopmaxxing/" + seasonSlug + "/deck.json" + kpopVersionQuery(rev) }
+			data-wrapped-url={ "/kpopmaxxing/" + seasonSlug + "/wrapped.json" + kpopVersionQuery(rev) }
+			data-cues-url={ "/kpopmaxxing/" + seasonSlug + "/cues.json" + kpopVersionQuery(rev) }
 			data-details-url={ "/kpopmaxxing/" + seasonSlug + "/details" }
 		>
 			<div id="kpop-wrapped-root" class="kpm-stage">
@@ -21,7 +21,7 @@ templ KpopWrappedPage(p Page, seasonSlug, seasonTitle string) {
 					</p>
 				</section>
 			</div>
-			<script type="module" src="/static/kpopmaxxing/wrapped.js"></script>
+			<script type="module" src={ p.KpopScript("wrapped.js") }></script>
 		</main>
 	}
 }

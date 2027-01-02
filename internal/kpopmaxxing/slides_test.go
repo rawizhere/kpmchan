@@ -24,7 +24,7 @@ func TestSlideDeckAndCues(t *testing.T) {
 			{ID: "summary", Preset: PresetSummary, Title: LocalizedText{En: "Summary"}, Enabled: true},
 		},
 	}
-	deck, err := BuildDeck(schema, w, cfg)
+	deck, err := BuildDeck(schema, w, cfg, "en")
 	if err != nil {
 		t.Fatalf("BuildDeck: %v", err)
 	}
@@ -117,7 +117,7 @@ func TestBallotAndSnapshot(t *testing.T) {
 		t.Fatalf("BuildLayout: %v", err)
 	}
 	details := BuildDetails(schema, w)
-	deck, err := BuildDeck(schema, w, SlidesConfig{})
+	deck, err := BuildDeck(schema, w, SlidesConfig{}, "en")
 	if err != nil {
 		t.Fatalf("BuildDeck: %v", err)
 	}

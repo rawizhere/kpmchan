@@ -783,6 +783,44 @@ func (w *cacheWriter) kinds() map[string]func(context.Context) error {
 			ks.KpopmaxxingHome = !ks.KpopmaxxingHome
 			return db.SaveKpopSettings(ctx, admin, ks)
 		},
+		"kpop seasons": func(ctx context.Context) error {
+			slug := fmt.Sprintf("k%d", w.IntN(1<<30))
+			id, err := db.CreateSeason(ctx, store.KpopSeason{
+				Slug:     slug,
+				Title:    json.RawMessage(`{"en":"Test"}`),
+				Status:   "draft",
+				Timezone: "UTC",
+				MinFill:  85,
+				Schema:   json.RawMessage(`{}`),
+			})
+			if err != nil {
+				return err
+			}
+			se, err := db.SeasonByID(ctx, id)
+			if err != nil {
+				return err
+			}
+			se.MinFill = 70
+			if err := db.UpdateSeason(ctx, se); err != nil {
+				return err
+			}
+			now := time.Now().UTC()
+			if err := db.SetSeasonStatus(ctx, id, "published", &now); err != nil {
+				return err
+			}
+			if err := db.FreezeSeasonSnapshot(ctx, store.KpopSeasonSnapshot{
+				SeasonID:     id,
+				RulesVersion: "rev-1",
+				SchemaJSON:   json.RawMessage(`{}`),
+				LayoutJSON:   json.RawMessage(`{}`),
+				WrappedJSON:  json.RawMessage(`{}`),
+				DetailsJSON:  json.RawMessage(`{}`),
+				CuesJSON:     json.RawMessage(`{}`),
+			}); err != nil {
+				return err
+			}
+			return db.DeleteSeasonSnapshot(ctx, id)
+		},
 	}
 }
 

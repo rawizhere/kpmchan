@@ -12,12 +12,10 @@ import (
 	"github.com/rawizhere/pabochan/internal/store"
 )
 
-// StoreAdapter adapts *store.Store to kpop.Store without adding SQL inside internal/kpop.
 type StoreAdapter struct {
 	db *store.Store
 }
 
-// NewStoreAdapter wraps db as a kpop.Store.
 func NewStoreAdapter(db *store.Store) *StoreAdapter {
 	return &StoreAdapter{db: db}
 }
@@ -170,7 +168,26 @@ func (a *StoreAdapter) SaveEnrichResults(ctx context.Context, results []EnrichRe
 		if res.ManualOverride || res.ArtistID <= 0 {
 			continue
 		}
-		if err := a.db.UpdateKpopArtistEnrichment(ctx, res.ArtistID, res.MusicBrainzID, res.WikidataID, nil, nil, now); err != nil {
+		var gen *int
+		if res.Generation > 0 {
+			g := res.Generation
+			gen = &g
+		}
+		var parentID *int64
+		if res.ParentArtistID > 0 {
+			p := res.ParentArtistID
+			parentID = &p
+		}
+		if err := a.db.UpdateKpopArtistEnrichment(ctx, store.KpopArtistEnrichment{
+			ID:             res.ArtistID,
+			MBID:           res.MusicBrainzID,
+			WikidataID:     res.WikidataID,
+			Aliases:        res.Aliases,
+			Generation:     gen,
+			ParentArtistID: parentID,
+			CompanyRaw:     res.CompanyRaw,
+			EnrichedAt:     now,
+		}); err != nil {
 			return err
 		}
 	}
@@ -328,12 +345,10 @@ func fromStoreArtist(r store.KpopArtist) Artist {
 	}
 }
 
-// CatalogAdapter exposes *Catalog through kpopmaxxing.CatalogLookup.
 type CatalogAdapter struct {
 	cat *Catalog
 }
 
-// NewCatalogAdapter wraps cat as a kpopmaxxing.CatalogLookup.
 func NewCatalogAdapter(cat *Catalog) *CatalogAdapter {
 	return &CatalogAdapter{cat: cat}
 }

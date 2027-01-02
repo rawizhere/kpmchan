@@ -2,6 +2,7 @@ package kpopmaxxing
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -22,10 +23,12 @@ func TestClassic2026Layout(t *testing.T) {
 }
 
 func FuzzLayoutInvariants(f *testing.F) {
-	f.Add(uint8(1), uint8(1), uint8(1))
-	f.Add(uint8(4), uint8(16), uint8(5))
-	f.Add(uint8(12), uint8(40), uint8(10))
-	f.Fuzz(func(t *testing.T, nCats, nNoms, nSlots uint8) {
+	f.Add(uint8(1), uint8(1), uint8(1), uint8(0), uint8(0))
+	f.Add(uint8(4), uint8(16), uint8(5), uint8(1), uint8(2))
+	f.Add(uint8(12), uint8(40), uint8(10), uint8(3), uint8(5))
+	layoutKinds := []LayoutKind{LayoutCard, LayoutCovers, LayoutTracks, LayoutHero, LayoutWide, LayoutGroup}
+	answerTypes := []AnswerType{AnswerTypeArtist, AnswerTypeRelease, AnswerTypeIdol, AnswerTypeAgency, AnswerTypeText}
+	f.Fuzz(func(t *testing.T, nCats, nNoms, nSlots, kindSeed, typeSeed uint8) {
 		cats := int(nCats%12) + 1
 		totalNoms := int(nNoms%40) + 1
 		if totalNoms < cats {
@@ -52,11 +55,13 @@ func FuzzLayoutInvariants(f *testing.F) {
 				Name: LocalizedText{En: fmt.Sprintf("Category %d", c)},
 			}
 			for range take {
+				kind := layoutKinds[(int(kindSeed)+nomIdx)%len(layoutKinds)]
+				atype := answerTypes[(int(typeSeed)+nomIdx)%len(answerTypes)]
 				cat.Nominations = append(cat.Nominations, Nomination{
 					Slug:       fmt.Sprintf("item-%d", nomIdx),
 					Title:      LocalizedText{En: fmt.Sprintf("Item %d", nomIdx)},
-					AnswerType: AnswerTypeArtist,
-					LayoutKind: LayoutCard,
+					AnswerType: atype,
+					LayoutKind: kind,
 					SlotsCount: slots,
 					Enabled:    true,
 				})
@@ -73,10 +78,18 @@ func FuzzLayoutInvariants(f *testing.F) {
 	})
 }
 
+func elementSlotKey(id string) string {
+	for _, s := range []string{"-nb", "-nbox", "-note", "-box", "-cap", "-artist", "-name", "-img", "-bg", "-pos", "-line", "-title", "-cat", "-n"} {
+		if trimmed, ok := strings.CutSuffix(id, s); ok {
+			return trimmed
+		}
+	}
+	return id
+}
+
 func assertLayoutInvariants(t *testing.T, plan LayoutPlan) {
 	t.Helper()
 	seen := make(map[string]bool, len(plan.Elements))
-	var imgs []Element
 	const eps = 1e-6
 	for _, e := range plan.Elements {
 		if seen[e.ID] {
@@ -87,18 +100,25 @@ func assertLayoutInvariants(t *testing.T, plan LayoutPlan) {
 		if x < -eps || y < -eps || w < -eps || h < -eps || x+w > plan.Canvas.Width+eps || y+h > plan.Canvas.Height+eps {
 			t.Fatalf("element %q overflows canvas %+v: rect=%v", e.ID, plan.Canvas, e.Rect)
 		}
-		if e.Kind == "img" {
-			imgs = append(imgs, e)
-		}
 	}
-	for i := range imgs {
-		a := imgs[i].Rect
-		for j := i + 1; j < len(imgs); j++ {
-			b := imgs[j].Rect
+	for i := range plan.Elements {
+		ea := plan.Elements[i]
+		ka := elementSlotKey(ea.ID)
+		a := ea.Rect
+		for j := i + 1; j < len(plan.Elements); j++ {
+			eb := plan.Elements[j]
+			// Sub-elements inside the same slot intentionally layer (e.g. text/badge over image).
+			if ka == elementSlotKey(eb.ID) {
+				continue
+			}
+			if ea.Kind == "line" || eb.Kind == "line" {
+				continue
+			}
+			b := eb.Rect
 			overlapX := a[0] < b[0]+b[2]-eps && b[0] < a[0]+a[2]-eps
 			overlapY := a[1] < b[1]+b[3]-eps && b[1] < a[1]+a[3]-eps
 			if overlapX && overlapY {
-				t.Fatalf("image elements %q (%v) and %q (%v) overlap", imgs[i].ID, a, imgs[j].ID, b)
+				t.Fatalf("elements %q (%v) and %q (%v) overlap", ea.ID, a, eb.ID, b)
 			}
 		}
 	}

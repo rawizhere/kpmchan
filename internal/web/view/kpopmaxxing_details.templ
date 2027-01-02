@@ -13,7 +13,7 @@ type KpopDetailsFilter struct {
 	Query  string
 }
 
-templ KpopDetailsPage(p Page, seasonSlug, seasonTitle string, data kpopmaxxing.DetailsView, filter KpopDetailsFilter) {
+templ KpopDetailsPage(p Page, seasonSlug, seasonTitle string, rev int, data kpopmaxxing.DetailsView, filter KpopDetailsFilter) {
 	@Layout(p) {
 		<div class="banner">
 			<h1>{ seasonTitle } — { tr(ctx, "Details") }</h1>
@@ -26,7 +26,7 @@ templ KpopDetailsPage(p Page, seasonSlug, seasonTitle string, data kpopmaxxing.D
 			id="content"
 			class="kpm-details"
 			data-season={ seasonSlug }
-			data-details-url={ "/kpopmaxxing/" + seasonSlug + "/details.json" }
+			data-details-url={ "/kpopmaxxing/" + seasonSlug + "/details.json" + kpopVersionQuery(rev) }
 		>
 			<form method="get" action={ templ.SafeURL("/kpopmaxxing/" + seasonSlug + "/details") } class="panel kpm-filters">
 				<label>
@@ -80,7 +80,7 @@ templ KpopDetailsPage(p Page, seasonSlug, seasonTitle string, data kpopmaxxing.D
 												if entry.Artist != "" && entry.Artist != entry.Name {
 													<span>— { entry.Artist }</span>
 												}
-												<small>({ fmt.Sprintf("%d", entry.Points) } pts, { fmt.Sprintf("%d", entry.Votes) } votes)</small>
+												<small>({ fmt.Sprintf("%d", entry.Points) } { tr(ctx, "pts") }, { fmt.Sprintf("%d", entry.Votes) } { tr(ctx, "votes") })</small>
 											</li>
 										}
 									</ol>
@@ -106,7 +106,7 @@ templ KpopDetailsPage(p Page, seasonSlug, seasonTitle string, data kpopmaxxing.D
 					</section>
 				}
 			</div>
-			<script type="module" src="/static/kpopmaxxing/details.js"></script>
+			<script type="module" src={ p.KpopScript("details.js") }></script>
 		</main>
 	}
 }

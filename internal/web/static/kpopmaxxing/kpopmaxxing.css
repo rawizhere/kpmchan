@@ -242,7 +242,6 @@
   text-align: center;
 }
 
-/* Wrapped 9:16 presentation stage. */
 .kpm-wrapped {
   display: flex;
   flex-direction: column;
@@ -347,7 +346,6 @@
   gap: 0.5rem;
 }
 
-/* Preset layout primitives. */
 .kpm-p-grid6 {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -502,7 +500,6 @@
   color: rgba(255, 255, 255, 0.7);
 }
 
-/* Staff builder. */
 .kpm-builder-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(18rem, 26rem);

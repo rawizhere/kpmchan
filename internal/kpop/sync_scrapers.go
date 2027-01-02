@@ -334,22 +334,22 @@ func getWithBreaker(ctx context.Context, client *http.Client, cb *circuitBreaker
 	req.Header.Set("User-Agent", defaultUserAgent)
 	resp, err := client.Do(req)
 	if err != nil {
-		cb.failure(host, 0)
+		cb.failure(host)
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusTooManyRequests {
 		ra := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
-		cb.failure(host, max(ra, defaultBreakerCooldown))
+		cb.openFor(host, ra)
 		return nil, fmt.Errorf("kpop: %s status 429", label)
 	}
 	if resp.StatusCode != http.StatusOK {
-		cb.failure(host, 0)
+		cb.failure(host)
 		return nil, fmt.Errorf("kpop: %s status %d", label, resp.StatusCode)
 	}
 	data, err := readLimited(resp.Body, maxResponseBytes)
 	if err != nil {
-		cb.failure(host, 0)
+		cb.failure(host)
 		return nil, err
 	}
 	cb.success(host)

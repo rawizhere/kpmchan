@@ -1,4 +1,3 @@
-// Package kpop holds the shared K-pop knowledge base, catalog search, and sync clients.
 package kpop
 
 import (
@@ -7,7 +6,6 @@ import (
 )
 
 const (
-	// Source tiers in priority order: manual > wikidata > musicbrainz > kastden > kprofiles.
 	SourceManual      = "manual"
 	SourceWikidata    = "wikidata"
 	SourceMusicBrainz = "musicbrainz"
@@ -114,6 +112,10 @@ type EnrichResult struct {
 	ArtistID       int64
 	Name           string
 	NameKO         string
+	Aliases        []string
+	Generation     int
+	ParentArtistID int64
+	CompanyRaw     string
 	DebutDate      string
 	DisbandedDate  string
 	Fandom         string
@@ -146,7 +148,6 @@ type Snapshot struct {
 	Tracks   []Track
 }
 
-// Store is the storage contract needed by Service.
 type Store interface {
 	LoadCatalog(ctx context.Context) (Snapshot, error)
 	GetArtistsByIDs(ctx context.Context, ids []int64) ([]Artist, error)
@@ -162,25 +163,6 @@ type CoverStore interface {
 	SaveCover(ctx context.Context, src []byte) (string, error)
 }
 
-// YouTubeLookup mirrors rooms.Lookup for optional metadata lookups.
 type YouTubeLookup interface {
 	Search(ctx context.Context, query string) ([]string, error)
-}
-
-// SourcePriority ranks data sources; higher wins unless manual_override is set.
-func SourcePriority(source string) int {
-	switch source {
-	case SourceManual:
-		return 100
-	case SourceWikidata:
-		return 80
-	case SourceMusicBrainz:
-		return 70
-	case SourceKastden:
-		return 50
-	case SourceKprofiles:
-		return 40
-	default:
-		return 0
-	}
 }

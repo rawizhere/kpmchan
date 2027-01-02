@@ -53,6 +53,28 @@ func (s *Server) staffKpopSeasons(w http.ResponseWriter, r *http.Request, v *vis
 	return s.show(w, r, http.StatusOK, view.StaffKpopSeasons(s.page(v, "Kpopmaxxing seasons"), seasons, ""))
 }
 
+func parseDeadline(raw, tz string) (*time.Time, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		u := t.UTC()
+		return &u, nil
+	}
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		loc = time.UTC
+	}
+	for _, layout := range []string{"2006-01-02T15:04", "2006-01-02 15:04", "2006-01-02"} {
+		if t, err := time.ParseInLocation(layout, raw, loc); err == nil {
+			u := t.UTC()
+			return &u, nil
+		}
+	}
+	return nil, board.Invalid("Invalid deadline date format.")
+}
+
 func (s *Server) staffKpopCreateSeason(w http.ResponseWriter, r *http.Request, v *visitor) error {
 	if err := r.ParseForm(); err != nil {
 		return err
@@ -74,6 +96,10 @@ func (s *Server) staffKpopCreateSeason(w http.ResponseWriter, r *http.Request, v
 	if tz == "" {
 		tz = "UTC"
 	}
+	deadline, err := parseDeadline(r.PostForm.Get("deadline_at"), tz)
+	if err != nil {
+		return err
+	}
 	minFill, _ := strconv.Atoi(r.PostForm.Get("min_fill"))
 	if minFill <= 0 {
 		minFill = 85
@@ -90,13 +116,14 @@ func (s *Server) staffKpopCreateSeason(w http.ResponseWriter, r *http.Request, v
 		sc = kpopmaxxing.SeasonSchema{Slug: slug, Title: title, Rev: 1, MinFill: minFill}
 	}
 	schemaRaw, _ := json.Marshal(sc)
-	_, err := s.Store.CreateSeason(r.Context(), store.KpopSeason{
-		Slug:     slug,
-		Title:    titleRaw,
-		Status:   "draft",
-		Timezone: tz,
-		MinFill:  minFill,
-		Schema:   schemaRaw,
+	_, err = s.Store.CreateSeason(r.Context(), store.KpopSeason{
+		Slug:       slug,
+		Title:      titleRaw,
+		Status:     "draft",
+		DeadlineAt: deadline,
+		Timezone:   tz,
+		MinFill:    minFill,
+		Schema:     schemaRaw,
 	})
 	if err != nil {
 		seasons, _ := s.Store.ListSeasons(r.Context())
@@ -165,7 +192,12 @@ func (s *Server) freezeSeason(r *http.Request, se store.KpopSeason) error {
 	if err != nil {
 		return err
 	}
-	s.kpopCache.set(se.Slug, snap)
+	// Only published snapshots may enter the public cache.
+	if se.Status == "published" {
+		s.kpopCache.set(se.Slug, snap)
+	} else {
+		s.kpopCache.clear(se.Slug)
+	}
 	return nil
 }
 
@@ -217,15 +249,20 @@ func (s *Server) staffKpopSaveBuilder(w http.ResponseWriter, r *http.Request, v 
 		answered[sl] = true
 	}
 	prev := decodeSeasonSchema(se)
-	if err := kpopmaxxing.CanMutate(prev, next, se.Status, answered); err != nil {
+	if err := kpopmaxxing.CanMutate(prev, next, kpopmaxxing.SeasonStatus(se.Status), answered); err != nil {
 		if wantsJSON(r) {
 			writeJSON(w, r, http.StatusConflict, map[string]string{"error": err.Error()})
 			return nil
 		}
 		return s.show(w, r, http.StatusConflict, view.StaffKpopBuilder(s.page(v, "Kpopmaxxing builder"), se, string(raw), err.Error()))
 	}
-	se.Schema = raw
-	se.SchemaRev++
+	next.Rev = se.SchemaRev + 1
+	updated, err := json.Marshal(next)
+	if err != nil {
+		return err
+	}
+	se.Schema = updated
+	se.SchemaRev = next.Rev
 	if err := s.Store.UpdateSeason(r.Context(), se); err != nil {
 		return err
 	}
@@ -265,7 +302,7 @@ func (s *Server) staffKpopBallots(w http.ResponseWriter, r *http.Request, v *vis
 	return s.show(w, r, http.StatusOK, view.StaffKpopBallots(s.page(v, "Kpopmaxxing ballots"), se, ballots, prettyJSON(se.Curations), ""))
 }
 
-func (s *Server) staffKpopBallotAction(w http.ResponseWriter, r *http.Request, _ *visitor) error {
+func (s *Server) staffKpopBallotAction(w http.ResponseWriter, r *http.Request, v *visitor) error {
 	id, err := pathID(r, "id")
 	if err != nil {
 		return err
@@ -273,11 +310,11 @@ func (s *Server) staffKpopBallotAction(w http.ResponseWriter, r *http.Request, _
 	season := r.PostFormValue("season")
 	switch r.PostFormValue("action") {
 	case "exclude":
-		err = s.Store.SetBallotExcluded(r.Context(), id, true)
+		err = s.Store.SetBallotExcluded(r.Context(), v.staff, id, true)
 	case "restore":
-		err = s.Store.SetBallotExcluded(r.Context(), id, false)
+		err = s.Store.SetBallotExcluded(r.Context(), v.staff, id, false)
 	case "delete":
-		err = s.Store.SoftDeleteBallot(r.Context(), id)
+		err = s.Store.SoftDeleteBallot(r.Context(), v.staff, id)
 	default:
 		return board.Invalid("Unknown ballot action.")
 	}
@@ -334,11 +371,12 @@ func (s *Server) staffKpopPublishWrapped(w http.ResponseWriter, r *http.Request,
 	if err != nil {
 		return err
 	}
-	if err := s.freezeSeason(r, se); err != nil {
-		return err
-	}
 	now := time.Now().UTC()
 	if err := s.Store.SetSeasonStatus(r.Context(), se.ID, "published", &now); err != nil {
+		return err
+	}
+	se.Status = "published"
+	if err := s.freezeSeason(r, se); err != nil {
 		return err
 	}
 	return seeOther(w, r, "/staff/kpopmaxxing/wrapped?season="+se.Slug)
@@ -367,7 +405,22 @@ func (s *Server) staffKpopUploadAudio(w http.ResponseWriter, r *http.Request, _ 
 		return err
 	}
 	defer staged.Discard()
-	if _, err := s.Store.SaveFile(r.Context(), staged.File, staged.Keep); err != nil {
+	fileID, err := s.Store.SaveFile(r.Context(), staged.File, staged.Keep)
+	if err != nil {
+		return err
+	}
+	musicCfg := make(map[string]any)
+	if len(se.MusicConfig) > 0 {
+		_ = json.Unmarshal(se.MusicConfig, &musicCfg)
+	}
+	musicCfg["audio_file_id"] = fileID
+	musicCfg["audio_url"] = "/media/" + staged.File.SourceName()
+	raw, err := json.Marshal(musicCfg)
+	if err != nil {
+		return err
+	}
+	se.MusicConfig = raw
+	if err := s.Store.UpdateSeason(r.Context(), se); err != nil {
 		return err
 	}
 	return seeOther(w, r, "/staff/kpopmaxxing/wrapped?season="+se.Slug)
@@ -407,7 +460,14 @@ func (s *Server) staffKpopOverridePlays(w http.ResponseWriter, r *http.Request, 
 		return board.Invalid("Enter a valid play count.")
 	}
 	today := time.Now().UTC().Format(time.DateOnly)
-	if err := s.Store.UpdateTrackPlays(r.Context(), key, &plays, "ok", "manual", today, "", nil); err != nil {
+	if err := s.Store.UpdateTrackPlays(r.Context(), store.TrackPlaysUpdate{
+		SongKey:        key,
+		Plays:          &plays,
+		Status:         "ok",
+		Source:         "manual",
+		Date:           today,
+		ManualOverride: true,
+	}); err != nil {
 		return err
 	}
 	return seeOther(w, r, "/staff/kpopmaxxing/catalog")

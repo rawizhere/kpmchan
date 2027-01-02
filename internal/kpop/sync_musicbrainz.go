@@ -66,6 +66,27 @@ func (m *MusicBrainzClient) LookupArtist(ctx context.Context, mbid string) (Musi
 	return ParseMusicBrainzArtist(data)
 }
 
+// SearchArtistByName searches MusicBrainz artists by name and returns the top match's MBID.
+func (m *MusicBrainzClient) SearchArtistByName(ctx context.Context, name string) (string, error) {
+	q := url.Values{"query": {`artist:"` + strings.TrimSpace(name) + `"`}, "fmt": {"json"}, "limit": {"1"}}
+	data, err := m.get(ctx, "/artist/?"+q.Encode())
+	if err != nil {
+		return "", err
+	}
+	var resp struct {
+		Artists []struct {
+			ID string `json:"id"`
+		} `json:"artists"`
+	}
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return "", err
+	}
+	if len(resp.Artists) == 0 {
+		return "", nil
+	}
+	return resp.Artists[0].ID, nil
+}
+
 func (m *MusicBrainzClient) get(ctx context.Context, path string) ([]byte, error) {
 	host := hostOf(m.BaseURL)
 	if err := m.breaker.allow(host); err != nil {
@@ -82,22 +103,22 @@ func (m *MusicBrainzClient) get(ctx context.Context, path string) ([]byte, error
 	req.Header.Set("Accept", "application/json")
 	resp, err := m.client.Do(req)
 	if err != nil {
-		m.breaker.failure(host, 0)
+		m.breaker.failure(host)
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusTooManyRequests {
 		ra := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
-		m.breaker.failure(host, max(ra, defaultBreakerCooldown))
+		m.breaker.openFor(host, ra)
 		return nil, fmt.Errorf("kpop: musicbrainz status 429")
 	}
 	if resp.StatusCode != http.StatusOK {
-		m.breaker.failure(host, 0)
+		m.breaker.failure(host)
 		return nil, fmt.Errorf("kpop: musicbrainz status %d", resp.StatusCode)
 	}
 	data, err := readLimited(resp.Body, maxResponseBytes)
 	if err != nil {
-		m.breaker.failure(host, 0)
+		m.breaker.failure(host)
 		return nil, err
 	}
 	m.breaker.success(host)

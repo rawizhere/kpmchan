@@ -80,13 +80,11 @@ func TestBallotCASAndCascade(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Same state_hash skips version bump.
 	ver, changed, err := s.SaveBallotState(ctx, b.ID, b.Version, "anon", state1, hash1[:])
 	if err != nil || changed || ver != b.Version {
 		t.Fatalf("same hash: ver=%d changed=%v err=%v", ver, changed, err)
 	}
 
-	// New state increments version.
 	state2 := json.RawMessage(`{"soty":"song-b","aoty":"alb-1"}`)
 	hash2 := sha256.Sum256(state2)
 	ver, changed, err = s.SaveBallotState(ctx, b.ID, b.Version, "anon2", state2, hash2[:])
@@ -94,18 +92,15 @@ func TestBallotCASAndCascade(t *testing.T) {
 		t.Fatalf("new state: ver=%d changed=%v err=%v", ver, changed, err)
 	}
 
-	// Stale version returns ErrBallotConflict.
 	if _, _, err := s.SaveBallotState(ctx, b.ID, b.Version, "stale", state1, hash1[:]); !errors.Is(err, store.ErrBallotConflict) {
 		t.Fatalf("expected ErrBallotConflict, got %v", err)
 	}
 
-	// AnsweredSlugs returns distinct top-level keys.
 	slugs, err := s.AnsweredSlugs(ctx, seasonID)
 	if err != nil || len(slugs) != 2 || slugs[0] != "aoty" || slugs[1] != "soty" {
 		t.Fatalf("answered slugs: %v %v", slugs, err)
 	}
 
-	// Referenced file is cascaded out of kpop_ballot_files when ballot is deleted.
 	fID := saveFile(t, s, "ballot-img")
 	if err := s.PutBallotFile(ctx, b.ID, "avatar", fID, "https://example.com/a.jpg"); err != nil {
 		t.Fatal(err)

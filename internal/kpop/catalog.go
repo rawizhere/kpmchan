@@ -92,7 +92,7 @@ func Generation(debut string) int {
 type searchEntry struct {
 	key  string
 	hit  SearchHit
-	rank int // lower wins ties (e.g. active before disbanded)
+	rank int
 }
 
 // Catalog is an immutable in-memory snapshot optimized for allocation-light autocomplete.
@@ -108,15 +108,15 @@ type Catalog struct {
 	mvEntries     []searchEntry
 	agencyEntries []searchEntry
 
-	artistByKey   map[string]*Artist
-	artistByID    map[int64]*Artist
-	idolByKey     map[string]*Idol
-	idolByStage   map[string]*Idol // unique stage names only
-	idolByPair    map[idolPair]*Idol
-	agencyByKey   map[string]*Agency
-	mvByTrackKey  map[string]*MV
-	trackByKey    map[string]*Track
-	artistByAlias map[string]*Artist
+	artistByKey       map[string]*Artist
+	artistByID        map[int64]*Artist
+	idolByKey         map[string]*Idol
+	uniqueIdolByStage map[string]*Idol
+	idolByPair        map[idolPair]*Idol
+	agencyByKey       map[string]*Agency
+	mvByTrackKey      map[string]*MV
+	trackByKey        map[string]*Track
+	artistByAlias     map[string]*Artist
 }
 
 type idolPair struct {
@@ -152,19 +152,15 @@ func NewCatalog(snap Snapshot) *Catalog {
 		}
 	}
 
-	// Active artists win key clashes over disbanded ones.
 	artistOrder := make([]int, len(c.artists))
 	for i := range artistOrder {
 		artistOrder[i] = i
 	}
 	slices.SortStableFunc(artistOrder, func(i, j int) int {
-		di := c.artists[i].DisbandedDate != ""
-		dj := c.artists[j].DisbandedDate != ""
-		if di != dj {
-			if di {
-				return 1
-			}
-			return -1
+		pi := artistPriority(c.artists[i])
+		pj := artistPriority(c.artists[j])
+		if pi != pj {
+			return pi - pj
 		}
 		return strings.Compare(c.artists[i].Name, c.artists[j].Name)
 	})
@@ -172,10 +168,7 @@ func NewCatalog(snap Snapshot) *Catalog {
 	c.artistEntries = make([]searchEntry, 0, len(c.artists)*2)
 	for _, idx := range artistOrder {
 		a := &c.artists[idx]
-		rank := 0
-		if a.DisbandedDate != "" {
-			rank = 1
-		}
+		rank := artistPriority(*a)
 		hit := SearchHit{
 			Kind:      "artist",
 			ID:        a.ID,
@@ -261,10 +254,10 @@ func NewCatalog(snap Snapshot) *Catalog {
 			}
 		}
 	}
-	c.idolByStage = make(map[string]*Idol, len(stageCounts))
+	c.uniqueIdolByStage = make(map[string]*Idol, len(stageCounts))
 	for k, n := range stageCounts {
 		if n == 1 {
-			c.idolByStage[k] = stageOwner[k]
+			c.uniqueIdolByStage[k] = stageOwner[k]
 		}
 	}
 	sortEntries(c.idolEntries)
@@ -352,6 +345,13 @@ func NewCatalog(snap Snapshot) *Catalog {
 	return c
 }
 
+func artistPriority(a Artist) int {
+	if a.DisbandedDate != "" {
+		return 1
+	}
+	return 0
+}
+
 func sortEntries(entries []searchEntry) {
 	slices.SortFunc(entries, func(a, b searchEntry) int {
 		if a.key != b.key {
@@ -390,7 +390,6 @@ func searchEntries(entries []searchEntry, q string, limit int) []SearchHit {
 		return nil
 	}
 	out := make([]SearchHit, 0, limit)
-	// Binary search lands at the first key >= nq so prefix hits require no full scan.
 	start, _ := slices.BinarySearchFunc(entries, nq, func(e searchEntry, target string) int {
 		return strings.Compare(e.key, target)
 	})

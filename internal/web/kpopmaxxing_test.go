@@ -22,7 +22,7 @@ func TestKpopmaxxingSnapshotArtifactAndETag(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deck, err := kpopmaxxing.BuildDeck(sc, wrapped, kpopmaxxing.SlidesConfig{})
+	deck, err := kpopmaxxing.BuildDeck(sc, wrapped, kpopmaxxing.SlidesConfig{}, "en")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func BenchmarkServePublishedWrapped(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	deck, err := kpopmaxxing.BuildDeck(sc, wrapped, kpopmaxxing.SlidesConfig{})
+	deck, err := kpopmaxxing.BuildDeck(sc, wrapped, kpopmaxxing.SlidesConfig{}, "en")
 	if err != nil {
 		b.Fatal(err)
 	}

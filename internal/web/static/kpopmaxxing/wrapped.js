@@ -1,7 +1,6 @@
 import { tr } from '../ui.js';
 import { renderPreset } from './slides/presets/index.js';
 
-// 60 fps Wrapped slide player with deterministic stepping for headless video capture.
 function readInlineDeck() {
   const node = document.getElementById('kpm-wrapped-data');
   if (!node) return null;
@@ -37,14 +36,32 @@ function preloadSlideImages(slide, cache) {
   }
 }
 
+function isModuleNotFoundError(err) {
+  if (!err) return false;
+  if (err.code === 'ERR_MODULE_NOT_FOUND') return true;
+  if (!(err instanceof TypeError)) return false;
+  const msg = String(err.message || '');
+  return /failed to fetch dynamically imported module|error loading dynamically imported module|importing a module script failed|cannot find module|404/i.test(msg);
+}
+
 async function resolveRenderer(deck, slide) {
-  const slug = deck?.season_slug || '';
-  if (slug && slide?.id) {
+  const adapter = typeof slide?.adapter === 'string' ? slide.adapter.trim() : '';
+  if (adapter) {
+    const modPath = adapter.startsWith('./') ? adapter : `./slides/${adapter.replace(/^\/+/, '')}`;
     try {
-      const mod = await import(`./slides/seasons/${encodeURIComponent(slug)}/${encodeURIComponent(slide.id)}.js`);
+      const mod = await import(modPath);
       if (typeof mod?.render === 'function') return mod.render;
-    } catch {
-      // Fall back to built-in preset when no custom season adapter exists.
+      console.error(`[kpopmaxxing] custom adapter ${modPath} does not export render()`);
+    } catch (err) {
+      if (!isModuleNotFoundError(err)) {
+        console.error(`[kpopmaxxing] custom adapter ${modPath} failed to load:`, err);
+        return (ctx) => {
+          const msg = document.createElement('div');
+          msg.className = 'kpm-slide-error';
+          msg.textContent = tr('Ошибка загрузки слайда.', 'Failed to load custom slide.', '커스텀 슬라이드를 불러오지 못했습니다.');
+          ctx.mount(msg);
+        };
+      }
     }
   }
   return (ctx, payload) => renderPreset(slide?.preset || 'podium', ctx, payload);
@@ -175,7 +192,25 @@ async function initWrapped() {
     const renderer = await resolveRenderer(deck, slide);
     if (token !== renderToken) return;
 
-    renderer({ root: body, slide, deck, subCues: slide.sub_cues_ms || [] }, slide.payload || {});
+    // Keep slide chrome and progress bar intact when custom slides call ctx.mount(node).
+    const ctx = {
+      root: body,
+      slide,
+      deck,
+      subCues: slide.sub_cues_ms || [],
+      mount: (node) => {
+        body.replaceChildren(node);
+      },
+    };
+    try {
+      renderer(ctx, slide.payload || {});
+    } catch (err) {
+      console.error(`[kpopmaxxing] slide ${slide.id} render error:`, err);
+      const msg = document.createElement('div');
+      msg.className = 'kpm-slide-error';
+      msg.textContent = tr('Ошибка отображения слайда.', 'Failed to render slide.', '슬라이드를 표시하지 못했습니다.');
+      ctx.mount(msg);
+    }
     host.replaceChildren(card);
     card.animate?.(
       [
@@ -271,7 +306,10 @@ async function initWrapped() {
   updatePlayLabel();
   seek(0);
   rafId = requestAnimationFrame(tick);
-  window.addEventListener('pagehide', () => cancelAnimationFrame(rafId));
+  window.addEventListener('pagehide', () => {
+    cancelAnimationFrame(rafId);
+    audio?.pause();
+  });
 }
 
 initWrapped();

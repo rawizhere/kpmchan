@@ -67,22 +67,22 @@ func (k *KworbProvider) FetchChart(ctx context.Context) ([]ArtistPlay, error) {
 	req.Header.Set("User-Agent", defaultUserAgent)
 	resp, err := k.client.Do(req)
 	if err != nil {
-		k.breaker.failure(host, 0)
+		k.breaker.failure(host)
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusTooManyRequests {
 		ra := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
-		k.breaker.failure(host, max(ra, defaultBreakerCooldown))
+		k.breaker.openFor(host, ra)
 		return nil, fmt.Errorf("kpop: kworb status 429")
 	}
 	if resp.StatusCode != http.StatusOK {
-		k.breaker.failure(host, 0)
+		k.breaker.failure(host)
 		return nil, fmt.Errorf("kpop: kworb status %d", resp.StatusCode)
 	}
 	data, err := readLimited(resp.Body, maxResponseBytes)
 	if err != nil {
-		k.breaker.failure(host, 0)
+		k.breaker.failure(host)
 		return nil, err
 	}
 	k.breaker.success(host)
@@ -155,22 +155,22 @@ func (s *StreamCloutProvider) FetchChart(ctx context.Context) ([]ArtistPlay, err
 	req.Header.Set("Accept", "application/json")
 	resp, err := s.client.Do(req)
 	if err != nil {
-		s.breaker.failure(host, 0)
+		s.breaker.failure(host)
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusTooManyRequests {
 		ra := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
-		s.breaker.failure(host, max(ra, defaultBreakerCooldown))
+		s.breaker.openFor(host, ra)
 		return nil, fmt.Errorf("kpop: streamclout status 429")
 	}
 	if resp.StatusCode != http.StatusOK {
-		s.breaker.failure(host, 0)
+		s.breaker.failure(host)
 		return nil, fmt.Errorf("kpop: streamclout status %d", resp.StatusCode)
 	}
 	data, err := readLimited(resp.Body, maxResponseBytes)
 	if err != nil {
-		s.breaker.failure(host, 0)
+		s.breaker.failure(host)
 		return nil, err
 	}
 	s.breaker.success(host)
