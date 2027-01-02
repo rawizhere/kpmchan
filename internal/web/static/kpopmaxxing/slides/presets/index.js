@@ -156,7 +156,7 @@ function renderBarsList(ctx, payload) {
 // renderRings shows what share of the points each entry got.
 function renderRings(ctx, payload) {
   const items = itemsOf(payload).slice(0, 6);
-  const total = Math.max(1, items.reduce((acc, x) => acc + (x.points ?? 0), 0));
+  const total = Math.max(1, payload.total_points ?? 0);
   const grid = el('div', 'kpm-p-grid6');
   items.forEach((item, idx) => {
     const share = Math.round((100 * (item.points ?? 0)) / total);

@@ -57,7 +57,7 @@ func TestStoreAdapterKeepsCatalogFacts(t *testing.T) {
 	if _, err := db.UpsertKpopMV(ctx, store.KpopMV{Day: time.Now(), Artist: "NCT DREAM", ArtistID: &unit, Kind: "mv", Title: "Candy", YouTube: "v1"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpsertKpopTrack(ctx, store.KpopTrack{SongKey: "raw", Artist: "NCT DREAM", Name: "Candy"}); err != nil {
+	if err := db.UpsertKpopTrack(ctx, store.KpopTrack{SongKey: "raw", Artist: "NCT DREAM", Name: "Candy", TrackID: "live"}); err != nil {
 		t.Fatal(err)
 	}
 	plays := int64(42)
@@ -95,6 +95,12 @@ func TestStoreAdapterKeepsCatalogFacts(t *testing.T) {
 	key := kpop.TrackKey(cat, "NCT DREAM", "Candy")
 	if info, ok := look.SongPlays(key); !ok || info.Plays != 42 || info.Source != "staff" || info.Date != "2026-12-01" {
 		t.Fatalf("SongPlays(%q) = %+v, %v", key, info, ok)
+	}
+	if err := db.UpsertKpopTrack(ctx, store.KpopTrack{SongKey: "raw", Artist: "NCT DREAM", Name: "Candy", TrackID: "studio"}); err != nil {
+		t.Fatal(err)
+	}
+	if tracks, err := db.ListKpopTracks(ctx); err != nil || len(tracks) != 1 || tracks[0].Plays != nil {
+		t.Fatalf("another recording kept the plays of the old one: %+v, %v", tracks, err)
 	}
 	if _, ok := kpop.MatchSong(cat, "NCT", "candy"); !ok {
 		t.Fatal("subunit MV not found under its parent")

@@ -238,8 +238,8 @@ func SetSlides(ctx context.Context, db *store.Store, se store.KpopSeason, raw []
 	if err != nil {
 		return err
 	}
-	if !slices.ContainsFunc(kpopmaxxing.SlideSpecs(sc, c), func(sp kpopmaxxing.SlideSpec) bool { return sp.Enabled }) {
-		return board.Invalid("Show at least one slide.")
+	if err := checkSlides(sc, c); err != nil {
+		return err
 	}
 	seen := make(map[string]bool)
 	for _, sp := range c.Order {
@@ -249,6 +249,14 @@ func SetSlides(ctx context.Context, db *store.Store, se store.KpopSeason, raw []
 		seen[sp.ID] = true
 	}
 	return db.UpdateSeasonSlides(ctx, se.ID, se.SchemaRev, raw)
+}
+
+// checkSlides refuses an empty Wrapped. Edits of the nominations can take away the last slide as well.
+func checkSlides(sc kpopmaxxing.SeasonSchema, c kpopmaxxing.SlidesConfig) error {
+	if !slices.ContainsFunc(kpopmaxxing.SlideSpecs(sc, c), func(sp kpopmaxxing.SlideSpec) bool { return sp.Enabled }) {
+		return board.Invalid("Show at least one slide.")
+	}
+	return nil
 }
 
 // decodeStrict rejects unknown names, because a typo in them would silently do nothing.

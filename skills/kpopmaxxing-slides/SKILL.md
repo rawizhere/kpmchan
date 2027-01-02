@@ -40,7 +40,7 @@ Valid moods (`internal/kpopmaxxing/cues.go`): `hype`, `warm`, `somber`, `climax`
 When `SlidesConfig.Order` is empty, `BuildDeck` emits `numbers`, every enabled nomination that has a `SlidePreset`, then `agencies`, `generations`, `fans`, `carry`, `matches`, and `summary`.
 
 Payload notes:
-- Nomination slides receive `nomination` (slug) and `top` (up to 6 entries) plus any `spec.Options` keys.
+- Nomination slides receive `nomination` (slug) and `top` (up to 6 entries), `total_points` (of all entries) plus any `spec.Options` keys.
 - `BuildDeck` adds `top[0].Name` (and `Artist - Name` when `Artist` is non-empty) to `spoiler_keys`. `BuildCues` turns each key into a `spoiler_bans` entry covering every slide through and including the reveal slide (`banned_through == reveal_slide_index`).
 - `tail_sec` defaults to `3.0` when unset or `<= 0`.
 

@@ -271,10 +271,10 @@ func ComputeWrapped(s SeasonSchema, ballots []Ballot, cat CatalogLookup, curatio
 			continue
 		}
 		b.nick = Author(b.State)
-		for i := 2; named[b.nick]; i++ { // the results know voters by name, and two voters may have the same one
+		for i := 2; named[strings.ToLower(b.nick)]; i++ { // the results know voters by name, and two voters may have the same one
 			b.nick = fmt.Sprintf("%s (%d)", Author(b.State), i)
 		}
-		named[b.nick] = true
+		named[strings.ToLower(b.nick)] = true
 		counted = append(counted, b)
 	}
 

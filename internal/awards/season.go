@@ -78,7 +78,7 @@ func Ballots(in store.SeasonInputs) ([]kpopmaxxing.Ballot, error) {
 		}
 		for _, f := range in.Files[r.ID] {
 			if f.SrcURL != "" {
-				b.Images[f.Slot], b.Images[f.Slot+"-img"] = f.SrcURL, f.SrcURL
+				b.Images[f.Slot+"-img"] = f.SrcURL
 			}
 		}
 		ballots = append(ballots, b)
@@ -144,6 +144,17 @@ func render(se store.KpopSeason, sc kpopmaxxing.SeasonSchema, w kpopmaxxing.Wrap
 func Save(ctx context.Context, db *store.Store, catalog *kpop.Service, se store.KpopSeason, publish bool) (int, error) {
 	if catalog == nil {
 		return 0, fmt.Errorf("season %s: catalog unavailable", se.Slug)
+	}
+	sc, err := Schema(se)
+	if err != nil {
+		return 0, err
+	}
+	var slides kpopmaxxing.SlidesConfig
+	if err := json.Unmarshal(se.SlidesConfig, &slides); err != nil {
+		return 0, err
+	}
+	if err := checkSlides(sc, slides); err != nil {
+		return 0, err
 	}
 	if err := catalog.Reload(ctx); err != nil {
 		return 0, err

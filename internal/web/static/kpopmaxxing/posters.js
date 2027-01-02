@@ -15,7 +15,8 @@ async function renderOne(ballot, plans) {
   const assets = {};
   await Promise.all(Object.entries(ballot.images).map(async ([slot, url]) => {
     const img = await loadImage(url);
-    if (img) assets[`${slot}-img`] = img;
+    if (!img) throw new Error(`${url} did not load`); // a poster without it would count as done
+    assets[`${slot}-img`] = img;
   }));
   const state = { ...ballot.state.texts, theme: ballot.state.theme };
   const blob = await exportPoster(plans[ballot.layout], state, assets, ballot.state.slots ?? {});

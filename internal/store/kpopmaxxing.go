@@ -241,7 +241,7 @@ type KpopSeasonSnapshot struct {
 
 func upsertSeasonSnapshot(ctx context.Context, tx pgx.Tx, snap KpopSeasonSnapshot) error {
 	// file_ids keep the pictures of frozen results from the cleanup after staff replace them in the catalog.
-	_, err := tx.Exec(ctx, `INSERT INTO kpop_season_snapshots (season_id, rules_version, schema_json, layout_json, wrapped_json, details_json, cues_json, frozen_at, file_ids)
+	files, err := value[[]int64](ctx, tx, `INSERT INTO kpop_season_snapshots (season_id, rules_version, schema_json, layout_json, wrapped_json, details_json, cues_json, frozen_at, file_ids)
 		VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7,now(), ARRAY(SELECT id FROM files WHERE sha256 IN (
 			SELECT m[1] FROM regexp_matches($5::jsonb::text || $6::jsonb::text, '/(?:media|thumb)/([0-9a-f]{64})', 'g') m)))
 		ON CONFLICT (season_id) DO UPDATE SET
@@ -252,9 +252,13 @@ func upsertSeasonSnapshot(ctx context.Context, tx pgx.Tx, snap KpopSeasonSnapsho
 			details_json = excluded.details_json,
 			cues_json = excluded.cues_json,
 			file_ids = excluded.file_ids,
-			frozen_at = now()`,
+			frozen_at = now()
+		RETURNING file_ids`,
 		snap.SeasonID, snap.RulesVersion, snap.SchemaJSON, snap.LayoutJSON, snap.WrappedJSON, snap.DetailsJSON, snap.CuesJSON)
-	return err
+	if err != nil {
+		return err
+	}
+	return lockFiles(ctx, tx, files, false) // the catalog was read before, and a picture may be banned since
 }
 
 type SeasonInputs struct {
@@ -654,7 +658,8 @@ func detachKpopFiles(ctx context.Context, tx *pageTx, ids []int64) error {
 			return err
 		}
 	}
-	tag, err := tx.Exec(ctx, `WITH banned AS (SELECT '"[^"]*/(media|thumb)/(' || string_agg(sha256, '|') || ')[^"]*"' AS link FROM files WHERE id = ANY($1)),
+	// Only a whole value that is the picture's address goes. A note of a voter may have the same link in it.
+	tag, err := tx.Exec(ctx, `WITH banned AS (SELECT '(?<!\\)"/(media|thumb)/(' || string_agg(sha256, '|') || ')[^"\\]*"' AS link FROM files WHERE id = ANY($1)),
 		cut AS (UPDATE kpop_season_snapshots SET
 			file_ids = ARRAY(SELECT unnest(file_ids) EXCEPT SELECT unnest($1::bigint[])),
 			wrapped_json = regexp_replace(wrapped_json::text, link, '""', 'g')::jsonb,

@@ -206,6 +206,28 @@ func (s *Server) showBallot(w http.ResponseWriter, r *http.Request, v *visitor, 
 	}))
 }
 
+// ballotPictures are the pictures that a saved ballot shows now.
+func (s *Server) ballotPictures(ctx context.Context, se store.KpopSeason, publicID string) (images map[string]string, auto map[string]bool, err error) {
+	sc, err := awards.Schema(se)
+	if err != nil {
+		return nil, nil, err
+	}
+	b, err := s.Store.BallotByPublicID(ctx, publicID)
+	if err != nil {
+		return nil, nil, err
+	}
+	st, err := awards.State(b)
+	if err != nil {
+		return nil, nil, err
+	}
+	files, err := s.Store.ListBallotFiles(ctx, b.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	images, auto = s.slotImages(sc, st, files)
+	return images, auto, nil
+}
+
 // slotImages maps slots to pictures: the uploaded ones, and for other answers the catalog's own, which auto marks.
 func (s *Server) slotImages(sc kpopmaxxing.SeasonSchema, st kpopmaxxing.BallotState, files []store.KpopBallotFile) (images map[string]string, auto map[string]bool) {
 	images, auto = make(map[string]string), make(map[string]bool)
@@ -366,10 +388,10 @@ func (s *Server) kpopSaveBallot(w http.ResponseWriter, r *http.Request, v *visit
 	if !wantsJSON(r) {
 		return seeOther(w, r, ballotPath(se, b))
 	}
-	pictures := make(map[string]string)
-	for _, f := range edit.Put {
-		pictures[f.Slot] = f.SrcURL
+	pictures, auto, err := s.ballotPictures(r.Context(), se, b.PublicID)
+	if err != nil {
+		return err
 	}
-	writeJSON(w, r, http.StatusOK, map[string]any{"version": written.Version, "pictures": pictures})
+	writeJSON(w, r, http.StatusOK, map[string]any{"version": written.Version, "pictures": pictures, "auto": auto})
 	return nil
 }

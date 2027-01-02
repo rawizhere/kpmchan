@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 
@@ -130,19 +131,19 @@ func (e BallotEdit) check(se store.KpopSeason, b store.KpopBallot, v Voter) (*st
 		fields, slots = map[string]bool{"avatar-cap": true}, map[string]bool{"avatar": true}
 		refused = errSeasonClosed
 	}
-	for _, f := range e.Put {
-		if !slots[f.Slot] {
-			return nil, refused
-		}
-	}
-	for _, slot := range e.Clear {
-		if !slots[slot] {
-			return nil, refused
-		}
-	}
 	state, err := State(b)
 	if err != nil {
 		return nil, err
+	}
+	changed := slices.Clone(e.Clear)
+	for _, f := range e.Put {
+		changed = append(changed, f.Slot)
+	}
+	for _, slot := range changed {
+		if !slots[slot] {
+			return nil, refused
+		}
+		delete(state.Slots, slot+"-img") // the crop of the old picture
 	}
 	changes := e.Fields
 	if m := e.Bookmark; m != nil {

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime/debug"
+	"strings"
 	"time"
 
 	"github.com/klauspost/compress/gzhttp"
@@ -308,6 +309,14 @@ func secure(next http.Handler) http.Handler {
 	})
 }
 
+// logPath hides the secret of a recovery link, which opens the ballot to anyone.
+func logPath(r *http.Request) string {
+	if before, _, found := strings.Cut(r.URL.Path, "/edit/s/"); found {
+		return before + "/edit/s/..."
+	}
+	return r.URL.Path
+}
+
 // observe recovers from panics. Request logs stay without addresses.
 func (s *Server) observe(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -317,10 +326,10 @@ func (s *Server) observe(next http.Handler) http.Handler {
 				if err, ok := p.(error); ok && errors.Is(err, http.ErrAbortHandler) {
 					panic(p)
 				}
-				slog.ErrorContext(r.Context(), "panic", "method", r.Method, "path", r.URL.Path, "panic", p, "stack", string(debug.Stack()))
+				slog.ErrorContext(r.Context(), "panic", "method", r.Method, "path", logPath(r), "panic", p, "stack", string(debug.Stack()))
 				http.Error(w, "Server error", http.StatusInternalServerError)
 			}
-			slog.DebugContext(r.Context(), "request", "method", r.Method, "path", r.URL.Path, "took", time.Since(start))
+			slog.DebugContext(r.Context(), "request", "method", r.Method, "path", logPath(r), "took", time.Since(start))
 		}()
 		next.ServeHTTP(w, r)
 	})

@@ -125,16 +125,12 @@ func (im *importer) picture(ctx context.Context, name string) (savedFile, error)
 	}
 	defer func() { _ = f.Close() }()
 	staged, err := im.library.Stage(ctx, f, name, im.db.Settings())
-	if err != nil {
-		if ctx.Err() != nil {
-			return savedFile{}, ctx.Err()
-		}
-		slog.WarnContext(ctx, "kpop 2026 import: picture skipped", "file", name, "err", err)
-		return savedFile{}, nil
+	var id int64
+	if err == nil {
+		defer staged.Discard()
+		id, err = im.db.SaveFile(ctx, staged.File, staged.Keep)
 	}
-	defer staged.Discard()
-	id, err := im.db.SaveFile(ctx, staged.File, staged.Keep)
-	if _, refused := errors.AsType[board.Invalid](err); refused { // a banned picture
+	if _, refused := errors.AsType[board.Invalid](err); refused { // broken or banned
 		slog.WarnContext(ctx, "kpop 2026 import: picture skipped", "file", name, "err", err)
 		return savedFile{}, nil
 	}
@@ -365,6 +361,14 @@ func (im *importer) songs(ctx context.Context, seasonID int64, songs []kpopmaxxi
 		m.SeasonID = seasonID
 		return im.db.UpsertSeasonMatch(ctx, m)
 	}
+	have, err := im.db.ListKpopTracks(ctx)
+	if err != nil {
+		return err
+	}
+	known := make(map[string]bool)
+	for _, t := range have {
+		known[t.SongKey] = t.TrackID != ""
+	}
 	for _, t := range songs {
 		row := store.KpopTrack{SongKey: t.Key, TrackID: t.TrackID, Artist: t.Artist, Name: t.Name, Plays: t.Plays, PlaysSource: t.PlaysSource, PlaysDate: t.PlaysDate}
 		if t.URI != "" {
@@ -373,8 +377,10 @@ func (im *importer) songs(ctx context.Context, seasonID int64, songs []kpopmaxxi
 		if t.Plays != nil {
 			row.PlaysStatus = "ok"
 		}
-		if err := im.db.UpsertKpopTrack(ctx, row); err != nil {
-			return fmt.Errorf("%s: %w", t.Key, err)
+		if !known[t.Key] { // staff may have corrected the rest
+			if err := im.db.UpsertKpopTrack(ctx, row); err != nil {
+				return fmt.Errorf("%s: %w", t.Key, err)
+			}
 		}
 		if err := match(store.KpopSeasonMatch{Kind: "song", Key: t.Key, URI: t.URI, How: t.How}); err != nil {
 			return err
@@ -434,7 +440,7 @@ func (im *importer) addBallot(ctx context.Context, se store.KpopSeason, form kpo
 }
 
 func (im *importer) ballotFiles(ctx context.Context, row store.KpopBallot, form kpopmaxxing.LegacyForm) error {
-	w := store.BallotWrite{ID: row.ID, Edit: func(store.KpopSeason, store.KpopBallot) (*store.BallotText, error) { return nil, nil }}
+	w := store.BallotWrite{ID: row.ID, Version: &row.Version, Edit: func(store.KpopSeason, store.KpopBallot) (*store.BallotText, error) { return nil, nil }}
 	for field, name := range form.Images {
 		f, err := im.picture(ctx, name)
 		if err != nil {
@@ -451,6 +457,9 @@ func (im *importer) ballotFiles(ctx context.Context, row store.KpopBallot, form 
 		}
 	}
 	_, err := im.db.WriteBallot(ctx, w)
+	if errors.Is(err, store.ErrBallotConflict) { // staff edited it in the meantime, and their edit stays
+		return nil
+	}
 	return err
 }
 

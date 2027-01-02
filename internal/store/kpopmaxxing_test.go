@@ -215,7 +215,7 @@ func TestDropUnusedFilesProtectsKpopRefs(t *testing.T) {
 
 	fBallot := saveFile(t, s, "k1")
 	fPoster := saveFile(t, s, "k2")
-	fArtist := saveFile(t, s, "k3")
+	fArtist := saveFile(t, s, "a") // a real looking checksum, for the links in the results
 	fMV := saveFile(t, s, "k4")
 	fAgency := saveFile(t, s, "k5")
 	fIdol := saveFile(t, s, "k6")
@@ -275,6 +275,13 @@ func TestDropUnusedFilesProtectsKpopRefs(t *testing.T) {
 	}
 
 	storetest.Board(t, s, "kpop", nil)
+	results := fmt.Sprintf(`SELECT %d, '', '{}', '{}', jsonb_build_object('img', '/media/' || sha256 || '.png', 'note', 'see "/media/' || sha256 || '" and https://x/media/' || sha256),
+		'{}', '{}', ARRAY[id] FROM files WHERE id = %d`, seasonID, fArtist)
+	sqlExec(t, dsn, `INSERT INTO kpop_season_snapshots (season_id, rules_version, schema_json, layout_json, wrapped_json, details_json, cues_json, file_ids) `+results)
+	before, err := s.SeasonSnapshot(ctx, seasonID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	banned := []int64{fBallot, fPoster, fArtist, fMV, fAgency, fIdol, fTrack, fMusic}
 	epoch := s.SeasonEpoch()
 	for _, id := range banned {
@@ -290,6 +297,26 @@ func TestDropUnusedFilesProtectsKpopRefs(t *testing.T) {
 	}
 	if s.SeasonEpoch() == epoch {
 		t.Fatal("the season kept the banned soundtrack in memory")
+	}
+	var was, is struct{ Img, Note string }
+	after, err := s.SeasonSnapshot(ctx, seasonID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(json.Unmarshal(before.WrappedJSON, &was), json.Unmarshal(after.WrappedJSON, &is)); err != nil || is.Img != "" || was.Note == "" || is.Note != was.Note {
+		t.Fatalf("a ban must take the picture out of the results and leave the note: %+v, %v", is, err)
+	}
+	sqlExec(t, dsn, `UPDATE kpop_seasons SET status = 'closed'`)
+	sqlExec(t, dsn, `DELETE FROM kpop_season_snapshots`)
+	se, err := s.SeasonByID(ctx, seasonID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SaveSeasonSnapshot(ctx, se, true, func(store.SeasonInputs) (store.KpopSeasonSnapshot, error) {
+		before.SeasonID = 0
+		return before, nil
+	}); err == nil {
+		t.Fatal("results with a banned picture were published")
 	}
 	if err := putFile(ctx, s, b.ID, "slot1", fBallot, ""); err == nil {
 		t.Fatal("a banned file went into a ballot")

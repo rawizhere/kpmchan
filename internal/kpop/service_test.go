@@ -143,14 +143,14 @@ func TestForcedEnrichRetriesWithSyncOff(t *testing.T) {
 		_, _ = w.Write([]byte(`{"results":{"bindings":[{"item":{"value":"http://www.wikidata.org/entity/Q1"},"fandom":{"value":"MY"}}]}}`))
 	}))
 	defer srv.Close()
-	st := &memStore{artists: map[int64]Artist{1: {ID: 1, Name: "aespa", WikidataID: "Q1"}}}
+	st := &memStore{artists: map[int64]Artist{1: {ID: 1, Name: "aespa", WikidataID: "Q1"}, 2: {ID: 2, Name: "æspa", WikidataID: "Q1"}}}
 	svc := NewService(st, ServiceOptions{Wikidata: NewWikidataClient(srv.URL, srv.Client()), Enabled: func() bool { return false }})
 	svc.ForceEnrichArtist(1)
-	if _, err := svc.drain(t.Context()); err == nil {
-		t.Fatal("the failure is not reported")
-	}
-	if _, err := svc.drain(t.Context()); err != nil || st.artists[1].Fandom != "MY" {
-		t.Fatalf("no second try: %v, %+v", err, st.artists[1])
+	svc.ForceEnrichArtist(2)
+	svc.tick(t.Context())
+	svc.tick(t.Context())
+	if asked != 2 || st.artists[1].Fandom != "MY" || st.artists[2].Fandom != "MY" {
+		t.Fatalf("asked %d times, got %+v", asked, st.artists)
 	}
 }
 

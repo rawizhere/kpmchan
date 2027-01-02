@@ -252,7 +252,7 @@ func (s *Service) enrich(ctx context.Context, ids []int64) ([]EnrichResult, erro
 	var results, found []EnrichResult
 	var errs []error
 	gone := slices.Clone(ids)
-	byQID := make(map[string]EnrichResult)
+	byQID := make(map[string][]EnrichResult) // the calendar can have two rows for one group
 	for _, a := range artists {
 		gone = slices.DeleteFunc(gone, func(id int64) bool { return id == a.ID })
 		if a.ManualOverride {
@@ -260,7 +260,7 @@ func (s *Service) enrich(ctx context.Context, ids []int64) ([]EnrichResult, erro
 			s.doneLookup(a.ID)
 			continue
 		}
-		known, ok := EnrichResult{ArtistID: a.ID, WikidataID: a.WikidataID}, true
+		known, ok, err := EnrichResult{ArtistID: a.ID, WikidataID: a.WikidataID}, true, error(nil)
 		if a.WikidataID == "" {
 			known, ok, err = s.discoverViaMusicBrainz(ctx, a)
 			if errors.Is(err, ErrCircuitOpen) {
@@ -273,7 +273,7 @@ func (s *Service) enrich(ctx context.Context, ids []int64) ([]EnrichResult, erro
 		case !ok:
 			s.missLookup(a.ID)
 		case known.WikidataID != "":
-			byQID[known.WikidataID] = known
+			byQID[known.WikidataID] = append(byQID[known.WikidataID], known)
 		default:
 			found = append(found, known)
 		}
@@ -285,17 +285,17 @@ func (s *Service) enrich(ctx context.Context, ids []int64) ([]EnrichResult, erro
 		rows, err := s.wikidata.FetchArtists(ctx, slices.Collect(maps.Keys(byQID)))
 		errs = append(errs, err)
 		for _, wa := range rows {
-			if mb, ok := byQID[wa.QID]; ok {
-				found = append(found, mb.with(wa))
-				delete(byQID, wa.QID)
+			for _, known := range byQID[wa.QID] {
+				found = append(found, known.with(wa))
 			}
+			delete(byQID, wa.QID)
 		}
-		for _, left := range byQID {
+		for _, left := range slices.Concat(slices.Collect(maps.Values(byQID))...) {
 			switch {
-			case left.Source != "": // MusicBrainz knows it
-				found = append(found, left)
 			case err != nil:
 				s.retryLookup(left.ArtistID, err)
+			case left.Source != "": // MusicBrainz knows it
+				found = append(found, left)
 			default:
 				s.missLookup(left.ArtistID)
 			}
@@ -711,6 +711,18 @@ func (s *Service) runDue(ctx context.Context) {
 	}
 }
 
+func (s *Service) lookUp(ctx context.Context) {
+	if _, err := s.drain(ctx); err != nil && ctx.Err() == nil {
+		slog.WarnContext(ctx, "kpop: enrich batch failed", "err", err)
+	}
+}
+
+// tick repeats the lookups that failed and starts the jobs that are due.
+func (s *Service) tick(ctx context.Context) {
+	s.lookUp(ctx)
+	s.runDue(ctx)
+}
+
 func (s *Service) Run(ctx context.Context) {
 	if err := s.Reload(ctx); err != nil && ctx.Err() == nil {
 		slog.WarnContext(ctx, "kpop: initial catalog load failed", "err", err)
@@ -727,11 +739,9 @@ func (s *Service) Run(ctx context.Context) {
 			if pause(ctx, s.enrichWait) != nil {
 				return
 			}
-			if _, err := s.drain(ctx); err != nil && ctx.Err() == nil {
-				slog.WarnContext(ctx, "kpop: enrich batch failed", "err", err)
-			}
+			s.lookUp(ctx)
 		case <-ticker.C:
-			s.runDue(ctx)
+			s.tick(ctx)
 		}
 	}
 }

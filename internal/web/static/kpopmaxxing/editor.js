@@ -187,6 +187,8 @@ function initEditor() {
   let conflicted = false;
   let saveTimer = 0;
   let redrawTimer = 0;
+  let pictures = Promise.resolve(); // every picture that the poster needs
+  let pictureWrites = 0;
 
   const bySlot = (attribute, slot) => root.querySelector(`[${attribute}="${CSS.escape(slot)}"]`);
 
@@ -205,6 +207,12 @@ function initEditor() {
     writes += 1;
     inflight = inflight.then(job).finally(() => { writes -= 1; });
     return inflight;
+  }
+
+  // enqueuePicture also warns whoever leaves before the picture is sent, because the beacon cannot send it.
+  function enqueuePicture(job) {
+    pictureWrites += 1;
+    return enqueue(job).finally(() => { pictureWrites -= 1; });
   }
 
   // withVersion adds what tells the server which ballot and which nominations the page shows.
@@ -235,7 +243,7 @@ function initEditor() {
   }
 
   // showPicture puts a picture into a slot, or empties the slot without one. Only an uploaded picture can be cleared.
-  async function showPicture(slot, url, isUpload = false) {
+  function showPicture(slot, url, isUpload = false) {
     const frame = bySlot('data-drop-slot', slot);
     let img = bySlot('data-slot-preview', slot);
     if (!img) {
@@ -252,9 +260,26 @@ function initEditor() {
     if (isUpload) uploaded.add(slot);
     else uploaded.delete(slot);
     delete assets[`${slot}-img`];
-    const loaded = url && await loadImage(url);
-    if (loaded && img.getAttribute('src') === url) assets[`${slot}-img`] = loaded;
-    redrawPoster();
+    const load = async () => {
+      const loaded = url && await loadImage(url);
+      if (loaded && img.getAttribute('src') === url) assets[`${slot}-img`] = loaded;
+      redrawPoster();
+    };
+    pictures = Promise.all([pictures, load()]);
+  }
+
+  // showPictures puts the answer of a write on the page. While newer text waits for its save, the catalog's pictures in it are of the old one.
+  function showPictures(data) {
+    for (const frame of root.querySelectorAll('[data-drop-slot]')) {
+      const slot = frame.dataset.dropSlot;
+      const url = data.pictures[slot] ?? '';
+      const isUpload = Boolean(url) && !data.auto[slot];
+      if (dirty && !isUpload && !uploaded.has(slot)) continue;
+      const shown = bySlot('data-slot-preview', slot)?.getAttribute('src') ?? '';
+      if (url === shown && isUpload === uploaded.has(slot)) continue;
+      if (isUpload || uploaded.has(slot)) delete crops[`${slot}-img`]; // it is of the old picture
+      showPicture(slot, url, isUpload);
+    }
   }
 
   function updateProgress() {
@@ -295,8 +320,10 @@ function initEditor() {
     sendingGen = editGen;
     setStatus(statusEl, 'saving', tr('Сохранение...', 'Saving...', '저장 중...'));
     try {
-      if (!await sendEdit(new URLSearchParams(collectState(form, true)))) return;
+      const data = await sendEdit(new URLSearchParams(collectState(form, true)));
+      if (!data) return;
       dirty = sendingGen !== editGen;
+      showPictures(data);
       if (dirty) {
         clearTimeout(saveTimer);
         saveTimer = setTimeout(saveNow, 1500);
@@ -318,8 +345,8 @@ function initEditor() {
     try {
       const data = await sendEdit(body);
       if (!data) return;
-      await showPicture(slot, data.pictures[slot], true);
-      setStatus(statusEl, 'saved', tr('Изображение загружено.', 'Image uploaded.', '이미지가 업로드되었습니다.'));
+      showPictures(data);
+      if (!dirty) setStatus(statusEl, 'saved', tr('Изображение загружено.', 'Image uploaded.', '이미지가 업로드되었습니다.'));
     } catch {
       setStatus(statusEl, 'error', tr('Не удалось загрузить файл.', 'Image upload failed.', '이미지 업로드에 실패했습니다.'));
     }
@@ -328,9 +355,10 @@ function initEditor() {
   async function clearPicture(slot) {
     if (conflicted) return;
     try {
-      if (!await sendEdit(new URLSearchParams({ clear: slot }))) return;
-      showPicture(slot, '');
-      setStatus(statusEl, 'saved', tr('Изображение убрано.', 'Image cleared.', '이미지가 제거되었습니다.'));
+      const data = await sendEdit(new URLSearchParams({ clear: slot }));
+      if (!data) return;
+      showPictures(data);
+      if (!dirty) setStatus(statusEl, 'saved', tr('Изображение убрано.', 'Image cleared.', '이미지가 제거되었습니다.'));
     } catch {
       setStatus(statusEl, 'error', tr('Не удалось удалить изображение.', 'Failed to clear image.', '이미지를 제거하지 못했습니다.'));
     }
@@ -340,10 +368,14 @@ function initEditor() {
     clearTimeout(saveTimer);
     await save();
     await ready;
-    if (dirty || conflicted || !plan) return;
+    await pictures;
+    if (dirty || conflicted) return;
     const drawnGen = editGen;
     setStatus(statusEl, 'saving', tr('Экспорт постера...', 'Exporting poster...', '포스터 내보내는 중...'));
     try {
+      if (!plan) throw new Error('no layout');
+      const shown = [...root.querySelectorAll('[data-slot-preview][src]')];
+      if (shown.some((img) => !assets[`${img.dataset.slotPreview}-img`])) throw new Error('a picture did not load');
       const blob = await exportPoster(plan, collectState(form), assets, crops);
       if (drawnGen !== editGen) return; // the save that follows would drop this poster
       const body = new FormData();
@@ -405,7 +437,8 @@ function initEditor() {
   }
 
   window.addEventListener('beforeunload', (ev) => {
-    if (dirty && !conflicted && writes > 0 && sendingGen !== editGen) ev.preventDefault(); // the beacon below would have the version from before that write
+    const stale = dirty && writes > 0 && sendingGen !== editGen; // the beacon below would have the version from before that write
+    if (!conflicted && (stale || pictureWrites > 0)) ev.preventDefault();
   });
   window.addEventListener('pagehide', () => {
     if (dirty && !conflicted) navigator.sendBeacon(form.action, withVersion(new URLSearchParams(collectState(form, true))));
@@ -419,7 +452,7 @@ function initEditor() {
       const [file] = input.files;
       if (!file) return;
       input.value = ''; // else the same file could not be picked again
-      enqueue(() => uploadPicture(slot, file));
+      enqueuePicture(() => uploadPicture(slot, file));
     });
     for (const [type, over] of [['dragenter', true], ['dragover', true], ['dragleave', false], ['drop', false]]) {
       frame.addEventListener(type, (ev) => {
@@ -429,11 +462,11 @@ function initEditor() {
     }
     frame.addEventListener('drop', (ev) => {
       const file = [...ev.dataTransfer.files].find((f) => f.type.startsWith('image/'));
-      if (file) enqueue(() => uploadPicture(slot, file));
+      if (file) enqueuePicture(() => uploadPicture(slot, file));
     });
   }
   for (const btn of root.querySelectorAll('[data-clear-slot]')) {
-    btn.addEventListener('click', () => enqueue(() => clearPicture(btn.dataset.clearSlot)));
+    btn.addEventListener('click', () => enqueuePicture(() => clearPicture(btn.dataset.clearSlot)));
   }
 
   root.querySelector('[data-kpm-open-preview]').addEventListener('click', () => {

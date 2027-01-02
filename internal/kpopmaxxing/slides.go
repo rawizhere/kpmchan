@@ -186,7 +186,11 @@ func BuildDeck(s SeasonSchema, w WrappedResult, cfg SlidesConfig, lang string) (
 // SlideSpecs lists every slide of a season in the staff order, and after them the ones that staff have not placed yet, switched off.
 func SlideSpecs(s SeasonSchema, cfg SlidesConfig) []SlideSpec {
 	all := defaultSlideSpecs(s)
-	specs := slices.Clone(cfg.Order)
+	specs := slices.DeleteFunc(slices.Clone(cfg.Order), func(sp SlideSpec) bool { // its nomination is gone or switched off
+		return sp.NomSlug != "" && !slices.ContainsFunc(s.Categories, func(c Category) bool {
+			return slices.ContainsFunc(c.Nominations, func(n Nomination) bool { return n.Enabled && n.Slug == sp.NomSlug })
+		})
+	})
 	if len(specs) == 0 {
 		specs = all
 	} else {
@@ -305,7 +309,11 @@ func slidePayloadAndSpoilers(spec SlideSpec, preset string, w WrappedResult, nom
 	if spec.NomSlug != "" {
 		if nm, ok := nomBySlug[spec.NomSlug]; ok {
 			limit := min(6, len(nm.Top))
-			payload["nomination"] = nm.Slug
+			total := 0
+			for _, entry := range nm.Top {
+				total += entry.Points
+			}
+			payload["nomination"], payload["total_points"] = nm.Slug, total // of every entry, for the shares
 			payload["top"] = nm.Top[:limit]
 			if len(nm.Top) > 0 {
 				addSpoiler(nm.Top[0].Name)

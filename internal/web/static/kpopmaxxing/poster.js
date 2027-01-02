@@ -32,7 +32,7 @@ function roundRectPath(ctx, x, y, w, h, rad) {
 }
 
 function resolveColor(name, palette) {
-  return palette[name] || name;
+  return palette[name] || PALETTE[name] || name;
 }
 
 function fontString(el) {

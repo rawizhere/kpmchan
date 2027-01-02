@@ -53,7 +53,7 @@ func TestSlidePresetContract(t *testing.T) {
 		if got, want := slices.Sorted(maps.Keys(plain.Payload)), slices.Sorted(slices.Values(p.Payload)); !slices.Equal(got, want) {
 			t.Errorf("%s payload fields = %v, want %v", p.Name, got, want)
 		}
-		if got := slices.Sorted(maps.Keys(nom.Payload)); !slices.Equal(got, []string{"nomination", "top"}) {
+		if got := slices.Sorted(maps.Keys(nom.Payload)); !slices.Equal(got, []string{"nomination", "top", "total_points"}) {
 			t.Errorf("%s nomination payload fields = %v", p.Name, got)
 		}
 	}

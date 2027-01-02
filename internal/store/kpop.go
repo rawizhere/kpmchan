@@ -142,6 +142,9 @@ type KpopTrack struct {
 	UpdatedAt      time.Time       `db:"updated_at"`
 }
 
+// sameTrack is false when a song gets another recording, whose plays are not known yet.
+const sameTrack = `(excluded.track_id = '' OR kpop_tracks.track_id IN ('', excluded.track_id))`
+
 func (s *Store) UpsertKpopTrack(ctx context.Context, t KpopTrack) error {
 	if t.ArtistIDs == nil {
 		t.ArtistIDs = []string{}
@@ -158,6 +161,10 @@ func (s *Store) UpsertKpopTrack(ctx context.Context, t KpopTrack) error {
 			name = excluded.name,
 			img_file_id = COALESCE(excluded.img_file_id, kpop_tracks.img_file_id),
 			artist_ids = CASE WHEN cardinality(excluded.artist_ids) > 0 THEN excluded.artist_ids ELSE kpop_tracks.artist_ids END,
+			plays = CASE WHEN `+sameTrack+` THEN kpop_tracks.plays END,
+			plays_source = CASE WHEN `+sameTrack+` THEN kpop_tracks.plays_source ELSE '' END,
+			plays_date = CASE WHEN `+sameTrack+` THEN kpop_tracks.plays_date ELSE '' END,
+			plays_status = CASE WHEN `+sameTrack+` THEN kpop_tracks.plays_status ELSE '' END,
 			updated_at = now()
 		WHERE NOT kpop_tracks.manual_override OR excluded.manual_override`,
 		t.SongKey, t.URI, t.TrackID, t.Artist, t.Name, t.ImgFileID, t.ArtistIDs, t.Plays, t.PlaysStatus, t.PlaysSource, t.PlaysDate, t.PlaysCheckedAt, t.PlaysError, t.PlaysMeta, t.ManualOverride)

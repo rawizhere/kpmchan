@@ -162,6 +162,27 @@ type LayoutConfig struct {
 	AuthorHead LocalizedText  `json:"author_head,omitempty"`
 }
 
+// validate keeps the poster within what a browser can draw. Zero means the default.
+func (l LayoutConfig) validate() error {
+	side := func(v int) bool { return v == 0 || v >= 200 && v <= 12000 }
+	if !side(l.Width) || !side(l.Height) {
+		return errors.New("layout width and height must be between 200 and 12000")
+	}
+	if l.RightCols < 0 || l.RightCols > 40 || l.RightRows < 0 || l.RightRows > 40 {
+		return errors.New("layout right_cols and right_rows must be between 0 and 40")
+	}
+	w, h := cmp.Or(l.Width, 6000), cmp.Or(l.Height, 3000)
+	for _, v := range []int{l.Padding, l.Gap, l.Radius} {
+		if v < 0 || v > min(w, h)/4 {
+			return errors.New("layout padding, gap and radius must be at most a quarter of the shorter side")
+		}
+	}
+	if min(l.LeftWidth, l.SideWidth, l.CoverSize, l.HeaderTop) < 0 || max(l.LeftWidth, l.SideWidth) > w || max(l.CoverSize, l.HeaderTop) > h {
+		return errors.New("layout left_width, side_width, cover_size and header_top must fit the poster")
+	}
+	return nil
+}
+
 type SlideSpec struct {
 	ID         string         `json:"id"`
 	Preset     string         `json:"preset"`
@@ -251,6 +272,9 @@ func ValidateSchema(s SeasonSchema) error {
 	if s.Layout.Strategy != "" && s.Layout.Strategy != LayoutStrategyGridFlow && s.Layout.Strategy != LayoutStrategyClassic2026 {
 		return fmt.Errorf("unknown layout strategy %q", s.Layout.Strategy)
 	}
+	if err := s.Layout.validate(); err != nil {
+		return err
+	}
 	catSlugs := make(map[string]bool, len(s.Categories))
 	nomSlugs := make(map[string]bool)
 	keys := map[string]bool{"avatar": true, "avatar-cap": true, "theme": true}
@@ -293,7 +317,7 @@ func ValidateSchema(s SeasonSchema) error {
 				return fmt.Errorf("nomination %q slots_count must be between 1 and 40, got %d", nom.Slug, nom.SlotsCount)
 			}
 			for _, key := range AnswerKeys(nom) {
-				for _, k := range append(acceptedFields(nom, key), key) {
+				for _, k := range append(acceptedFields(nom, key), key, key+"-img") {
 					if keys[k] {
 						return fmt.Errorf("nomination %q and another one would both store their answers as %q", nom.Slug, k)
 					}
