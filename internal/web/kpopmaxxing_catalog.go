@@ -545,16 +545,11 @@ func (s *Server) saveCatalogEntry(r *http.Request, e catalogEntry, f catalogForm
 			return err
 		}
 		defer func() { _ = src.Close() }()
-		staged, err := s.stageImage(r.Context(), src, files[0].Filename)
+		id, _, err := s.saveImage(r.Context(), src, files[0].Filename)
 		if err != nil {
 			return err
 		}
-		defer staged.Discard()
-		saved, err := s.saveImage(r.Context(), "", staged)
-		if err != nil {
-			return err
-		}
-		f.picture = &saved.FileID
+		f.picture = &id
 	}
 	if err := e.Save(r.Context(), f); err != nil {
 		return err

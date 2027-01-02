@@ -122,6 +122,19 @@ func (lf LegacyForm) Ballot(seasonSlug string) (Ballot, error) {
 		m.SlotMeta.Auto = m.Auto == true || m.Auto == 1.0
 		state.Slots[slot] = m.SlotMeta
 	}
+	for _, c := range Build2026Schema().Categories {
+		for _, n := range c.Nominations {
+			if n.AnswerType != AnswerTypeArtist {
+				continue
+			}
+			for _, key := range AnswerKeys(n) { // the old form took an idol in an artist chart, with the group in a field of its own
+				if who, group := state.Texts[key+"-cap"], state.Texts[key+"-group"]; who != "" && group != "" {
+					state.Texts[key+"-cap"] = fmt.Sprintf("%s (%s)", strings.TrimSpace(who), strings.TrimSpace(group))
+				}
+				delete(state.Texts, key+"-group")
+			}
+		}
+	}
 	sum := sha256.Sum256([]byte(seasonSlug + ":" + lf.ID))
 	return Ballot{ID: hex.EncodeToString(sum[:8]), State: state, Images: lf.Images, Excluded: lf.Excluded}, nil
 }
@@ -147,11 +160,6 @@ func Build2026Schema() SeasonSchema {
 			RightCols:  9,
 			RightRows:  4,
 			AuthorHead: LocalizedText{En: "BALLOT AUTHOR", Ru: "АВТОР АНКЕТЫ", Ko: "작성자"},
-			AuthorPH:   LocalizedText{En: "@nick", Ru: "@ник", Ko: "@닉네임"},
-			NoteLabel:  LocalizedText{En: "note", Ru: "пояснение", Ko: "설명"},
-			ArtistPH:   LocalizedText{En: "artist", Ru: "исполнитель", Ko: "아티스트"},
-			TitlePH:    LocalizedText{En: "title", Ru: "название", Ko: "제목"},
-			TrackPH:    LocalizedText{En: "track", Ru: "трек", Ko: "트랙"},
 		},
 		Themes: []Theme{
 			{Slug: "neon", Name: LocalizedText{En: "Neon", Ru: "Неон", Ko: "네온"}, BG: "#0E0B14", BG2: "#190C2E", Card: "#1A1424", Card2: "#2A2138", FG: "#FFFFFF", Muted: "#C9BFD8", Acc: "#FF5CA8", Acc2: "#00F0FF", Border: "rgba(255,92,168,.65)", Shade: "rgba(8,5,12,.72)"},

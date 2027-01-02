@@ -16,7 +16,6 @@ import (
 	"github.com/rawizhere/pabochan/internal/config"
 	"github.com/rawizhere/pabochan/internal/identity"
 	"github.com/rawizhere/pabochan/internal/kpop"
-	"github.com/rawizhere/pabochan/internal/kpopmaxxing"
 	"github.com/rawizhere/pabochan/internal/live"
 	"github.com/rawizhere/pabochan/internal/media"
 	"github.com/rawizhere/pabochan/internal/posting"
@@ -51,7 +50,6 @@ type Deps struct {
 	Captcha      Captcha
 	Rooms        *rooms.Service
 	Kpop         *kpop.Service
-	KpopLayouts  *kpopmaxxing.LayoutCache
 	BotName      func() string
 	SyncStickers func(context.Context, string) (int, error)
 }
@@ -75,7 +73,6 @@ type Server struct {
 	admission    *admission
 	cache        fragments
 	kpopCache    *kpopSnapshots
-	kpopRecovery *kpopRecoveryStore
 	builds       *gate
 	players      previewCache
 	yandex       yandexClient
@@ -85,9 +82,6 @@ type Server struct {
 func New(d Deps) (http.Handler, error) {
 	if d.Kpop == nil {
 		d.Kpop = kpop.NewService(kpop.NewStoreAdapter(d.Store, d.Library), kpop.ServiceOptions{})
-	}
-	if d.KpopLayouts == nil {
-		d.KpopLayouts = kpopmaxxing.NewLayoutCache()
 	}
 	builds := newGate(parallelBuilds, buildQueue)
 	hasher := identity.NewHasher(d.Config.Secret)
@@ -109,7 +103,6 @@ func New(d Deps) (http.Handler, error) {
 		admission:    &admission{store: d.Store, captcha: d.Captcha, hasher: hasher, risk: newRisk()},
 		cache:        fragments{builds: builds, pageChanges: d.Store.PageChanges},
 		kpopCache:    newKpopSnapshots(),
-		kpopRecovery: newKpopRecoveryStore(),
 		builds:       builds,
 		players:      previewCache{fetcher: defaultPreviewFetcher(d.Config.PreviewUserAgent)},
 		site: view.Site{
@@ -204,9 +197,6 @@ func (s *Server) register(add func(string, http.Handler)) {
 	handle("GET /kpopmaxxing/{season}/edit/s/{secret}", s.kpopOnly(s.kpopRecoverBallot))
 	handle("GET /kpopmaxxing/{season}/edit/{public_id}", s.kpopOnly(s.kpopEditBallot))
 	upload("POST /kpopmaxxing/{season}/edit/{public_id}", s.kpopOnly(s.kpopSaveBallot))
-	upload("POST /kpopmaxxing/{season}/edit/{public_id}/poster", s.kpopOnly(s.kpopUploadPoster))
-	upload("POST /kpopmaxxing/{season}/edit/{public_id}/file/{slot}", s.kpopOnly(s.kpopUploadSlotFile))
-	handle("DELETE /kpopmaxxing/{season}/edit/{public_id}/file/{slot}", s.kpopOnly(s.kpopDeleteSlotFile))
 	handle("GET /kpopmaxxing/{season}/wrapped", s.kpopOnly(s.kpopWrapped))
 	handle("GET /kpopmaxxing/{season}/wrapped.json", s.kpopOnly(s.kpopArtifact("wrapped")))
 	handle("GET /kpopmaxxing/{season}/deck.json", s.kpopOnly(s.kpopArtifact("deck")))
@@ -264,8 +254,9 @@ func (s *Server) register(add func(string, http.Handler)) {
 	admin("POST /staff/kpopmaxxing/seasons/{slug}/status", s.staffKpopSeasonStatus)
 	admin("POST /staff/kpopmaxxing/seasons/{slug}/freeze", s.staffKpopFreezeSeason)
 	admin("GET /staff/kpopmaxxing/builder", s.staffKpopBuilder)
-	admin("POST /staff/kpopmaxxing/builder", s.staffKpopSaveBuilder)
-	admin("POST /staff/kpopmaxxing/builder/preview-layout", s.staffKpopPreviewLayout)
+	add("POST /staff/kpopmaxxing/builder", s.wrap(s.adminOnly(s.staffKpopSaveBuilder), schemaLimit))
+	add("POST /staff/kpopmaxxing/builder/form", s.wrap(s.adminOnly(s.staffKpopPreviewForm), schemaLimit))
+	add("POST /staff/kpopmaxxing/builder/preview-layout", s.wrap(s.adminOnly(s.staffKpopPreviewLayout), schemaLimit))
 	admin("GET /staff/kpopmaxxing/ballots", s.staffKpopBallots)
 	admin("POST /staff/kpopmaxxing/ballots/curations", s.staffKpopSaveCurations)
 	admin("POST /staff/kpopmaxxing/ballots/matches", s.staffKpopMatchSongs)

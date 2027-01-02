@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -64,6 +63,7 @@ func (s *Server) staffKpopPosters(w http.ResponseWriter, r *http.Request, _ *vis
 		Upload  string                  `json:"upload"`
 		Layout  string                  `json:"layout"`
 		Version int                     `json:"version"`
+		Shape   string                  `json:"shape"`
 		State   kpopmaxxing.BallotState `json:"state"`
 		Images  map[string]string       `json:"images"`
 	}
@@ -82,10 +82,13 @@ func (s *Server) staffKpopPosters(w http.ResponseWriter, r *http.Request, _ *vis
 			if b.PosterFileID != nil {
 				continue
 			}
+			state, err := awards.State(b)
+			if err != nil {
+				return err
+			}
 			p := poster{
-				Upload:  "/kpopmaxxing/" + se.Slug + "/edit/" + b.PublicID + "/poster",
-				Layout:  fmt.Sprintf("/kpopmaxxing/%s/layout.json?v=%d&lang=en", se.Slug, se.SchemaRev),
-				Version: b.Version, State: decodeBallotState(b.State),
+				Upload: ballotPath(se, b), Layout: "/kpopmaxxing/" + se.Slug + "/layout.json?lang=en",
+				Version: b.Version, Shape: kpopmaxxing.Shape(sc), State: state,
 			}
 			p.Images, _ = s.slotImages(sc, p.State, in.Files[b.ID])
 			list = append(list, p)
@@ -223,7 +226,32 @@ func (s *Server) staffKpopBuilder(w http.ResponseWriter, r *http.Request, v *vis
 	if err != nil {
 		return err
 	}
-	return s.show(w, r, http.StatusOK, view.StaffKpopBuilder(s.page(v, "Kpopmaxxing builder"), se, prettyJSON(se.Schema), ""))
+	sc, err := awards.Schema(se)
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(sc)
+	if err != nil {
+		return err
+	}
+	return s.show(w, r, http.StatusOK, view.StaffKpopBuilder(s.page(v, "Kpopmaxxing builder"), se, prettyJSON(raw), ""))
+}
+
+// staffKpopPreviewForm shows the ballot form of nominations that are not saved yet.
+func (s *Server) staffKpopPreviewForm(w http.ResponseWriter, r *http.Request, v *visitor) error {
+	se, err := s.staffSeasonFromQuery(r)
+	if err != nil {
+		return err
+	}
+	se.Schema = json.RawMessage(r.PostFormValue("schema"))
+	sc, err := awards.Schema(se)
+	if err == nil {
+		err = kpopmaxxing.ValidateSchema(sc)
+	}
+	if err != nil {
+		return board.Invalid(err.Error())
+	}
+	return s.showBallot(w, r, v, http.StatusOK, se, store.KpopBallot{State: json.RawMessage(`{}`)}, awards.Voter{}, "", "")
 }
 
 func (s *Server) staffKpopSaveBuilder(w http.ResponseWriter, r *http.Request, v *visitor) error {
@@ -255,7 +283,7 @@ func (s *Server) staffKpopSaveBuilder(w http.ResponseWriter, r *http.Request, v 
 
 func (s *Server) staffKpopPreviewLayout(w http.ResponseWriter, r *http.Request, v *visitor) error {
 	var sc kpopmaxxing.SeasonSchema
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&sc); err != nil {
+	if err := json.NewDecoder(r.Body).Decode(&sc); err != nil {
 		writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return nil
 	}
@@ -263,8 +291,7 @@ func (s *Server) staffKpopPreviewLayout(w http.ResponseWriter, r *http.Request, 
 		writeJSON(w, r, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})
 		return nil
 	}
-	loc := kpopmaxxing.ResolveLocale(sc, v.lang)
-	plan, err := kpopmaxxing.BuildLayout(loc, kpopmaxxing.LayoutOptions{Strategy: sc.Layout.Strategy})
+	plan, err := kpopmaxxing.BuildLayout(sc, v.lang)
 	if err != nil {
 		writeJSON(w, r, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})
 		return nil
@@ -293,7 +320,11 @@ func (s *Server) showKpopBallots(w http.ResponseWriter, r *http.Request, v *visi
 	sc := decodeSeasonSchema(se)
 	d := view.KpopBallotsData{Season: se, Songs: songs, Curations: curations, Message: message, Running: s.Kpop.Running() == kpop.JobSongs}
 	for _, b := range rows {
-		d.Ballots = append(d.Ballots, view.KpopStaffBallot{KpopBallot: b, Fill: kpopmaxxing.ComputeFillPercent(sc, decodeBallotState(b.State))})
+		state, err := awards.State(b)
+		if err != nil {
+			return err
+		}
+		d.Ballots = append(d.Ballots, view.KpopStaffBallot{KpopBallot: b, Fill: kpopmaxxing.ComputeFillPercent(sc, state)})
 	}
 	return s.show(w, r, status, view.StaffKpopBallots(s.page(v, "Kpopmaxxing ballots"), d))
 }

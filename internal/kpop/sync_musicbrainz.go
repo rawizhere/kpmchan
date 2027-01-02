@@ -1,9 +1,9 @@
 package kpop
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -31,30 +31,17 @@ type MusicBrainzArtist struct {
 }
 
 type MusicBrainzClient struct {
-	BaseURL   string
-	UserAgent string
-	client    *http.Client
-	limiter   *rate.Limiter
-	breaker   *circuitBreaker
+	BaseURL string
+	limiter *rate.Limiter
+	remote  *remote
 }
 
-func NewMusicBrainzClient(baseURL, userAgent string, client *http.Client) *MusicBrainzClient {
-	if baseURL == "" {
-		baseURL = defaultMusicBrainzAPI
-	}
-	if userAgent == "" {
-		userAgent = defaultUserAgent
-	}
-	if client == nil {
-		client = &http.Client{Timeout: musicBrainzTimeout}
-	}
+func NewMusicBrainzClient(baseURL string, client *http.Client) *MusicBrainzClient {
 	return &MusicBrainzClient{
-		BaseURL:   strings.TrimRight(baseURL, "/"),
-		UserAgent: userAgent,
-		client:    client,
+		BaseURL: strings.TrimRight(cmp.Or(baseURL, defaultMusicBrainzAPI), "/"),
 		// MusicBrainz asks clients to stay at or below 1 request per second.
 		limiter: rate.NewLimiter(rate.Every(1100*time.Millisecond), 1),
-		breaker: newCircuitBreaker(),
+		remote:  newRemote(client, musicBrainzTimeout),
 	}
 }
 
@@ -103,41 +90,13 @@ func (m *MusicBrainzClient) SearchArtistByName(ctx context.Context, name string)
 }
 
 func (m *MusicBrainzClient) get(ctx context.Context, path string) ([]byte, error) {
-	host := hostOf(m.BaseURL)
-	if err := m.breaker.allow(host); err != nil {
+	if err := m.remote.ready(hostOf(m.BaseURL)); err != nil { // without a turn in the queue below
 		return nil, err
 	}
 	if err := m.limiter.Wait(ctx); err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.BaseURL+path, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", m.UserAgent)
-	req.Header.Set("Accept", "application/json")
-	resp, err := m.client.Do(req)
-	if err != nil {
-		m.breaker.failure(host)
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable { // its rate limit answers 503
-		ra := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
-		m.breaker.openFor(host, ra)
-		return nil, fmt.Errorf("kpop: musicbrainz status %d", resp.StatusCode)
-	}
-	if resp.StatusCode != http.StatusOK {
-		m.breaker.failure(host)
-		return nil, fmt.Errorf("kpop: musicbrainz status %d", resp.StatusCode)
-	}
-	data, err := readLimited(resp.Body, maxResponseBytes)
-	if err != nil {
-		m.breaker.failure(host)
-		return nil, err
-	}
-	m.breaker.success(host)
-	return data, nil
+	return m.remote.get(ctx, m.BaseURL+path, "application/json")
 }
 
 func ParseMusicBrainzArtist(data []byte) (MusicBrainzArtist, error) {

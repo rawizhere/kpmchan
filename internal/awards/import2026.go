@@ -134,6 +134,10 @@ func (im *importer) picture(ctx context.Context, name string) (savedFile, error)
 	}
 	defer staged.Discard()
 	id, err := im.db.SaveFile(ctx, staged.File, staged.Keep)
+	if _, refused := errors.AsType[board.Invalid](err); refused { // a banned picture
+		slog.WarnContext(ctx, "kpop 2026 import: picture skipped", "file", name, "err", err)
+		return savedFile{}, nil
+	}
 	if err != nil {
 		return savedFile{}, fmt.Errorf("save %s: %w", name, err)
 	}
@@ -398,7 +402,7 @@ func (im *importer) ballots(ctx context.Context, se store.KpopSeason, forms []kp
 		if err != nil {
 			return added, err
 		}
-		if row.DeletedAt != nil {
+		if row.DeletedAt != nil || row.Version > 1 { // staff deleted it, or it has its pictures
 			continue
 		}
 		if err := im.ballotFiles(ctx, row, form); err != nil {
@@ -407,9 +411,6 @@ func (im *importer) ballots(ctx context.Context, se store.KpopSeason, forms []kp
 	}
 	return added, nil
 }
-
-// anySeason allows writes that a closed season refuses to visitors.
-func anySeason(store.KpopSeason) error { return nil }
 
 func (im *importer) addBallot(ctx context.Context, se store.KpopSeason, form kpopmaxxing.LegacyForm, b kpopmaxxing.Ballot) (store.KpopBallot, error) {
 	state, err := json.Marshal(b.State)
@@ -429,41 +430,27 @@ func (im *importer) addBallot(ctx context.Context, se store.KpopSeason, form kpo
 		SeasonID: se.ID, PublicID: b.ID, EditSecretHash: secretHash, LegacyID: &form.ID, AuthorNick: nick,
 		State: state, StateHash: kpopmaxxing.StateHash(b.State), Excluded: b.Excluded,
 		CreatedAt: unixTime(form.Created), UpdatedAt: unixTime(form.Updated),
-	}, anySeason)
+	}, func(store.KpopSeason) error { return nil })
 }
 
 func (im *importer) ballotFiles(ctx context.Context, row store.KpopBallot, form kpopmaxxing.LegacyForm) error {
-	have, err := im.db.ListBallotFiles(ctx, row.ID)
-	if err != nil {
-		return err
-	}
-	stored := make(map[string]bool, len(have))
-	for _, f := range have {
-		stored[f.Slot] = true
-	}
-	w := store.BallotWrite{ID: row.ID, Allow: anySeason}
+	w := store.BallotWrite{ID: row.ID, Edit: func(store.KpopSeason, store.KpopBallot) (*store.BallotText, error) { return nil, nil }}
 	for field, name := range form.Images {
-		slot := strings.TrimSuffix(field, "-img")
-		if stored[slot] {
-			continue
-		}
 		f, err := im.picture(ctx, name)
 		if err != nil {
 			return err
 		}
 		if f.id != 0 {
-			w.Put = append(w.Put, store.KpopBallotFile{Slot: slot, FileID: f.id, SrcURL: f.url})
+			w.Put = append(w.Put, store.KpopBallotFile{Slot: strings.TrimSuffix(field, "-img"), FileID: f.id, SrcURL: f.url})
 		}
 	}
 	if row.PosterFileID == nil {
+		var err error
 		if w.Poster, err = im.pictureID(ctx, form.Poster); err != nil {
 			return err
 		}
 	}
-	if len(w.Put) == 0 && w.Poster == nil {
-		return nil
-	}
-	_, err = im.db.WriteBallot(ctx, w)
+	_, err := im.db.WriteBallot(ctx, w)
 	return err
 }
 

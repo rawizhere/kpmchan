@@ -41,9 +41,6 @@ func ExtractSongs(s SeasonSchema, ballots []Ballot, cat CatalogLookup) []Extract
 					artist := strings.TrimSpace(b.State.Texts[k+"-artist"])
 					name := strings.TrimSpace(b.State.Texts[k+"-name"])
 					if name == "" {
-						name = strings.TrimSpace(b.State.Texts[k+"-cap"])
-					}
-					if name == "" {
 						continue
 					}
 					key, who, title := SplitSong(artist, name, cat)

@@ -1,11 +1,14 @@
 package kpop
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -68,11 +71,8 @@ type Service struct {
 
 	reload  sync.Mutex
 	mu      sync.Mutex
-	pending map[int64]struct{}
-	forced  map[int64]struct{}
-	retries map[int64]int
-	misses  map[int64]time.Time
-	noPhoto map[int64]bool // groups whose photos were looked for since the start
+	lookups map[int64]*lookup // by artist
+	noPhoto map[int64]bool    // groups whose photos were looked for since the start
 	wake    chan struct{}
 	jobs    chan job
 	running atomic.Pointer[string]
@@ -85,10 +85,10 @@ type job struct {
 
 func NewService(store Store, opts ServiceOptions) *Service {
 	if opts.Wikidata == nil {
-		opts.Wikidata = NewWikidataClient("", defaultUserAgent, opts.HTTPClient)
+		opts.Wikidata = NewWikidataClient("", opts.HTTPClient)
 	}
 	if opts.MusicBrainz == nil {
-		opts.MusicBrainz = NewMusicBrainzClient("", defaultUserAgent, opts.HTTPClient)
+		opts.MusicBrainz = NewMusicBrainzClient("", opts.HTTPClient)
 	}
 	if opts.Kastden == nil {
 		opts.Kastden = NewKastdenClient("", opts.HTTPClient)
@@ -130,10 +130,7 @@ func NewService(store Store, opts ServiceOptions) *Service {
 		syncHours:   opts.SyncHours,
 		playsHours:  opts.PlaysHours,
 		now:         opts.Now,
-		pending:     make(map[int64]struct{}),
-		forced:      make(map[int64]struct{}),
-		retries:     make(map[int64]int),
-		misses:      make(map[int64]time.Time),
+		lookups:     make(map[int64]*lookup),
 		noPhoto:     make(map[int64]bool),
 		wake:        make(chan struct{}, 1),
 		jobs:        make(chan job, 8),
@@ -160,26 +157,35 @@ func (s *Service) Reload(ctx context.Context) error {
 	return nil
 }
 
-// EnrichArtist queues an artist ID for coalesced batch enrichment, skipping negative-miss backoff.
-func (s *Service) EnrichArtist(artistID int64) bool {
-	if artistID <= 0 {
+// lookup is the state of one artist in the search for its details.
+type lookup struct {
+	queued bool
+	forced bool      // staff asked, so it runs with the sync switched off
+	tries  int       // failed in a row
+	wait   time.Time // not found lately, so the schedule asks again only after this
+}
+
+// EnrichArtist queues an artist for the next batch, unless it was not found lately or the sync is off.
+func (s *Service) EnrichArtist(id int64) bool { return s.queueLookup(id, false) }
+
+// ForceEnrichArtist queues an artist that staff asked for.
+func (s *Service) ForceEnrichArtist(id int64) bool { return s.queueLookup(id, true) }
+
+func (s *Service) queueLookup(id int64, forced bool) bool {
+	if id <= 0 || !forced && !s.enabled() {
 		return false
 	}
-	if !s.enabled() {
-		return false
-	}
-	now := s.now()
 	s.mu.Lock()
-	if until, ok := s.misses[artistID]; ok && now.Before(until) {
-		s.mu.Unlock()
+	defer s.mu.Unlock()
+	l := s.lookups[id]
+	if l == nil || forced {
+		l = &lookup{forced: forced}
+		s.lookups[id] = l
+	}
+	if l.queued || s.now().Before(l.wait) {
 		return false
 	}
-	if _, dup := s.pending[artistID]; dup {
-		s.mu.Unlock()
-		return false
-	}
-	s.pending[artistID] = struct{}{}
-	s.mu.Unlock()
+	l.queued = true
 	select {
 	case s.wake <- struct{}{}:
 	default:
@@ -187,185 +193,139 @@ func (s *Service) EnrichArtist(artistID int64) bool {
 	return true
 }
 
-// ForceEnrichArtist enqueues an artist ID for enrichment regardless of Enabled() or miss backoff.
-func (s *Service) ForceEnrichArtist(artistID int64) bool {
-	if artistID <= 0 {
-		return false
-	}
+// takeLookups returns the next batch. Every artist of it must then go to doneLookup, retryLookup or missLookup.
+func (s *Service) takeLookups(onlyForced bool) []int64 {
 	s.mu.Lock()
-	delete(s.misses, artistID)
-	delete(s.retries, artistID)
-	s.pending[artistID] = struct{}{}
-	s.forced[artistID] = struct{}{}
-	s.mu.Unlock()
-	select {
-	case s.wake <- struct{}{}:
-	default:
+	defer s.mu.Unlock()
+	var ids []int64
+	for id, l := range s.lookups {
+		if l.queued && (l.forced || !onlyForced) && len(ids) < maxEnrichBatch {
+			l.queued = false
+			ids = append(ids, id)
+		}
 	}
-	return true
+	return ids
 }
 
-func (s *Service) DrainEnrichBatch(ctx context.Context) ([]EnrichResult, error) {
-	onlyForced := !s.enabled()
-	ids := s.popPending(maxEnrichBatch, onlyForced)
-	if len(ids) == 0 {
-		return nil, nil
+func (s *Service) doneLookup(id int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if l := s.lookups[id]; l != nil && !l.queued {
+		delete(s.lookups, id)
 	}
+}
+
+func (s *Service) missLookup(id int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if l := s.lookups[id]; l == nil || !l.queued { // staff can ask again in the meantime
+		s.lookups[id] = &lookup{wait: s.now().Add(s.missBackoff)}
+	}
+}
+
+// retryLookup puts an artist back. A paused site was not asked, so that is not a failed try.
+func (s *Service) retryLookup(id int64, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l := s.lookups[id]
+	if l == nil {
+		return
+	}
+	if !errors.Is(err, ErrCircuitOpen) {
+		l.tries++
+	}
+	l.queued = l.tries <= maxEnrichRetries
+	if !l.queued {
+		*l = lookup{wait: s.now().Add(s.missBackoff)}
+	}
+}
+
+// enrich asks Wikidata about a batch in one request. MusicBrainz finds the Wikidata ids that the catalog lacks, and its own facts fill the gaps.
+func (s *Service) enrich(ctx context.Context, ids []int64) ([]EnrichResult, error) {
 	artists, err := s.store.GetArtistsByIDs(ctx, ids)
 	if err != nil {
-		s.requeueFailed(ids)
+		for _, id := range ids {
+			s.retryLookup(id, err)
+		}
 		return nil, err
 	}
-	byID := make(map[int64]Artist, len(artists))
+	var results, found []EnrichResult
+	var errs []error
+	gone := slices.Clone(ids)
+	byQID := make(map[string]EnrichResult)
 	for _, a := range artists {
-		byID[a.ID] = a
-	}
-
-	var qids []string
-	qidToID := make(map[string]int64, len(artists))
-	mbFallback := make(map[int64]EnrichResult)
-	var toSave []EnrichResult
-	var lookupErr error
-	results := make([]EnrichResult, 0, len(ids))
-	for _, id := range ids {
-		a, ok := byID[id]
-		if !ok {
-			s.markMiss(id)
-			continue
-		}
+		gone = slices.DeleteFunc(gone, func(id int64) bool { return id == a.ID })
 		if a.ManualOverride {
-			results = append(results, EnrichResult{ArtistID: id, ManualOverride: true, Source: SourceManual})
+			results = append(results, EnrichResult{ArtistID: a.ID, ManualOverride: true, Source: SourceManual})
+			s.doneLookup(a.ID)
 			continue
 		}
+		known, ok := EnrichResult{ArtistID: a.ID, WikidataID: a.WikidataID}, true
 		if a.WikidataID == "" {
-			mbRes, found, mbErr := s.discoverViaMusicBrainz(ctx, a)
-			if !found {
-				switch {
-				case mbErr == nil:
-					s.markMiss(id)
-				case errors.Is(mbErr, ErrCircuitOpen): // nobody asked about this artist, so it is not a failed try
-					s.requeue(id)
-					lookupErr = mbErr
-				default:
-					s.requeueFailed([]int64{id})
-				}
-				continue
+			known, ok, err = s.discoverViaMusicBrainz(ctx, a)
+			if errors.Is(err, ErrCircuitOpen) {
+				errs = append(errs, err)
 			}
-			if mbRes.Generation == 0 && mbRes.DebutDate != "" {
-				mbRes.Generation = Generation(mbRes.DebutDate)
-			}
-			if mbRes.WikidataID != "" {
-				mbFallback[id] = mbRes
-				qids = append(qids, mbRes.WikidataID)
-				qidToID[mbRes.WikidataID] = a.ID
-				continue
-			}
-			toSave = append(toSave, mbRes)
-			results = append(results, mbRes)
-			continue
 		}
-		qids = append(qids, a.WikidataID)
-		qidToID[a.WikidataID] = a.ID
+		switch {
+		case err != nil:
+			s.retryLookup(a.ID, err)
+		case !ok:
+			s.missLookup(a.ID)
+		case known.WikidataID != "":
+			byQID[known.WikidataID] = known
+		default:
+			found = append(found, known)
+		}
 	}
+	for _, id := range gone {
+		s.missLookup(id)
+	}
+	if len(byQID) > 0 {
+		rows, err := s.wikidata.FetchArtists(ctx, slices.Collect(maps.Keys(byQID)))
+		errs = append(errs, err)
+		for _, wa := range rows {
+			if mb, ok := byQID[wa.QID]; ok {
+				found = append(found, mb.with(wa))
+				delete(byQID, wa.QID)
+			}
+		}
+		for _, left := range byQID {
+			switch {
+			case left.Source != "": // MusicBrainz knows it
+				found = append(found, left)
+			case err != nil:
+				s.retryLookup(left.ArtistID, err)
+			default:
+				s.missLookup(left.ArtistID)
+			}
+		}
+	}
+	if len(found) == 0 {
+		return results, errors.Join(errs...)
+	}
+	for i := range found {
+		found[i].Generation = Generation(found[i].DebutDate)
+	}
+	if err := s.store.SaveEnrichResults(ctx, found); err != nil {
+		for _, res := range found {
+			s.retryLookup(res.ArtistID, err)
+		}
+		return results, errors.Join(append(errs, err)...)
+	}
+	for _, res := range found {
+		s.doneLookup(res.ArtistID)
+	}
+	return append(results, found...), errors.Join(append(errs, s.Reload(ctx))...)
+}
 
-	if len(qids) > 0 {
-		fetched, err := s.wikidata.FetchArtists(ctx, qids)
-		if err != nil {
-			var failed []int64
-			for qid, id := range qidToID {
-				if mbRes, ok := mbFallback[id]; ok {
-					toSave = append(toSave, mbRes)
-					results = append(results, mbRes)
-					delete(qidToID, qid)
-				} else {
-					failed = append(failed, id)
-				}
-			}
-			if len(failed) > 0 {
-				s.requeueFailed(failed)
-			}
-			if len(toSave) > 0 {
-				if saveErr := s.store.SaveEnrichResults(ctx, toSave); saveErr != nil {
-					for _, res := range toSave {
-						s.requeueFailed([]int64{res.ArtistID})
-					}
-					err = errors.Join(err, saveErr)
-				} else {
-					err = errors.Join(err, s.Reload(ctx))
-				}
-			}
-			return results, errors.Join(err, lookupErr)
-		}
-
-		seenQID := make(map[string]struct{}, len(fetched))
-		for _, wa := range fetched {
-			id, ok := qidToID[wa.QID]
-			if !ok {
-				continue
-			}
-			seenQID[wa.QID] = struct{}{}
-			res := EnrichResult{
-				ArtistID:      id,
-				NameKO:        wa.NameKO,
-				DebutDate:     wa.DebutDate,
-				DisbandedDate: wa.DisbandedDate,
-				CompanyRaw:    wa.RecordLabel,
-				Fandom:        wa.Fandom,
-				WikidataID:    wa.QID,
-				MusicBrainzID: wa.MusicBrainzID,
-				SpotifyID:     wa.SpotifyID,
-				YouTubeID:     wa.YouTubeID,
-				Source:        SourceWikidata,
-			}
-			if mbRes, ok := mbFallback[id]; ok {
-				if res.MusicBrainzID == "" {
-					res.MusicBrainzID = mbRes.MusicBrainzID
-				}
-				if len(res.Aliases) == 0 {
-					res.Aliases = mbRes.Aliases
-				}
-				if res.DebutDate == "" {
-					res.DebutDate = mbRes.DebutDate
-				}
-				if res.DisbandedDate == "" {
-					res.DisbandedDate = mbRes.DisbandedDate
-				}
-				if res.CompanyRaw == "" {
-					res.CompanyRaw = mbRes.CompanyRaw
-				}
-			}
-			if res.Generation == 0 && res.DebutDate != "" {
-				res.Generation = Generation(res.DebutDate)
-			}
-			toSave = append(toSave, res)
-			results = append(results, res)
-		}
-		for qid, id := range qidToID {
-			if _, found := seenQID[qid]; !found {
-				if mbRes, ok := mbFallback[id]; ok {
-					toSave = append(toSave, mbRes)
-					results = append(results, mbRes)
-				} else {
-					s.markMiss(id)
-				}
-			}
-		}
-	}
-	if len(toSave) > 0 {
-		if err := s.store.SaveEnrichResults(ctx, toSave); err != nil {
-			failed := make([]int64, 0, len(toSave))
-			for _, res := range toSave {
-				failed = append(failed, res.ArtistID)
-			}
-			s.requeueFailed(failed)
-			return results, err
-		}
-		if err := s.Reload(ctx); err != nil {
-			return results, err
-		}
-	}
-	s.clearRetries(ids)
-	return results, lookupErr
+// with adds what Wikidata knows. It wins where MusicBrainz says something else.
+func (r EnrichResult) with(wa WikidataArtist) EnrichResult {
+	r.Source, r.NameKO, r.Fandom = SourceWikidata, wa.NameKO, wa.Fandom
+	r.DebutDate, r.DisbandedDate = cmp.Or(wa.DebutDate, r.DebutDate), cmp.Or(wa.DisbandedDate, r.DisbandedDate)
+	r.CompanyRaw, r.MusicBrainzID = cmp.Or(wa.RecordLabel, r.CompanyRaw), cmp.Or(wa.MusicBrainzID, r.MusicBrainzID)
+	r.SpotifyID, r.YouTubeID = cmp.Or(wa.SpotifyID, r.SpotifyID), cmp.Or(wa.YouTubeID, r.YouTubeID)
+	return r
 }
 
 func (s *Service) discoverViaMusicBrainz(ctx context.Context, a Artist) (EnrichResult, bool, error) {
@@ -401,83 +361,6 @@ func (s *Service) discoverViaMusicBrainz(ctx context.Context, a Artist) (EnrichR
 		YouTubeID:     mb.YouTubeID,
 		Source:        SourceMusicBrainz,
 	}, true, nil
-}
-
-func (s *Service) hasPending() bool {
-	s.mu.Lock()
-	n := len(s.pending)
-	s.mu.Unlock()
-	return n > 0
-}
-
-func (s *Service) hasForced() bool {
-	s.mu.Lock()
-	n := len(s.forced)
-	s.mu.Unlock()
-	return n > 0
-}
-
-func (s *Service) popPending(limit int, onlyForced bool) []int64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.pending) == 0 {
-		return nil
-	}
-	src := s.pending
-	if onlyForced {
-		if len(s.forced) == 0 {
-			return nil
-		}
-		src = s.forced
-	}
-	ids := make([]int64, 0, min(len(src), limit))
-	for id := range src {
-		ids = append(ids, id)
-		delete(s.pending, id)
-		delete(s.forced, id)
-		if len(ids) >= limit {
-			break
-		}
-	}
-	return ids
-}
-
-func (s *Service) requeue(id int64) {
-	s.mu.Lock()
-	s.pending[id] = struct{}{}
-	s.mu.Unlock()
-}
-
-func (s *Service) requeueFailed(ids []int64) {
-	now := s.now()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, id := range ids {
-		s.retries[id]++
-		if s.retries[id] > maxEnrichRetries {
-			delete(s.retries, id)
-			s.misses[id] = now.Add(s.missBackoff)
-			continue
-		}
-		s.pending[id] = struct{}{}
-	}
-}
-
-func (s *Service) clearRetries(ids []int64) {
-	s.mu.Lock()
-	for _, id := range ids {
-		if _, stillPending := s.pending[id]; !stillPending {
-			delete(s.retries, id)
-		}
-	}
-	s.mu.Unlock()
-}
-
-func (s *Service) markMiss(id int64) {
-	s.mu.Lock()
-	delete(s.retries, id)
-	s.misses[id] = s.now().Add(s.missBackoff)
-	s.mu.Unlock()
 }
 
 func (s *Service) refreshIdols(ctx context.Context) (int, error) {
@@ -545,17 +428,20 @@ func (s *Service) syncCatalog(ctx context.Context, force bool) (int, error) {
 
 func (s *Service) drain(ctx context.Context) (int, error) {
 	items := 0
-	for s.hasPending() && (s.enabled() || s.hasForced()) {
+	for {
 		if err := ctx.Err(); err != nil {
 			return items, err
 		}
-		res, err := s.DrainEnrichBatch(ctx)
+		ids := s.takeLookups(!s.enabled())
+		if len(ids) == 0 {
+			return items, nil
+		}
+		res, err := s.enrich(ctx, ids)
 		items += len(res)
 		if err != nil {
 			return items, err
 		}
 	}
-	return items, nil
 }
 
 // fetchPhotos looks for photos of members who have none, a few groups at a time.
@@ -583,6 +469,10 @@ func (s *Service) fetchPhotos(ctx context.Context) (int, error) {
 		if errors.Is(err, ErrCircuitOpen) || ctx.Err() != nil {
 			return saved, err
 		}
+		if err != nil {
+			slog.WarnContext(ctx, "kpop: group photos", "group", group.Name, "err", err)
+			continue
+		}
 		s.noPhoto[gid] = true
 		for _, id := range missing[gid] {
 			src := photos[Normalize(id.StageName)]
@@ -594,6 +484,9 @@ func (s *Service) fetchPhotos(ctx context.Context) (int, error) {
 				err = s.store.SaveIdolPhoto(ctx, id.ID, data)
 			}
 			if err != nil {
+				if !errors.Is(err, errNoPage) {
+					delete(s.noPhoto, gid) // it may work the next time
+				}
 				slog.WarnContext(ctx, "kpop: idol photo", "idol", id.Slug, "err", err)
 				continue
 			}

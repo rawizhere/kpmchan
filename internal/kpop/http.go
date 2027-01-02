@@ -1,6 +1,8 @@
 package kpop
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -12,112 +14,118 @@ import (
 )
 
 const (
-	defaultBreakerThreshold = 3
-	defaultBreakerCooldown  = 2 * time.Minute
-	maxResponseBytes        = 8 << 20
+	maxFailures      = 3
+	pauseAfterErrors = 2 * time.Minute
+	maxResponseBytes = 8 << 20
 )
 
-// ErrCircuitOpen is returned when a remote host is temporarily paused after errors or 429s.
-var ErrCircuitOpen = errors.New("kpop: circuit breaker open")
+var (
+	// ErrCircuitOpen means that a host is not asked now, because it limited us or failed several times in a row.
+	ErrCircuitOpen = errors.New("kpop: the host is paused")
+	ErrRateLimit   = errors.New("kpop: rate limited")
+	errNoPage      = errors.New("kpop: no such page")
+)
 
-type circuitBreaker struct {
-	mu        sync.Mutex
-	threshold int
-	cooldown  time.Duration
-	now       func() time.Time
-	hosts     map[string]*hostState
+// remote asks other sites. It pauses a host that limits the rate or keeps failing.
+type remote struct {
+	client *http.Client
+	mu     sync.Mutex
+	hosts  map[string]hostState
 }
 
 type hostState struct {
-	failures  int
-	openUntil time.Time
+	failures int
+	paused   time.Time // until then
 }
 
-func newCircuitBreaker() *circuitBreaker {
-	return &circuitBreaker{
-		threshold: defaultBreakerThreshold,
-		cooldown:  defaultBreakerCooldown,
-		now:       time.Now,
-		hosts:     make(map[string]*hostState),
+func newRemote(client *http.Client, timeout time.Duration) *remote {
+	if client == nil {
+		client = &http.Client{Timeout: timeout}
 	}
+	return &remote{client: client, hosts: make(map[string]hostState)}
 }
 
-func (cb *circuitBreaker) allow(host string) error {
-	cb.mu.Lock()
-	defer cb.mu.Unlock()
-	st, ok := cb.hosts[host]
-	if !ok {
-		return nil
+func (r *remote) get(ctx context.Context, url, accept string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
 	}
-	now := cb.now()
-	if now.Before(st.openUntil) {
-		return fmt.Errorf("%w for %s until %s", ErrCircuitOpen, host, st.openUntil.Format(time.RFC3339))
+	if accept != "" {
+		req.Header.Set("Accept", accept)
+	}
+	return r.do(req)
+}
+
+// do returns the body of a good answer.
+func (r *remote) do(req *http.Request) ([]byte, error) {
+	host := req.URL.Host
+	if err := r.ready(host); err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", defaultUserAgent)
+	resp, err := r.client.Do(req)
+	if err != nil {
+		r.failed(host)
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	if err == nil && len(data) > maxResponseBytes {
+		err = fmt.Errorf("kpop: an answer of %s exceeds %d bytes", host, maxResponseBytes)
+	}
+	status := resp.StatusCode
+	switch {
+	case err != nil:
+		r.failed(host)
+		return nil, err
+	case status >= 200 && status < 300:
+		r.set(host, hostState{})
+		return data, nil
+	case status == http.StatusNotFound:
+		r.set(host, hostState{})
+		return nil, fmt.Errorf("%w: %s", errNoPage, req.URL.Path)
+	// MusicBrainz limits with a 503, and Spotify can send its quota error with another status.
+	case status == http.StatusTooManyRequests, status == http.StatusServiceUnavailable, bytes.Contains(data, []byte("QUOTA_EXCEEDED")):
+		r.set(host, hostState{paused: time.Now().Add(retryAfterHeader(resp.Header.Get("Retry-After")))})
+		return nil, fmt.Errorf("%w by %s", ErrRateLimit, host)
+	}
+	r.failed(host)
+	return nil, fmt.Errorf("kpop: %s %s%s: status %d", req.Method, host, req.URL.Path, status)
+}
+
+func (r *remote) ready(host string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if until := r.hosts[host].paused; time.Now().Before(until) {
+		return fmt.Errorf("%w: %s until %s", ErrCircuitOpen, host, until.Format(time.RFC3339))
 	}
 	return nil
 }
 
-func (cb *circuitBreaker) success(host string) {
-	cb.mu.Lock()
-	defer cb.mu.Unlock()
-	if st, ok := cb.hosts[host]; ok {
-		st.failures = 0
-		st.openUntil = time.Time{}
-	}
+func (r *remote) set(host string, st hostState) {
+	r.mu.Lock()
+	r.hosts[host] = st
+	r.mu.Unlock()
 }
 
-func (cb *circuitBreaker) openFor(host string, d time.Duration) {
-	if d <= 0 {
-		d = cb.cooldown
-	}
-	cb.mu.Lock()
-	defer cb.mu.Unlock()
-	st := cb.hosts[host]
-	if st == nil {
-		st = &hostState{}
-		cb.hosts[host] = st
-	}
+func (r *remote) failed(host string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	st := r.hosts[host]
 	st.failures++
-	st.openUntil = cb.now().Add(d)
+	if st.failures >= maxFailures {
+		st.paused = time.Now().Add(pauseAfterErrors)
+	}
+	r.hosts[host] = st
 }
 
-func (cb *circuitBreaker) failure(host string) {
-	cb.mu.Lock()
-	defer cb.mu.Unlock()
-	st := cb.hosts[host]
-	if st == nil {
-		st = &hostState{}
-		cb.hosts[host] = st
-	}
-	st.failures++
-	if st.failures >= cb.threshold {
-		st.openUntil = cb.now().Add(cb.cooldown)
-	}
-}
-
-func parseRetryAfter(val string, now time.Time) time.Duration {
+func retryAfterHeader(val string) time.Duration {
 	val = strings.TrimSpace(val)
-	if val == "" {
-		return 0
-	}
 	if secs, err := strconv.Atoi(val); err == nil && secs > 0 {
 		return time.Duration(secs) * time.Second
 	}
-	if t, err := http.ParseTime(val); err == nil && t.After(now) {
-		return t.Sub(now)
+	if t, err := http.ParseTime(val); err == nil && time.Until(t) > 0 {
+		return time.Until(t)
 	}
-	return 0
-}
-
-func readLimited(r io.Reader, limit int64) ([]byte, error) {
-	if limit <= 0 {
-		limit = maxResponseBytes
-	}
-	data, err := io.ReadAll(io.LimitReader(r, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("kpop: response exceeds %d bytes", limit)
-	}
-	return data, nil
+	return pauseAfterErrors
 }

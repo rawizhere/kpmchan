@@ -1,9 +1,9 @@
 package kpop
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -15,9 +15,6 @@ const (
 	defaultWikidataSPARQL = "https://query.wikidata.org/sparql"
 	wikidataTimeout       = 25 * time.Second
 )
-
-// ErrWikidataRateLimit is returned when Wikidata responds with HTTP 429.
-var ErrWikidataRateLimit = errors.New("kpop: wikidata rate limited")
 
 type WikidataArtist struct {
 	QID           string
@@ -33,28 +30,12 @@ type WikidataArtist struct {
 }
 
 type WikidataClient struct {
-	Endpoint  string
-	UserAgent string
-	client    *http.Client
-	breaker   *circuitBreaker
+	Endpoint string
+	remote   *remote
 }
 
-func NewWikidataClient(endpoint, userAgent string, client *http.Client) *WikidataClient {
-	if endpoint == "" {
-		endpoint = defaultWikidataSPARQL
-	}
-	if userAgent == "" {
-		userAgent = defaultUserAgent
-	}
-	if client == nil {
-		client = &http.Client{Timeout: wikidataTimeout}
-	}
-	return &WikidataClient{
-		Endpoint:  endpoint,
-		UserAgent: userAgent,
-		client:    client,
-		breaker:   newCircuitBreaker(),
-	}
+func NewWikidataClient(endpoint string, client *http.Client) *WikidataClient {
+	return &WikidataClient{Endpoint: cmp.Or(endpoint, defaultWikidataSPARQL), remote: newRemote(client, wikidataTimeout)}
 }
 
 func BuildArtistsSPARQL(qids []string) string {
@@ -88,47 +69,12 @@ func (w *WikidataClient) FetchArtists(ctx context.Context, qids []string) ([]Wik
 	if len(qids) == 0 {
 		return nil, nil
 	}
-	data, err := w.query(ctx, BuildArtistsSPARQL(qids))
+	params := url.Values{"query": {BuildArtistsSPARQL(qids)}, "format": {"json"}}
+	data, err := w.remote.get(ctx, w.Endpoint+"?"+params.Encode(), "application/sparql-results+json")
 	if err != nil {
 		return nil, err
 	}
 	return ParseWikidataArtists(data)
-}
-
-func (w *WikidataClient) query(ctx context.Context, sparql string) ([]byte, error) {
-	host := hostOf(w.Endpoint)
-	if err := w.breaker.allow(host); err != nil {
-		return nil, err
-	}
-	params := url.Values{"query": {sparql}, "format": {"json"}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, w.Endpoint+"?"+params.Encode(), nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/sparql-results+json")
-	req.Header.Set("User-Agent", w.UserAgent)
-	resp, err := w.client.Do(req)
-	if err != nil {
-		w.breaker.failure(host)
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode == http.StatusTooManyRequests {
-		ra := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
-		w.breaker.openFor(host, ra)
-		return nil, ErrWikidataRateLimit
-	}
-	if resp.StatusCode != http.StatusOK {
-		w.breaker.failure(host)
-		return nil, fmt.Errorf("kpop: wikidata status %d", resp.StatusCode)
-	}
-	data, err := readLimited(resp.Body, maxResponseBytes)
-	if err != nil {
-		w.breaker.failure(host)
-		return nil, err
-	}
-	w.breaker.success(host)
-	return data, nil
 }
 
 func ParseWikidataArtists(data []byte) ([]WikidataArtist, error) {

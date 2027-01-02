@@ -159,7 +159,7 @@ func serve(ctx context.Context, cfg config.Config, db *store.Store) error {
 	background.Go(func() { watch.Run(ctx) })
 
 	handler, err := web.New(web.Deps{
-		Topics: topicBot, Config: cfg, Store: db, Library: library, Posting: posts, Hub: hub, Captcha: captcha.New(), Rooms: watch, Releases: calendar, Kpop: kpopSvc, KpopLayouts: kpopmaxxing.NewLayoutCache(), BotName: botName, SyncStickers: syncStickers,
+		Topics: topicBot, Config: cfg, Store: db, Library: library, Posting: posts, Hub: hub, Captcha: captcha.New(), Rooms: watch, Releases: calendar, Kpop: kpopSvc, BotName: botName, SyncStickers: syncStickers,
 	})
 	if err != nil {
 		return err

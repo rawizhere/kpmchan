@@ -109,7 +109,6 @@ type EnrichResult struct {
 	NameKO         string
 	Aliases        []string
 	Generation     int
-	ParentArtistID int64
 	CompanyRaw     string
 	DebutDate      string
 	DisbandedDate  string
@@ -120,7 +119,6 @@ type EnrichResult struct {
 	YouTubeID      string
 	Source         string
 	ManualOverride bool
-	Err            error
 }
 
 type SearchHit struct {

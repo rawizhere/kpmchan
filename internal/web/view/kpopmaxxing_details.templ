@@ -8,19 +8,10 @@ import (
 	"github.com/rawizhere/pabochan/internal/kpopmaxxing"
 )
 
-type KpopDetailsFilter struct {
-	Voter  string
-	Artist string
-	Idol   string
-	Gen    int
-	Query  string
-}
-
 type KpopDetailsData struct {
 	Details          kpopmaxxing.DetailsView
 	Generations      []kpopmaxxing.GenerationResult
 	Agencies         []kpopmaxxing.AgencyResult
-	Matches          []kpopmaxxing.MatchResult
 	TotalAnswers     int
 	TotalArtists     int
 	TotalNominations int
@@ -34,7 +25,7 @@ type kpopVoterPick struct {
 	Image    string
 }
 
-templ KpopDetailsPage(p Page, seasonSlug, seasonTitle string, data KpopDetailsData, filter KpopDetailsFilter) {
+templ KpopDetailsPage(p Page, seasonSlug, seasonTitle string, data KpopDetailsData, filter kpopmaxxing.DetailsFilter) {
 	@Layout(p) {
 		<div class="banner">
 			<h1>{ seasonTitle } — { tr(ctx, "Details") }</h1>
@@ -94,7 +85,7 @@ templ KpopDetailsPage(p Page, seasonSlug, seasonTitle string, data KpopDetailsDa
 						if len(data.Agencies) > 0 {
 							<a href="#sec-agencies">{ tr(ctx, "Agencies") }</a>
 						}
-						if len(data.Matches) > 0 {
+						if len(data.Details.Matches) > 0 {
 							<a href="#sec-matches">{ tr(ctx, "Taste matches") }</a>
 						}
 						if len(data.Details.Artists) > 0 {
@@ -216,8 +207,8 @@ templ KpopDetailsPage(p Page, seasonSlug, seasonTitle string, data KpopDetailsDa
 							</div>
 						</section>
 					}
-					if len(data.Matches) > 0 {
-						{{ topMatches := sliceMatches(data.Matches, 15) }}
+					if len(data.Details.Matches) > 0 {
+						{{ topMatches := sliceMatches(data.Details.Matches, 15) }}
 						<section id="sec-matches" class="panel">
 							<h2>{ tr(ctx, "Taste matches") }</h2>
 							<div class="kpm-bars">
@@ -454,7 +445,7 @@ templ kpopRankRow(seasonSlug string, rank int, entry kpopmaxxing.RankedEntry, ma
 	</div>
 }
 
-func hasServerFilter(f KpopDetailsFilter) bool {
+func hasServerFilter(f kpopmaxxing.DetailsFilter) bool {
 	return f.Voter != "" || f.Artist != "" || f.Idol != "" || f.Gen > 0 || f.Query != ""
 }
 
@@ -627,15 +618,9 @@ func voterTopPicks(groups []kpopmaxxing.DetailsGroup, nick string, limit int) []
 	return picks
 }
 
-// ArtistText and IdolText are what the artist and idol filters search. The page repeats them on its rows, so that details.js finds the same entries.
-func ArtistText(e kpopmaxxing.RankedEntry) string {
-	return strings.ToLower(e.Artist + " " + e.Group + " " + e.Name)
-}
-
-func IdolText(e kpopmaxxing.RankedEntry) string { return strings.ToLower(e.Stage + " " + e.Name) }
-
 func rowFilter(e kpopmaxxing.RankedEntry) templ.Attributes {
-	return templ.Attributes{"data-artist": ArtistText(e), "data-idol": IdolText(e), "data-gen": fmtIntOrEmpty(e.Gen)}
+	artist, idol := e.SearchText()
+	return templ.Attributes{"data-artist": artist, "data-idol": idol, "data-gen": fmtIntOrEmpty(e.Gen)}
 }
 
 func fmtIntOrEmpty(n int) string {

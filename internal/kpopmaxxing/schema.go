@@ -1,6 +1,9 @@
 package kpopmaxxing
 
 import (
+	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -156,13 +159,7 @@ type LayoutConfig struct {
 	Radius     int            `json:"radius,omitempty"`
 	SideWidth  int            `json:"side_width,omitempty"`
 	CoverSize  int            `json:"cover_size,omitempty"`
-	SlotLabel  LocalizedText  `json:"slot_label,omitempty"`
 	AuthorHead LocalizedText  `json:"author_head,omitempty"`
-	NoteLabel  LocalizedText  `json:"note_label,omitempty"`
-	ArtistPH   LocalizedText  `json:"artist_ph,omitempty"`
-	TitlePH    LocalizedText  `json:"title_ph,omitempty"`
-	TrackPH    LocalizedText  `json:"track_ph,omitempty"`
-	AuthorPH   LocalizedText  `json:"author_ph,omitempty"`
 }
 
 type SlideSpec struct {
@@ -215,60 +212,25 @@ type SeasonSchema struct {
 	Music       MusicConfig   `json:"music,omitempty"`
 }
 
-type LocalizedTheme struct {
-	Slug   string `json:"slug"`
-	Name   string `json:"name"`
-	BG     string `json:"bg"`
-	BG2    string `json:"bg2"`
-	Card   string `json:"card"`
-	Card2  string `json:"card2"`
-	FG     string `json:"fg"`
-	Muted  string `json:"muted"`
-	Acc    string `json:"acc"`
-	Acc2   string `json:"acc2"`
-	Border string `json:"border"`
-	Shade  string `json:"shade"`
-	Light  bool   `json:"light,omitempty"`
-}
-
+// LocalizedNomination is a nomination with its texts in one language.
 type LocalizedNomination struct {
-	Slug         string         `json:"slug"`
-	Title        string         `json:"title"`
-	ShortTitle   string         `json:"short_title"`
-	Placeholder  string         `json:"placeholder"`
-	AnswerType   AnswerType     `json:"answer_type"`
-	LayoutKind   LayoutKind     `json:"layout_kind"`
-	SlotsCount   int            `json:"slots_count"`
-	Narrow       bool           `json:"narrow,omitempty"`
-	HasNote      bool           `json:"has_note,omitempty"`
-	Weight       int            `json:"weight"`
-	Sentiment    Sentiment      `json:"sentiment"`
-	ScoreRole    ScoreRole      `json:"score_role,omitempty"`
-	IsChart      bool           `json:"is_chart,omitempty"`
-	DetailsGroup string         `json:"details_group,omitempty"`
-	SlidePreset  string         `json:"slide_preset,omitempty"`
-	SlideOptions map[string]any `json:"slide_options,omitempty"`
-	Enabled      bool           `json:"enabled"`
+	Nomination
+	Title, ShortTitle, Placeholder string
 }
 
 type LocalizedCategory struct {
-	Slug        string                `json:"slug"`
-	Name        string                `json:"name"`
-	LayoutKind  string                `json:"layout_kind,omitempty"`
-	Nominations []LocalizedNomination `json:"nominations"`
+	Slug        string
+	Name        string
+	LayoutKind  string
+	Nominations []LocalizedNomination
 }
 
 type LocalizedSchema struct {
-	SeasonID   string              `json:"season_id"`
-	Slug       string              `json:"slug"`
-	Rev        int                 `json:"rev"`
-	Lang       string              `json:"lang"`
-	Title      string              `json:"title"`
-	MinFill    int                 `json:"min_fill"`
-	Themes     []LocalizedTheme    `json:"themes,omitempty"`
-	Categories []LocalizedCategory `json:"categories"`
-	Layout     LayoutConfig        `json:"layout"`
-	Music      MusicConfig         `json:"music,omitempty"`
+	Lang       string
+	Title      string
+	Themes     []Theme
+	Categories []LocalizedCategory
+	Layout     LayoutConfig
 }
 
 var slugRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,48}$`)
@@ -346,6 +308,15 @@ func ValidateSchema(s SeasonSchema) error {
 			default:
 				return fmt.Errorf("nomination %q has invalid sentiment %q", nom.Slug, nom.Sentiment)
 			}
+			switch nom.ScoreRole {
+			case ScoreRoleNone, ScoreRoleFeaturedOut, ScoreRoleTimeline:
+			case ScoreRoleAlbumChart, ScoreRoleTitleChart, ScoreRoleMVChart, ScoreRoleTrackChart:
+				if nom.AnswerType != AnswerTypeRelease {
+					return fmt.Errorf("nomination %q is a chart, so its answers must be releases", nom.Slug)
+				}
+			default:
+				return fmt.Errorf("nomination %q has invalid score_role %q", nom.Slug, nom.ScoreRole)
+			}
 		}
 	}
 	slides := make(map[string]bool)
@@ -402,54 +373,16 @@ func keyHolders(s SeasonSchema) map[string]Nomination {
 
 // ResolveLocale resolves all localized fields in s for lang with fallback to English.
 func ResolveLocale(s SeasonSchema, lang string) LocalizedSchema {
-	themes := make([]LocalizedTheme, len(s.Themes))
-	for i, t := range s.Themes {
-		themes[i] = LocalizedTheme{
-			Slug: t.Slug, Name: t.Name.Resolve(lang),
-			BG: t.BG, BG2: t.BG2, Card: t.Card, Card2: t.Card2,
-			FG: t.FG, Muted: t.Muted, Acc: t.Acc, Acc2: t.Acc2,
-			Border: t.Border, Shade: t.Shade, Light: t.Light,
-		}
-	}
 	cats := make([]LocalizedCategory, len(s.Categories))
 	for i, c := range s.Categories {
 		noms := make([]LocalizedNomination, len(c.Nominations))
 		for j, n := range c.Nominations {
-			short := n.ShortTitle.Resolve(lang)
-			if short == "" {
-				short = n.Title.Resolve(lang)
-			}
-			noms[j] = LocalizedNomination{
-				Slug:         n.Slug,
-				Title:        n.Title.Resolve(lang),
-				ShortTitle:   short,
-				Placeholder:  n.Placeholder.Resolve(lang),
-				AnswerType:   n.AnswerType,
-				LayoutKind:   n.LayoutKind,
-				SlotsCount:   max(n.SlotsCount, 1),
-				Narrow:       n.Narrow,
-				HasNote:      n.HasNote,
-				Weight:       n.Weight,
-				Sentiment:    n.Sentiment,
-				ScoreRole:    n.ScoreRole,
-				IsChart:      n.IsChart,
-				DetailsGroup: n.DetailsGroup,
-				SlidePreset:  n.SlidePreset,
-				SlideOptions: maps.Clone(n.SlideOptions),
-				Enabled:      n.Enabled,
-			}
+			title := n.Title.Resolve(lang)
+			noms[j] = LocalizedNomination{Nomination: n, Title: title, ShortTitle: cmp.Or(n.ShortTitle.Resolve(lang), title), Placeholder: n.Placeholder.Resolve(lang)}
 		}
-		cats[i] = LocalizedCategory{
-			Slug: c.Slug, Name: c.Name.Resolve(lang),
-			LayoutKind: c.LayoutKind, Nominations: noms,
-		}
+		cats[i] = LocalizedCategory{Slug: c.Slug, Name: c.Name.Resolve(lang), LayoutKind: c.LayoutKind, Nominations: noms}
 	}
-	return LocalizedSchema{
-		SeasonID: s.SeasonID, Slug: s.Slug, Rev: s.Rev, Lang: lang,
-		Title: s.Title.Resolve(lang), MinFill: s.MinFill,
-		Themes: themes, Categories: cats, Layout: s.Layout,
-		Music: s.Music,
-	}
+	return LocalizedSchema{Lang: lang, Title: s.Title.Resolve(lang), Themes: s.Themes, Categories: cats, Layout: s.Layout}
 }
 
 // CloneSchema deep-copies src under a new slug at revision 1.
@@ -496,16 +429,26 @@ func RequiredFields(t AnswerType, key string) []string {
 
 func acceptedFields(n Nomination, key string) []string {
 	fields := RequiredFields(n.AnswerType, key)
-	switch n.AnswerType {
-	case AnswerTypeRelease:
-		fields = append(fields, key+"-cap")
-	case AnswerTypeArtist, AnswerTypeIdol, AnswerTypeAgency:
+	if n.AnswerType == AnswerTypeIdol {
 		fields = append(fields, key+"-group")
 	}
 	if n.HasNote {
 		fields = append(fields, key+"-note")
 	}
 	return fields
+}
+
+// Shape names the questions of a season. An edit made for other questions would mean something else now. Dates and titles leave the shape as it is.
+func Shape(s SeasonSchema) string {
+	h := sha256.New()
+	for _, cat := range s.Categories {
+		for _, n := range cat.Nominations {
+			if n.Enabled {
+				_, _ = fmt.Fprintln(h, n.Slug, n.AnswerType, n.SlotsCount, n.HasNote)
+			}
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil)[:8])
 }
 
 // BallotKeys returns the text fields and image slots a ballot of this schema may write.
@@ -549,7 +492,7 @@ func CategoryItems(cat LocalizedCategory) [][]string {
 		if !n.Enabled {
 			continue
 		}
-		for _, key := range localizedAnswerKeys(n) {
+		for _, key := range AnswerKeys(n.Nomination) {
 			items = append(items, RequiredFields(n.AnswerType, key))
 		}
 	}

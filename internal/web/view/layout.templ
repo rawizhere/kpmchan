@@ -29,7 +29,7 @@ templ Layout(p Page) {
 			}
 			<link rel="icon" href={ p.Icon } type="image/svg+xml"/>
 			<link rel="stylesheet" href={ p.CSS }/>
-			if p.KpopCSS != "" && (p.Current == board.KpopmaxxingSlug || p.Kpopmaxxing) {
+			if p.KpopCSS != "" && (p.Current == board.KpopmaxxingSlug || p.Kpopmaxxing || p.Staff != nil && p.Staff.IsAdmin) {
 				<link rel="stylesheet" href={ p.KpopCSS }/>
 			}
 			if p.Live {

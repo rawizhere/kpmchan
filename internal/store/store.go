@@ -120,6 +120,9 @@ func (s *Store) pagesTx(ctx context.Context, fn func(*pageTx) error) error {
 	if tx.publish != nil {
 		tx.publish()
 	}
+	if tx.seasons {
+		s.seasonEpoch.Add(1)
+	}
 	switch {
 	case !tx.named:
 		s.invalidate(pageChange{allPages: true})
@@ -135,6 +138,7 @@ type pageTx struct {
 	change  pageChange
 	shared  bool
 	publish func()
+	seasons bool // the write changed season metadata or frozen results
 	// A write that forgot to name its pages refreshes all of them.
 	named bool
 }

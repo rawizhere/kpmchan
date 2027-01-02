@@ -3,6 +3,7 @@ package view
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -11,16 +12,15 @@ import (
 )
 
 type KpopSeasonSummary struct {
-	Slug        string
-	Title       string
-	Status      string
-	BallotCount int
-	MinFill     int
-	Rev         int
-	Open        bool // visitors can vote now
-	OpensAt     *time.Time
-	DeadlineAt  *time.Time
-	Playlist    string
+	Slug       string
+	Title      string
+	Status     string
+	MinFill    int
+	Rev        int
+	Open       bool // visitors can vote now
+	OpensAt    *time.Time
+	DeadlineAt *time.Time
+	Playlist   string
 }
 
 // KpopQueue is the form that sends the winning videos to a room.
@@ -43,30 +43,30 @@ type KpopBallotSummary struct {
 type KpopBookmark struct{ Artist, Title string }
 
 type KpopEditorData struct {
-	SeasonSlug   string
-	SeasonTitle  string
-	SeasonStatus string
-	SchemaRev    int
-	PublicID     string
-	AuthorNick   string
-	Version      int
-	Theme        string
-	Texts        map[string]string
-	SlotFiles    map[string]string
-	AutoSlots    map[string]bool // pictures from the catalog
-	Crops        map[string]kpopmaxxing.SlotMeta
-	Bookmarks    []KpopBookmark
-	Themes       []kpopmaxxing.Theme
-	Categories   []kpopmaxxing.LocalizedCategory
-	RecoveryURL  string
-	PosterPath   string
-	Error        string
-	ReadOnly     bool
-	AvatarOnly   bool
-	FillPercent  int
-	FilledSlots  int
-	TotalSlots   int
-	MinFill      int
+	SeasonSlug  string
+	SeasonTitle string
+	SchemaRev   int
+	PublicID    string
+	AuthorNick  string
+	Version     int
+	Shape       string // of the nominations that the form asks for
+	Theme       string
+	Texts       map[string]string
+	SlotFiles   map[string]string
+	AutoSlots   map[string]bool // pictures from the catalog
+	Crops       map[string]kpopmaxxing.SlotMeta
+	Bookmarks   []KpopBookmark
+	Themes      []kpopmaxxing.Theme
+	Categories  []kpopmaxxing.LocalizedCategory
+	RecoveryURL string
+	PosterPath  string
+	Error       string
+	ReadOnly    bool
+	AvatarOnly  bool
+	FillPercent int
+	FilledSlots int
+	TotalSlots  int
+	MinFill     int
 }
 
 func kpopCategoryProgress(cat kpopmaxxing.LocalizedCategory, texts map[string]string) (filled, total int) {
@@ -74,14 +74,13 @@ func kpopCategoryProgress(cat kpopmaxxing.LocalizedCategory, texts map[string]st
 	return kpopmaxxing.CountFilled(items, texts), len(items)
 }
 
+var started = strconv.FormatInt(time.Now().Unix(), 36)
+
+// KpopVersion marks the results of a season. It changes with the program too, because its code draws the slides and the posters.
+func KpopVersion(rev int) string { return fmt.Sprintf("%d-%s", rev, started) }
+
 func kpopVersionQuery(rev int, lang string) string {
-	if lang == "" {
-		lang = "en"
-	}
-	if rev <= 0 {
-		return "?lang=" + lang
-	}
-	return fmt.Sprintf("?v=%d&lang=%s", rev, lang)
+	return "?v=" + KpopVersion(rev) + "&lang=" + lang
 }
 
 // kpopFreeSlots lists the empty places for a release, as pairs of a key and a name.
@@ -92,7 +91,7 @@ func kpopFreeSlots(d KpopEditorData) [][2]string {
 			if !nom.Enabled || nom.AnswerType != kpopmaxxing.AnswerTypeRelease {
 				continue
 			}
-			for _, key := range kpopmaxxing.AnswerKeys(kpopmaxxing.Nomination{Slug: nom.Slug, SlotsCount: nom.SlotsCount}) {
+			for _, key := range kpopmaxxing.AnswerKeys(nom.Nomination) {
 				if d.Texts[key+"-artist"] == "" && d.Texts[key+"-name"] == "" {
 					out = append(out, [2]string{key, strings.TrimSpace(nom.Title + strings.Replace(strings.TrimPrefix(key, nom.Slug), "-", " ", 1))})
 				}
@@ -136,7 +135,6 @@ templ KpopHomeCard(seasons []KpopSeasonSummary) {
 			<li>
 				<a href={ templ.SafeURL("/kpopmaxxing/" + s.Slug) }><b>{ s.Title }</b></a>
 				<span class="tag">{ tr(ctx, s.Status) }</span>
-				<small>{ fmt.Sprintf("%d", s.BallotCount) } { tr(ctx, "ballots") }</small>
 			</li>
 		}
 	</ul>
@@ -179,7 +177,6 @@ templ KpopSeasons(p Page, seasons []KpopSeasonSummary, bookmarks []KpopBookmark)
 							<li>
 								<a href={ templ.SafeURL("/kpopmaxxing/" + s.Slug) }><strong>{ s.Title }</strong></a>
 								<span class="tag">{ tr(ctx, s.Status) }</span>
-								<small>{ fmt.Sprintf("%d", s.BallotCount) } { tr(ctx, "ballots") }</small>
 								@kpopDates(p, s)
 								if s.Status == "published" || s.Status == "archived" {
 									<a href={ templ.SafeURL("/kpopmaxxing/" + s.Slug + "/wrapped") }>[{ tr(ctx, "Wrapped") }]</a>
@@ -281,6 +278,22 @@ templ KpopSeasonPage(p Page, s KpopSeasonSummary, ballots []KpopBallotSummary, q
 	}
 }
 
+// kpopPageState tells the server which ballot and which nominations the page shows.
+templ kpopPageState(d KpopEditorData) {
+	<input type="hidden" name="version" value={ fmt.Sprint(d.Version) }/>
+	<input type="hidden" name="shape" value={ d.Shape }/>
+}
+
+// kpopClearPicture is a button for the editor script and a checkbox of the form without it. A picture of the catalog cannot be cleared.
+templ kpopClearPicture(slot string, uploaded, disabled bool) {
+	<button type="button" class="kpm-slot-clear" data-clear-slot={ slot } aria-label={ tr(ctx, "Clear image") } hidden?={ !uploaded } disabled?={ disabled }>×</button>
+	if uploaded && !disabled {
+		<noscript>
+			<label><input type="checkbox" name="clear" value={ slot } form="kpm-ballot-form"/> { tr(ctx, "Clear image") }</label>
+		</noscript>
+	}
+}
+
 templ KpopEditor(p Page, d KpopEditorData) {
 	@Layout(p) {
 		<div class="banner">
@@ -309,7 +322,7 @@ templ KpopEditor(p Page, d KpopEditorData) {
 							<li>
 								<form class="kpm-bookmark" method="post" action={ templ.SafeURL("/kpopmaxxing/" + d.SeasonSlug + "/edit/" + d.PublicID) }>
 									<span><strong>{ b.Artist }</strong> - { b.Title }</span>
-									<input type="hidden" name="version" value={ fmt.Sprint(d.Version) }/>
+									@kpopPageState(d)
 									<input type="hidden" name="bookmark-artist" value={ b.Artist }/>
 									<input type="hidden" name="bookmark-title" value={ b.Title }/>
 									<select name="bookmark-slot" aria-label={ tr(ctx, "Place in the ballot") }>
@@ -327,14 +340,6 @@ templ KpopEditor(p Page, d KpopEditorData) {
 			<div
 				id="kpop-editor-root"
 				class="kpm-editor"
-				data-season={ d.SeasonSlug }
-				data-ballot={ d.PublicID }
-				data-version={ fmt.Sprint(d.Version) }
-				data-layout-url={ "/kpopmaxxing/" + d.SeasonSlug + "/layout.json" + kpopVersionQuery(d.SchemaRev, LangOf(ctx)) }
-				data-save-url={ "/kpopmaxxing/" + d.SeasonSlug + "/edit/" + d.PublicID }
-				data-poster-url={ "/kpopmaxxing/" + d.SeasonSlug + "/edit/" + d.PublicID + "/poster" }
-				data-search-url="/kpopmaxxing/api/search"
-				data-readonly?={ d.ReadOnly && !d.AvatarOnly }
 			>
 				<div class="kpm-ed-bar panel">
 					<div class="kpm-ed-progress">
@@ -377,7 +382,7 @@ templ KpopEditor(p Page, d KpopEditorData) {
 										}
 										<input type="file" name="file-avatar" form="kpm-ballot-form" data-slot="avatar" accept="image/*" disabled?={ d.ReadOnly && !d.AvatarOnly }/>
 									</label>
-									<button type="button" class="kpm-slot-clear" data-clear-slot="avatar" aria-label={ tr(ctx, "Clear image") } disabled?={ d.ReadOnly && !d.AvatarOnly }>×</button>
+									@kpopClearPicture("avatar", d.SlotFiles["avatar"] != "", d.ReadOnly && !d.AvatarOnly)
 								</div>
 							</div>
 							<label class="kpm-author-nick">
@@ -403,12 +408,10 @@ templ KpopEditor(p Page, d KpopEditorData) {
 							enctype="multipart/form-data"
 							action={ templ.SafeURL("/kpopmaxxing/" + d.SeasonSlug + "/edit/" + d.PublicID) }
 							class="kpop-ballot-form"
-							data-kpm-editor="1"
 							data-crops={ kpopCrops(d.Crops) }
-							data-version={ fmt.Sprint(d.Version) }
 							data-layout-url={ "/kpopmaxxing/" + d.SeasonSlug + "/layout.json" + kpopVersionQuery(d.SchemaRev, LangOf(ctx)) }
 						>
-							<input type="hidden" name="version" value={ fmt.Sprint(d.Version) }/>
+							@kpopPageState(d)
 							for _, cat := range d.Categories {
 								<section id={ "cat-" + cat.Slug } class="panel kpm-cat-panel" data-cat-panel={ cat.Slug }>
 									<h2>{ cat.Name }</h2>
@@ -417,11 +420,7 @@ templ KpopEditor(p Page, d KpopEditorData) {
 											if nom.Enabled {
 												<fieldset class="kpm-nom-card">
 													<legend>{ nom.Title }</legend>
-													for i := range max(nom.SlotsCount, 1) {
-														{{ key := nom.Slug }}
-														if max(nom.SlotsCount, 1) > 1 {
-															{{ key = fmt.Sprintf("%s-%d", nom.Slug, i+1) }}
-														}
+													for i, key := range kpopmaxxing.AnswerKeys(nom.Nomination) {
 														<div class="kpm-slot-row" data-slot-group={ key }>
 															<div class="kpm-slot-media">
 																<label class="kpm-slot-frame" data-drop-slot={ key }>
@@ -432,7 +431,7 @@ templ KpopEditor(p Page, d KpopEditorData) {
 																	}
 																	<input type="file" name={ "file-" + key } data-slot={ key } accept="image/*" disabled?={ d.ReadOnly }/>
 																</label>
-																<button type="button" class="kpm-slot-clear" data-clear-slot={ key } aria-label={ tr(ctx, "Clear image") } disabled?={ d.ReadOnly }>×</button>
+																@kpopClearPicture(key, d.SlotFiles[key] != "" && !d.AutoSlots[key], d.ReadOnly)
 															</div>
 															<div class="kpm-slot-inputs">
 																if nom.AnswerType == kpopmaxxing.AnswerTypeRelease {

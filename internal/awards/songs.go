@@ -76,7 +76,7 @@ func MatchSongs(ctx context.Context, db *store.Store, catalog *kpop.Service, se 
 		}
 		ok, err := findOnSpotify(ctx, db, spotify, look, se.ID, row)
 		if err != nil {
-			if ctx.Err() != nil || errors.Is(err, kpop.ErrSpotifyQuota) || errors.Is(err, kpop.ErrCircuitOpen) {
+			if ctx.Err() != nil || errors.Is(err, kpop.ErrRateLimit) || errors.Is(err, kpop.ErrCircuitOpen) {
 				return matched, errors.Join(err, catalog.Reload(ctx))
 			}
 			slog.WarnContext(ctx, "kpop: match a song", "key", row.Key, "err", err)
@@ -141,7 +141,7 @@ func saveMatch(ctx context.Context, db *store.Store, spotify *kpop.SpotifyClient
 	}
 	list := make([]kpopmaxxing.AlbumTrack, len(tracks))
 	for i, t := range tracks {
-		list[i] = kpopmaxxing.AlbumTrack{Artist: t.Artist, Name: t.Title}
+		list[i] = kpopmaxxing.AlbumTrack{Artist: t.Artist, Name: t.Title, URI: trackURI(t.SpotifyID)}
 		trackKey, _, _ := kpopmaxxing.SplitSong(t.Artist, t.Title, look)
 		if err := saveTrack(ctx, db, trackKey, t); err != nil {
 			return err
@@ -164,7 +164,13 @@ var spotifyLink = regexp.MustCompile(`^(?:https://open\.spotify\.com/(?:intl-[a-
 
 // SetMatch is a match that staff chose. An empty link removes the match, and the next search may fill it again.
 func SetMatch(ctx context.Context, db *store.Store, catalog *kpop.Service, se store.KpopSeason, kind, key, link string) error {
-	link = strings.TrimSpace(link)
+	if err := setMatch(ctx, db, catalog, se, kind, key, strings.TrimSpace(link)); err != nil {
+		return err
+	}
+	return catalog.Reload(ctx)
+}
+
+func setMatch(ctx context.Context, db *store.Store, catalog *kpop.Service, se store.KpopSeason, kind, key, link string) error {
 	if link == "" {
 		return db.DeleteSeasonMatch(ctx, se.ID, kind, key)
 	}
@@ -200,23 +206,23 @@ func FillPlaylist(ctx context.Context, db *store.Store, catalog *kpop.Service, s
 	if err != nil {
 		return 0, err
 	}
+	results, err := Results(ctx, db, catalog, se, "en")
+	if err != nil {
+		return 0, err
+	}
 	in, err := db.SeasonInputs(ctx, se.ID)
 	if err != nil {
 		return 0, err
 	}
-	var results *kpopmaxxing.FrozenSnapshot
-	row, err := db.SeasonSnapshot(ctx, se.ID)
-	switch {
-	case err == nil:
-		results, err = Restore(se, row, "en")
-	case errors.Is(err, board.ErrNotFound):
-		results, err = build(se, in, catalog.Catalog(), "en")
-	}
-	if err != nil {
-		return 0, err
-	}
-	uris := knownURIs(catalog)
+	uris, look := knownURIs(catalog), kpop.NewCatalogAdapterWithMatches(catalog.Catalog(), in.Matches)
 	for _, m := range in.Matches {
+		for _, t := range look.AlbumTracks(m.Key) {
+			if key, _, _ := kpopmaxxing.SplitSong(t.Artist, t.Name, look); t.URI != "" {
+				uris[key] = t.URI
+			}
+		}
+	}
+	for _, m := range in.Matches { // a match of the song itself wins
 		if m.Kind == "song" && m.URI != "" {
 			uris[m.Key] = m.URI
 		}

@@ -61,27 +61,6 @@ func seasonDefaults(s *KpopSeason) {
 	}
 }
 
-type KpopSeasonSummaryRow struct {
-	KpopSeason
-	BallotCount int `db:"ballot_count"`
-}
-
-func (s *Store) ListSeasonSummaries(ctx context.Context, includeDrafts bool, limit int) ([]KpopSeasonSummaryRow, error) {
-	if limit <= 0 {
-		limit = 50
-	}
-	return list[KpopSeasonSummaryRow](ctx, s.pool, `SELECT s.id, s.slug, s.title, s.status, s.opens_at, s.deadline_at, s.timezone, s.min_fill,
-		s.avatar_open_until_publish, s.schema, s.slides_config, s.music_config, s.curations,
-		s.playlist_id, s.playlist_url, s.schema_rev, s.published_at, s.created_at, s.updated_at,
-		COUNT(b.id)::int AS ballot_count
-		FROM kpop_seasons s
-		LEFT JOIN kpop_ballots b ON b.season_id = s.id AND b.deleted_at IS NULL
-		WHERE ($1 OR s.status <> 'draft')
-		GROUP BY s.id
-		ORDER BY s.created_at DESC, s.id DESC
-		LIMIT $2`, includeDrafts, limit)
-}
-
 func (s *Store) ListSeasons(ctx context.Context) ([]KpopSeason, error) {
 	return list[KpopSeason](ctx, s.pool, `SELECT `+kpopSeasonColumns+` FROM kpop_seasons ORDER BY created_at DESC, id DESC`)
 }
@@ -223,7 +202,7 @@ func (s *Store) SeasonEpoch() uint64 { return s.seasonEpoch.Load() }
 func (s *Store) seasonTx(ctx context.Context, fn func(*pageTx) error) error {
 	return s.pagesTx(ctx, func(tx *pageTx) error {
 		tx.lists()
-		tx.publish = func() { s.seasonEpoch.Add(1) }
+		tx.seasons = true
 		return fn(tx)
 	})
 }
@@ -448,24 +427,24 @@ type BallotWrite struct {
 	Actor []byte
 	// By is set when staff change a ballot that is not theirs.
 	By *board.Staff
-	// Allow rejects the write by the season as it is now.
-	Allow func(KpopSeason) error
 	// Version, when set, must match the stored one.
 	Version *int
-
-	// State is nil when the texts do not change.
-	State     json.RawMessage
-	StateHash []byte
-	Nick      string
+	// Edit sees the season and the ballot as they are now. It refuses the write or returns the new answers, nil to keep the old ones.
+	Edit func(KpopSeason, KpopBallot) (*BallotText, error)
 
 	Put    []KpopBallotFile
 	Delete []string
 	Poster *int64
 }
 
+type BallotText struct {
+	State json.RawMessage
+	Hash  []byte
+	Nick  string
+}
+
 type BallotWritten struct {
-	Version       int
-	PosterVersion int
+	Version int
 	// Changed reports a new ballot version.
 	Changed bool
 }
@@ -481,40 +460,47 @@ func (s *Store) WriteBallot(ctx context.Context, w BallotWrite) (out BallotWritt
 		if err != nil {
 			return err
 		}
-		if err := w.Allow(se); err != nil {
-			return err
-		}
-		cur, err := one[struct {
-			Version       int    `db:"version"`
-			PosterVersion int    `db:"poster_version"`
-			StateHash     []byte `db:"state_hash"`
-		}](ctx, tx, `SELECT version, poster_version, state_hash FROM kpop_ballots WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, w.ID)
+		cur, err := one[KpopBallot](ctx, tx, `SELECT `+kpopBallotColumns+` FROM kpop_ballots WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, w.ID)
 		if err != nil {
 			return err
 		}
 		if w.Version != nil && *w.Version != cur.Version {
 			return ErrBallotConflict
 		}
-		out = BallotWritten{Version: cur.Version, PosterVersion: cur.PosterVersion}
+		text, err := w.Edit(se, cur)
+		if err != nil {
+			return err
+		}
+		out = BallotWritten{Version: cur.Version}
+		var files []int64
 		for _, f := range w.Put {
-			if err := putBallotFile(ctx, tx, w.ID, f.Slot, f.FileID, f.SrcURL); err != nil {
+			files = append(files, f.FileID)
+		}
+		if w.Poster != nil {
+			files = append(files, *w.Poster)
+		}
+		if err := lockFiles(ctx, tx, files, s.Settings().SimilarBans); err != nil {
+			return err
+		}
+		stateChanged := text != nil && !bytes.Equal(cur.StateHash, text.Hash)
+		out.Changed = stateChanged || len(w.Put) > 0
+		if len(w.Delete) > 0 {
+			tag, err := tx.Exec(ctx, `DELETE FROM kpop_ballot_files WHERE ballot_id = $1 AND slot = ANY($2)`, w.ID, w.Delete)
+			if err != nil {
 				return err
 			}
+			out.Changed = out.Changed || tag.RowsAffected() > 0
 		}
-		if len(w.Delete) > 0 {
-			if _, err := tx.Exec(ctx, `DELETE FROM kpop_ballot_files WHERE ballot_id = $1 AND slot = ANY($2)`, w.ID, w.Delete); err != nil {
+		for _, f := range w.Put {
+			if err := putBallotFile(ctx, tx, w.ID, f); err != nil {
 				return err
 			}
 		}
 		if w.Poster != nil {
-			out.PosterVersion, err = value[int](ctx, tx, `UPDATE kpop_ballots SET poster_file_id = $2, poster_version = poster_version + 1, updated_at = now()
-				WHERE id = $1 RETURNING poster_version`, w.ID, *w.Poster)
-			if err != nil {
+			if _, err := tx.Exec(ctx, `UPDATE kpop_ballots SET poster_file_id = $2, poster_version = poster_version + 1, updated_at = now() WHERE id = $1`, w.ID, *w.Poster); err != nil {
 				return err
 			}
 		}
-		stateChanged := w.State != nil && !bytes.Equal(cur.StateHash, w.StateHash)
-		out.Changed = stateChanged || len(w.Put)+len(w.Delete) > 0
 		if !out.Changed {
 			return nil
 		}
@@ -524,7 +510,7 @@ func (s *Store) WriteBallot(ctx context.Context, w BallotWrite) (out BallotWritt
 			}
 		}
 		if stateChanged {
-			if _, err := tx.Exec(ctx, `UPDATE kpop_ballots SET author_nick = $2, state = $3, state_hash = $4 WHERE id = $1`, w.ID, w.Nick, w.State, w.StateHash); err != nil {
+			if _, err := tx.Exec(ctx, `UPDATE kpop_ballots SET author_nick = $2, state = $3, state_hash = $4 WHERE id = $1`, w.ID, text.Nick, text.State, text.Hash); err != nil {
 				return err
 			}
 		}
@@ -586,10 +572,10 @@ type KpopBallotFile struct {
 	SrcURL   string `db:"src_url"`
 }
 
-func putBallotFile(ctx context.Context, q querier, ballotID int64, slot string, fileID int64, srcURL string) error {
+func putBallotFile(ctx context.Context, q querier, ballotID int64, f KpopBallotFile) error {
 	_, err := q.Exec(ctx, `INSERT INTO kpop_ballot_files (ballot_id, slot, file_id, src_url)
 		VALUES ($1, $2, $3, $4)
-		ON CONFLICT (ballot_id, slot) DO UPDATE SET file_id = excluded.file_id, src_url = excluded.src_url`, ballotID, slot, fileID, srcURL)
+		ON CONFLICT (ballot_id, slot) DO UPDATE SET file_id = excluded.file_id, src_url = excluded.src_url`, ballotID, f.Slot, f.FileID, f.SrcURL)
 	return err
 }
 
@@ -651,4 +637,32 @@ func (s *Store) UpsertSeasonMatch(ctx context.Context, m KpopSeasonMatch) error 
 
 func (s *Store) DeleteSeasonMatch(ctx context.Context, seasonID int64, kind, key string) error {
 	return mustAffect(s.pool.Exec(ctx, `DELETE FROM kpop_season_matches WHERE season_id = $1 AND kind = $2 AND key = $3`, seasonID, kind, key))
+}
+
+// detachKpopFiles takes banned files out of the ballots, the catalog and the results, so that the cleanup can remove them. A poster shows the pictures of its ballot and goes with them.
+func detachKpopFiles(ctx context.Context, tx *pageTx, ids []int64) error {
+	for _, drop := range []string{
+		`WITH gone AS (DELETE FROM kpop_ballot_files WHERE file_id = ANY($1) RETURNING ballot_id)
+			UPDATE kpop_ballots SET poster_file_id = NULL, version = version + 1 WHERE poster_file_id = ANY($1) OR id IN (SELECT ballot_id FROM gone)`,
+		`UPDATE release_artists SET photo_file_id = NULL WHERE photo_file_id = ANY($1)`,
+		`UPDATE releases SET mv_cover_file_id = NULL WHERE mv_cover_file_id = ANY($1)`,
+		`UPDATE kpop_agencies SET logo_file_id = NULL WHERE logo_file_id = ANY($1)`,
+		`UPDATE kpop_idols SET photo_file_id = NULL WHERE photo_file_id = ANY($1)`,
+		`UPDATE kpop_tracks SET img_file_id = NULL WHERE img_file_id = ANY($1)`,
+	} {
+		if _, err := tx.Exec(ctx, drop, ids); err != nil {
+			return err
+		}
+	}
+	tag, err := tx.Exec(ctx, `WITH banned AS (SELECT '"[^"]*/(media|thumb)/(' || string_agg(sha256, '|') || ')[^"]*"' AS link FROM files WHERE id = ANY($1)),
+		cut AS (UPDATE kpop_season_snapshots SET
+			file_ids = ARRAY(SELECT unnest(file_ids) EXCEPT SELECT unnest($1::bigint[])),
+			wrapped_json = regexp_replace(wrapped_json::text, link, '""', 'g')::jsonb,
+			details_json = regexp_replace(details_json::text, link, '""', 'g')::jsonb
+			FROM banned WHERE file_ids && $1 RETURNING season_id)
+		UPDATE kpop_seasons SET schema_rev = schema_rev + 1, updated_at = now(),
+			music_config = CASE WHEN (music_config->>'audio_file_id')::bigint = ANY($1) THEN music_config - 'audio_file_id' - 'audio_url' ELSE music_config END
+			WHERE (music_config->>'audio_file_id')::bigint = ANY($1) OR id IN (SELECT season_id FROM cut)`, ids)
+	tx.seasons = tx.seasons || tag.RowsAffected() > 0
+	return err
 }

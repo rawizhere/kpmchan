@@ -43,6 +43,8 @@ type Ballot struct {
 	State    BallotState       `json:"state"`
 	Images   map[string]string `json:"images,omitempty"`
 	Excluded bool              `json:"excluded,omitempty"`
+
+	nick string // the name in the results, set by ComputeWrapped
 }
 
 type Answer struct {

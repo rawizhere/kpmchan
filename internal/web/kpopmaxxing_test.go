@@ -14,26 +14,15 @@ import (
 	"github.com/rawizhere/pabochan/internal/kpopmaxxing"
 	"github.com/rawizhere/pabochan/internal/store"
 	"github.com/rawizhere/pabochan/internal/store/storetest"
+	"github.com/rawizhere/pabochan/internal/web/view"
 )
 
 func TestKpopmaxxingSnapshotArtifactAndETag(t *testing.T) {
-	sc := kpopmaxxing.Build2026Schema()
-	ballots, cat := kpopmaxxing.GenerateSyntheticBallots(sc, 10, 42)
-	wrapped, err := kpopmaxxing.ComputeWrapped(sc, ballots, cat, kpopmaxxing.CurationConfig{})
+	schema, err := json.Marshal(kpopmaxxing.Build2026Schema())
 	if err != nil {
 		t.Fatal(err)
 	}
-	details := kpopmaxxing.BuildDetails(sc, wrapped)
-	layout, err := kpopmaxxing.BuildLayout(kpopmaxxing.ResolveLocale(sc, "en"), kpopmaxxing.LayoutOptions{Strategy: sc.Layout.Strategy})
-	if err != nil {
-		t.Fatal(err)
-	}
-	deck, err := kpopmaxxing.BuildDeck(sc, wrapped, kpopmaxxing.SlidesConfig{}, "en")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cues := kpopmaxxing.BuildCues(deck)
-	snap, err := kpopmaxxing.BuildFrozenSnapshot(sc, layout, wrapped, details, deck, cues)
+	snap, err := awards.Preview(store.KpopSeason{Slug: "2026", Title: []byte(`{"en":"S"}`), Schema: schema, SchemaRev: 1, SlidesConfig: []byte(`{}`), MusicConfig: []byte(`{}`), Curations: []byte(`{}`)}, "en")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +30,7 @@ func TestKpopmaxxingSnapshotArtifactAndETag(t *testing.T) {
 	s := &Server{Store: &store.Store{}, kpopCache: newKpopSnapshots()}
 	s.kpopCache.set("2026", "en", snap, 0)
 
-	req := httptest.NewRequest(http.MethodGet, "/kpopmaxxing/2026/wrapped.json?v=1&lang=en", nil)
+	req := httptest.NewRequest(http.MethodGet, "/kpopmaxxing/2026/wrapped.json?lang=en&v="+view.KpopVersion(1), nil)
 	req.Header.Set("Accept-Encoding", "gzip")
 	req.SetPathValue("season", "2026")
 	rec := httptest.NewRecorder()
@@ -72,7 +61,7 @@ func TestKpopmaxxingSnapshotArtifactAndETag(t *testing.T) {
 		t.Fatalf("unversioned Cache-Control = %q, must not be immutable", got)
 	}
 
-	req304 := httptest.NewRequest(http.MethodGet, "/kpopmaxxing/2026/wrapped.json?v=1&lang=en", nil)
+	req304 := httptest.NewRequest(http.MethodGet, "/kpopmaxxing/2026/wrapped.json?lang=en&v="+view.KpopVersion(1), nil)
 	req304.Header.Set("If-None-Match", etag)
 	req304.SetPathValue("season", "2026")
 	rec304 := httptest.NewRecorder()
@@ -81,50 +70,6 @@ func TestKpopmaxxingSnapshotArtifactAndETag(t *testing.T) {
 	}
 	if rec304.Code != http.StatusNotModified {
 		t.Fatalf("status = %d, want 304", rec304.Code)
-	}
-}
-
-func BenchmarkServePublishedWrapped(b *testing.B) {
-	sc := kpopmaxxing.Build2026Schema()
-	ballots, cat := kpopmaxxing.GenerateSyntheticBallots(sc, 30, 99)
-	wrapped, err := kpopmaxxing.ComputeWrapped(sc, ballots, cat, kpopmaxxing.CurationConfig{})
-	if err != nil {
-		b.Fatal(err)
-	}
-	details := kpopmaxxing.BuildDetails(sc, wrapped)
-	layout, err := kpopmaxxing.BuildLayout(kpopmaxxing.ResolveLocale(sc, "en"), kpopmaxxing.LayoutOptions{Strategy: sc.Layout.Strategy})
-	if err != nil {
-		b.Fatal(err)
-	}
-	deck, err := kpopmaxxing.BuildDeck(sc, wrapped, kpopmaxxing.SlidesConfig{}, "en")
-	if err != nil {
-		b.Fatal(err)
-	}
-	cues := kpopmaxxing.BuildCues(deck)
-	snap, err := kpopmaxxing.BuildFrozenSnapshot(sc, layout, wrapped, details, deck, cues)
-	if err != nil {
-		b.Fatal(err)
-	}
-
-	s := &Server{Store: &store.Store{}, kpopCache: newKpopSnapshots()}
-	s.kpopCache.set("2026", "en", snap, 0)
-	v := &visitor{lang: "en"}
-	handler := s.kpopArtifact("wrapped")
-
-	req := httptest.NewRequest(http.MethodGet, "/kpopmaxxing/2026/wrapped.json", nil)
-	req.Header.Set("Accept-Encoding", "gzip")
-	req.SetPathValue("season", "2026")
-
-	b.ReportAllocs()
-	b.ResetTimer()
-	for range b.N {
-		rec := httptest.NewRecorder()
-		if err := handler(rec, req, v); err != nil {
-			b.Fatal(err)
-		}
-		if rec.Code != http.StatusOK {
-			b.Fatalf("status = %d", rec.Code)
-		}
 	}
 }
 
@@ -178,6 +123,13 @@ func TestSeasonPublication(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	langs := []string{"en", "ru", "ko"}
+	live := make(map[string]*kpopmaxxing.FrozenSnapshot)
+	for _, lang := range langs {
+		if live[lang], err = awards.Results(ctx, db, cat, se, lang); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err := awards.Save(ctx, db, cat, se, true); err != nil {
 		t.Fatal(err)
 	}
@@ -196,11 +148,7 @@ func TestSeasonPublication(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := Server{Deps: Deps{Store: db}, kpopCache: newKpopSnapshots()}
-	for _, lang := range []string{"en", "ru", "ko"} {
-		live, err := awards.Build(ctx, db, cat, se, lang)
-		if err != nil {
-			t.Fatal(err)
-		}
+	for _, lang := range langs {
 		cold, err := s.seasonResults(ctx, se, lang, epoch)
 		if err != nil {
 			t.Fatal(err)
@@ -209,7 +157,7 @@ func TestSeasonPublication(t *testing.T) {
 			t.Fatal("stored schema ignored")
 		}
 		for _, kind := range []string{"layout", "deck", "details", "wrapped", "cues"} {
-			if !bytes.Equal(pickArtifact(live, kind).Raw, pickArtifact(cold, kind).Raw) {
+			if !bytes.Equal(pickArtifact(live[lang], kind).Raw, pickArtifact(cold, kind).Raw) {
 				t.Errorf("%s %s changed after snapshot round trip", lang, kind)
 			}
 		}

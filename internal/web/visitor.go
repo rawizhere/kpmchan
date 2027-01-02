@@ -27,6 +27,7 @@ const (
 	themeCookie    = "theme"
 	posterLifetime = 30 * 24 * time.Hour
 	formLimit      = 64 << 10
+	schemaLimit    = 1 << 20 // the nominations of a season as JSON
 )
 
 const tooManyRequests = board.Invalid("Too many requests. Wait a minute.")

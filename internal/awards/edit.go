@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -178,6 +179,7 @@ func SetSchema(ctx context.Context, db *store.Store, se store.KpopSeason, raw []
 		if err != nil {
 			return nil, err
 		}
+		next.SeasonID, next.Slug, next.Title, next.MinFill = prev.SeasonID, prev.Slug, prev.Title, prev.MinFill
 		err = kpopmaxxing.CanMutate(prev, next, kpopmaxxing.SeasonStatus(se.Status), answered)
 		if _, locked := errors.AsType[kpopmaxxing.Locked](err); err != nil && !locked {
 			err = board.Invalid(err.Error())
@@ -226,10 +228,18 @@ func SetCurations(ctx context.Context, db *store.Store, se store.KpopSeason, raw
 	return db.UpdateSeasonCurations(ctx, se.ID, se.SchemaRev, raw)
 }
 
+// SetSlides saves the order and the looks of the slides. An empty config brings the default ones back.
 func SetSlides(ctx context.Context, db *store.Store, se store.KpopSeason, raw []byte) error {
 	var c kpopmaxxing.SlidesConfig
 	if err := decodeStrict(raw, &c); err != nil {
 		return board.Invalid("Slides: " + err.Error())
+	}
+	sc, err := Schema(se)
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(kpopmaxxing.SlideSpecs(sc, c), func(sp kpopmaxxing.SlideSpec) bool { return sp.Enabled }) {
+		return board.Invalid("Show at least one slide.")
 	}
 	seen := make(map[string]bool)
 	for _, sp := range c.Order {

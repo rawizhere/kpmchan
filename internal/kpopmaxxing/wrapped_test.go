@@ -178,7 +178,7 @@ func TestWrappedParity(t *testing.T) {
 func TestAnswersLockNominations(t *testing.T) {
 	sc := Build2026Schema()
 	n := &sc.Categories[0].Nominations[0]
-	n.Slug, n.SlotsCount, n.AnswerType = "test", 3, AnswerTypeIdol
+	n.Slug, n.SlotsCount, n.AnswerType, n.ScoreRole = "test", 3, AnswerTypeIdol, ScoreRoleNone
 	edit := func(change func(*Nomination)) SeasonSchema {
 		next := CloneSchema(sc, sc.Slug)
 		change(&next.Categories[0].Nominations[0])

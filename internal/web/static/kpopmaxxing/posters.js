@@ -1,4 +1,4 @@
-import { exportPoster, loadImage } from './poster.js';
+import { exportPoster, loadImage, postForm } from './poster.js';
 
 const root = document.getElementById('kpop-posters');
 const button = root?.querySelector('button');
@@ -10,16 +10,6 @@ async function readJSON(url) {
   return res.json();
 }
 
-// The server takes about one write a second from one visitor, so a refusal means wait and repeat.
-async function upload(url, body) {
-  for (let attempt = 0; ; attempt += 1) {
-    const res = await fetch(url, { method: 'POST', body });
-    if (res.ok) return;
-    if (res.status !== 429 || attempt === 5) throw new Error(`${url}: ${res.status}`);
-    await new Promise((resolve) => { setTimeout(resolve, 2000); });
-  }
-}
-
 async function renderOne(ballot, plans) {
   plans[ballot.layout] ??= await readJSON(ballot.layout);
   const assets = {};
@@ -28,11 +18,13 @@ async function renderOne(ballot, plans) {
     if (img) assets[`${slot}-img`] = img;
   }));
   const state = { ...ballot.state.texts, theme: ballot.state.theme };
-  const blob = await exportPoster(plans[ballot.layout], state, assets, ballot.state.slots);
+  const blob = await exportPoster(plans[ballot.layout], state, assets, ballot.state.slots ?? {});
   const body = new FormData();
   body.append('poster', blob, 'poster');
   body.append('version', String(ballot.version));
-  await upload(ballot.upload, body);
+  body.append('shape', ballot.shape);
+  const res = await postForm(ballot.upload, body);
+  if (!res.ok) throw new Error(`${ballot.upload}: ${res.status}`);
 }
 
 button?.addEventListener('click', async () => {

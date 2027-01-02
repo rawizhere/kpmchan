@@ -334,22 +334,19 @@ func (s *Store) UpsertKpopArtist(ctx context.Context, a KpopArtist) (int64, erro
 }
 
 type KpopArtistEnrichment struct {
-	ID             int64
-	MBID           string
-	WikidataID     string
-	Aliases        []string
-	Generation     *int
-	ParentArtistID *int64
-	CompanyRaw     string
-	SpotifyPop     *int
-	SpotifyPopAt   *time.Time
-	EnrichedAt     time.Time
-	NameKO         string
-	DebutDate      string
-	DisbandedDate  string
-	Fandom         string
-	SpotifyID      string
-	YouTubeID      string
+	ID            int64
+	MBID          string
+	WikidataID    string
+	Aliases       []string
+	Generation    *int
+	CompanyRaw    string
+	EnrichedAt    time.Time
+	NameKO        string
+	DebutDate     string
+	DisbandedDate string
+	Fandom        string
+	SpotifyID     string
+	YouTubeID     string
 }
 
 func (s *Store) UpdateKpopArtistEnrichment(ctx context.Context, e KpopArtistEnrichment) error {
@@ -362,20 +359,17 @@ func (s *Store) UpdateKpopArtistEnrichment(ctx context.Context, e KpopArtistEnri
 		wikidata_id = CASE WHEN $3 <> '' THEN $3 ELSE wikidata_id END,
 		aliases = CASE WHEN $4::text[] IS NOT NULL AND array_length($4::text[], 1) > 0 THEN $4::text[] ELSE aliases END,
 		generation = COALESCE($5, generation),
-		parent_artist_id = COALESCE($6, parent_artist_id),
-		company_raw = CASE WHEN $7 <> '' THEN $7 ELSE company_raw END,
-		spotify_pop = COALESCE($8, spotify_pop),
-		spotify_pop_at = COALESCE($9, spotify_pop_at),
-		enriched_at = $10,
-		name_ko = CASE WHEN name_ko = '' THEN $11 ELSE name_ko END,
-		debut_date = COALESCE(NULLIF($12, ''), debut_date),
-		debut_year = COALESCE(debut_year, substring($12 from '^[0-9]{4}')::int),
-		disbanded_date = COALESCE(NULLIF($13, ''), disbanded_date),
-		fandom = COALESCE(NULLIF($14, ''), fandom),
-		spotify_id = COALESCE(NULLIF($15, ''), spotify_id),
-		youtube_channel_id = COALESCE(NULLIF($16, ''), youtube_channel_id)
+		company_raw = CASE WHEN $6 <> '' THEN $6 ELSE company_raw END,
+		enriched_at = $7,
+		name_ko = CASE WHEN name_ko = '' THEN $8 ELSE name_ko END,
+		debut_date = COALESCE(NULLIF($9, ''), debut_date),
+		debut_year = COALESCE(debut_year, substring($9 from '^[0-9]{4}')::int),
+		disbanded_date = COALESCE(NULLIF($10, ''), disbanded_date),
+		fandom = COALESCE(NULLIF($11, ''), fandom),
+		spotify_id = COALESCE(NULLIF($12, ''), spotify_id),
+		youtube_channel_id = COALESCE(NULLIF($13, ''), youtube_channel_id)
 		WHERE id = $1 AND NOT manual_override`,
-		e.ID, e.MBID, e.WikidataID, aliases, e.Generation, e.ParentArtistID, e.CompanyRaw, e.SpotifyPop, e.SpotifyPopAt, e.EnrichedAt,
+		e.ID, e.MBID, e.WikidataID, aliases, e.Generation, e.CompanyRaw, e.EnrichedAt,
 		e.NameKO, e.DebutDate, e.DisbandedDate, e.Fandom, e.SpotifyID, e.YouTubeID)
 	return err
 }

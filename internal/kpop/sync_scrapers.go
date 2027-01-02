@@ -2,9 +2,9 @@ package kpop
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"html"
 	"net/http"
 	"regexp"
@@ -26,23 +26,6 @@ var (
 	heightCMRe = regexp.MustCompile(`([\d.]+)\s*cm`)
 )
 
-type KastdenGroupRef struct {
-	Slug      string
-	IsSubunit bool
-}
-
-type KastdenGroup struct {
-	Slug      string
-	Name      string
-	NameKO    string
-	Company   string
-	Fandom    string
-	Debut     string
-	Disbanded string
-	Parent    string
-	Members   []string
-}
-
 type KastdenIdol struct {
 	Slug      string
 	Stage     string
@@ -59,131 +42,19 @@ type KastdenIdol struct {
 
 type KastdenClient struct {
 	BaseURL string
-	client  *http.Client
-	breaker *circuitBreaker
+	remote  *remote
 }
 
 func NewKastdenClient(baseURL string, client *http.Client) *KastdenClient {
-	if baseURL == "" {
-		baseURL = defaultKastdenBase
-	}
-	if client == nil {
-		client = &http.Client{Timeout: scraperTimeout}
-	}
-	return &KastdenClient{
-		BaseURL: strings.TrimRight(baseURL, "/"),
-		client:  client,
-		breaker: newCircuitBreaker(),
-	}
-}
-
-func (k *KastdenClient) get(ctx context.Context, path string) ([]byte, error) {
-	return getWithBreaker(ctx, k.client, k.breaker, k.BaseURL+path, "kastden")
-}
-
-func (k *KastdenClient) FetchGroupList(ctx context.Context) ([]KastdenGroupRef, error) {
-	data, err := k.get(ctx, "/group/")
-	if err != nil {
-		return nil, err
-	}
-	return ParseKastdenGroupList(data)
-}
-
-func (k *KastdenClient) FetchGroupPage(ctx context.Context, slug string) (KastdenGroup, error) {
-	data, err := k.get(ctx, "/group/"+slug+"/")
-	if err != nil {
-		return KastdenGroup{}, err
-	}
-	return ParseKastdenGroupPage(slug, data)
+	return &KastdenClient{BaseURL: strings.TrimRight(cmp.Or(baseURL, defaultKastdenBase), "/"), remote: newRemote(client, scraperTimeout)}
 }
 
 func (k *KastdenClient) FetchIdolList(ctx context.Context) ([]KastdenIdol, error) {
-	data, err := k.get(ctx, "/idol/")
+	data, err := k.remote.get(ctx, k.BaseURL+"/idol/", "")
 	if err != nil {
 		return nil, err
 	}
 	return ParseKastdenIdolList(data)
-}
-
-func ParseKastdenGroupList(data []byte) ([]KastdenGroupRef, error) {
-	doc, err := goquery.NewDocumentFromReader(bytes.NewReader(data))
-	if err != nil {
-		return nil, err
-	}
-	var out []KastdenGroupRef
-	seen := make(map[string]struct{})
-	doc.Find("table").Each(func(tableIdx int, tbl *goquery.Selection) {
-		isSubunit := tableIdx > 0
-		tbl.Find("a[href^='/noona/group/']").Each(func(_ int, a *goquery.Selection) {
-			href, _ := a.Attr("href")
-			slug := slugFromPath(href, "/noona/group/")
-			if slug == "" {
-				return
-			}
-			if _, dup := seen[slug]; dup {
-				return
-			}
-			seen[slug] = struct{}{}
-			out = append(out, KastdenGroupRef{Slug: slug, IsSubunit: isSubunit})
-		})
-	})
-	return out, nil
-}
-
-func ParseKastdenGroupPage(slug string, data []byte) (KastdenGroup, error) {
-	doc, err := goquery.NewDocumentFromReader(bytes.NewReader(data))
-	if err != nil {
-		return KastdenGroup{}, err
-	}
-	info := make(map[string]string)
-	doc.Find("tr").Each(func(_ int, tr *goquery.Selection) {
-		tds := tr.Find("td")
-		if tds.Length() >= 2 {
-			k := strings.TrimSpace(tds.Eq(0).Text())
-			v := strings.TrimSpace(tds.Eq(1).Text())
-			if k != "" && v != "" {
-				info[k] = v
-			}
-		}
-	})
-	g := KastdenGroup{
-		Slug:      slug,
-		Name:      info["Display name (romanized)"],
-		NameKO:    info["Display name (original)"],
-		Company:   info["Company"],
-		Fandom:    info["Fandom"],
-		Debut:     dateRe.FindString(info["Debut date"]),
-		Disbanded: dateRe.FindString(info["Disbandment date"]),
-	}
-	seenMembers := make(map[string]struct{})
-	doc.Find("h2").Each(func(_ int, h *goquery.Selection) {
-		heading := strings.TrimSpace(h.Text())
-		for sib := h.Next(); sib.Length() > 0 && !sib.Is("h2"); sib = sib.Next() {
-			if strings.HasPrefix(heading, "Main group") && g.Parent == "" {
-				sib.Find("a[href^='/noona/group/']").Each(func(_ int, a *goquery.Selection) {
-					if g.Parent == "" {
-						href, _ := a.Attr("href")
-						g.Parent = slugFromPath(href, "/noona/group/")
-					}
-				})
-			}
-			if strings.HasPrefix(heading, "Members") {
-				sib.Find("a[href^='/noona/idol/']").Each(func(_ int, a *goquery.Selection) {
-					href, _ := a.Attr("href")
-					ms := slugFromPath(href, "/noona/idol/")
-					if ms == "" {
-						return
-					}
-					if _, dup := seenMembers[ms]; dup {
-						return
-					}
-					seenMembers[ms] = struct{}{}
-					g.Members = append(g.Members, ms)
-				})
-			}
-		}
-	})
-	return g, nil
 }
 
 func ParseKastdenIdolList(data []byte) ([]KastdenIdol, error) {
@@ -239,29 +110,15 @@ func ParseKastdenIdolList(data []byte) ([]KastdenIdol, error) {
 	return out, nil
 }
 
-var (
-	notSlug   = regexp.MustCompile(`[^a-z0-9]+`)
-	errNoPage = errors.New("kpop: no such page")
-)
+var notSlug = regexp.MustCompile(`[^a-z0-9]+`)
 
 type KprofilesClient struct {
 	BaseURL string
-	client  *http.Client
-	breaker *circuitBreaker
+	remote  *remote
 }
 
 func NewKprofilesClient(baseURL string, client *http.Client) *KprofilesClient {
-	if baseURL == "" {
-		baseURL = defaultKprofilesBase
-	}
-	if client == nil {
-		client = &http.Client{Timeout: scraperTimeout}
-	}
-	return &KprofilesClient{
-		BaseURL: strings.TrimRight(baseURL, "/"),
-		client:  client,
-		breaker: newCircuitBreaker(),
-	}
+	return &KprofilesClient{BaseURL: strings.TrimRight(cmp.Or(baseURL, defaultKprofilesBase), "/"), remote: newRemote(client, scraperTimeout)}
 }
 
 // FetchGroupPhotos finds the page of a group by the two address forms that the site uses.
@@ -271,7 +128,7 @@ func (kp *KprofilesClient) FetchGroupPhotos(ctx context.Context, group string) (
 		return nil, nil
 	}
 	for _, suffix := range []string{"-members-profile/", "-profile/"} {
-		data, err := getWithBreaker(ctx, kp.client, kp.breaker, kp.BaseURL+"/"+slug+suffix, "kprofiles")
+		data, err := kp.remote.get(ctx, kp.BaseURL+"/"+slug+suffix, "")
 		if errors.Is(err, errNoPage) {
 			continue
 		}
@@ -284,7 +141,7 @@ func (kp *KprofilesClient) FetchGroupPhotos(ctx context.Context, group string) (
 }
 
 func (kp *KprofilesClient) FetchPhoto(ctx context.Context, src string) ([]byte, error) {
-	return getWithBreaker(ctx, kp.client, kp.breaker, src, "kprofiles")
+	return kp.remote.get(ctx, src, "")
 }
 
 var (
@@ -335,42 +192,4 @@ func slugFromPath(href, prefix string) string {
 	rest := strings.TrimPrefix(href, prefix)
 	slug, _, _ := strings.Cut(rest, "/")
 	return strings.TrimSpace(slug)
-}
-
-func getWithBreaker(ctx context.Context, client *http.Client, cb *circuitBreaker, fullURL, label string) ([]byte, error) {
-	host := hostOf(fullURL)
-	if err := cb.allow(host); err != nil {
-		return nil, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", defaultUserAgent)
-	resp, err := client.Do(req)
-	if err != nil {
-		cb.failure(host)
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode == http.StatusTooManyRequests {
-		ra := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
-		cb.openFor(host, ra)
-		return nil, fmt.Errorf("kpop: %s status 429", label)
-	}
-	if resp.StatusCode == http.StatusNotFound {
-		cb.success(host)
-		return nil, fmt.Errorf("%w: %s", errNoPage, label)
-	}
-	if resp.StatusCode != http.StatusOK {
-		cb.failure(host)
-		return nil, fmt.Errorf("kpop: %s status %d", label, resp.StatusCode)
-	}
-	data, err := readLimited(resp.Body, maxResponseBytes)
-	if err != nil {
-		cb.failure(host)
-		return nil, err
-	}
-	cb.success(host)
-	return data, nil
 }

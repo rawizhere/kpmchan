@@ -23,6 +23,16 @@ import (
 
 func anySeason(store.KpopSeason) error { return nil }
 
+// write makes the edit of a BallotWrite. Without a state it keeps the answers.
+func write(nick string, state json.RawMessage, hash []byte) func(store.KpopSeason, store.KpopBallot) (*store.BallotText, error) {
+	return func(store.KpopSeason, store.KpopBallot) (*store.BallotText, error) {
+		if state == nil {
+			return nil, nil
+		}
+		return &store.BallotText{State: state, Hash: hash, Nick: nick}, nil
+	}
+}
+
 func TestBallotWriteIsAllOrNothing(t *testing.T) {
 	s, dsn := storetest.Open(t, storetest.Relaxed())
 	seasonID, err := s.CreateSeason(ctx, store.KpopSeason{Slug: "atomic", Title: json.RawMessage(`{"en":"A"}`)})
@@ -43,8 +53,8 @@ func TestBallotWriteIsAllOrNothing(t *testing.T) {
 	actor := []byte("banned-actor")
 	stale, current := b.Version+1, b.Version
 	full := store.BallotWrite{
-		ID: b.ID, Actor: actor, Allow: anySeason, Version: &stale,
-		State: json.RawMessage(`{"texts":{"a":"b"}}`), StateHash: []byte("new"),
+		ID: b.ID, Actor: actor, Version: &stale,
+		Edit:   write("", json.RawMessage(`{"texts":{"a":"b"}}`), []byte("new")),
 		Put:    []store.KpopBallotFile{{Slot: "avatar", FileID: fresh, SrcURL: "new"}},
 		Poster: &fresh,
 	}
@@ -66,13 +76,14 @@ func TestBallotWriteIsAllOrNothing(t *testing.T) {
 
 	full.Version = &current
 	refused := errors.New("closed")
-	full.Allow = func(store.KpopSeason) error { return refused }
+	accept := full.Edit
+	full.Edit = func(store.KpopSeason, store.KpopBallot) (*store.BallotText, error) { return nil, refused }
 	if _, err := s.WriteBallot(ctx, full); !errors.Is(err, refused) {
 		t.Fatalf("closed: %v", err)
 	}
 	unchanged("closed")
 
-	full.Allow = anySeason
+	full.Edit = accept
 	broken := full
 	broken.Put = append(broken.Put, store.KpopBallotFile{Slot: "x", FileID: -1})
 	if _, err := s.WriteBallot(ctx, broken); err == nil {
@@ -88,7 +99,7 @@ func TestBallotWriteIsAllOrNothing(t *testing.T) {
 	sqlExec(t, dsn, `DELETE FROM bans`)
 
 	got, err := s.WriteBallot(ctx, full)
-	if err != nil || got.Version != b.Version+1 || got.PosterVersion != b.PosterVersion+1 {
+	if err != nil || got.Version != b.Version+1 {
 		t.Fatalf("accepted: %+v %v", got, err)
 	}
 }
@@ -154,22 +165,22 @@ func TestBallotCASAndCascade(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	write := func(version int, nick string, state json.RawMessage, hash []byte) store.BallotWrite {
-		return store.BallotWrite{ID: b.ID, Allow: anySeason, Version: &version, Nick: nick, State: state, StateHash: hash}
+	edit := func(version int, nick string, state json.RawMessage, hash []byte) store.BallotWrite {
+		return store.BallotWrite{ID: b.ID, Version: &version, Edit: write(nick, state, hash)}
 	}
-	got, err := s.WriteBallot(ctx, write(b.Version, "anon", state1, hash1[:]))
+	got, err := s.WriteBallot(ctx, edit(b.Version, "anon", state1, hash1[:]))
 	if err != nil || got.Changed || got.Version != b.Version {
 		t.Fatalf("same hash: %+v err=%v", got, err)
 	}
 
 	state2 := json.RawMessage(`{"texts":{"soty-cap":"song-b","aoty-cap":"alb-1"}}`)
 	hash2 := sha256.Sum256(state2)
-	got, err = s.WriteBallot(ctx, write(b.Version, "anon2", state2, hash2[:]))
+	got, err = s.WriteBallot(ctx, edit(b.Version, "anon2", state2, hash2[:]))
 	if err != nil || !got.Changed || got.Version != b.Version+1 {
 		t.Fatalf("new state: %+v err=%v", got, err)
 	}
 
-	if _, err := s.WriteBallot(ctx, write(b.Version, "stale", state1, hash1[:])); !errors.Is(err, store.ErrBallotConflict) {
+	if _, err := s.WriteBallot(ctx, edit(b.Version, "stale", state1, hash1[:])); !errors.Is(err, store.ErrBallotConflict) {
 		t.Fatalf("expected ErrBallotConflict, got %v", err)
 	}
 
@@ -181,17 +192,17 @@ func TestBallotCASAndCascade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	edit := func(_ store.KpopSeason, answered []string) (json.RawMessage, error) {
+	mutate := func(_ store.KpopSeason, answered []string) (json.RawMessage, error) {
 		slices.Sort(answered)
 		if want := []string{"aoty-cap", "avatar", "soty-cap"}; !slices.Equal(answered, want) {
 			t.Errorf("answered %v, want %v", answered, want)
 		}
 		return json.RawMessage(`{}`), nil
 	}
-	if err := s.UpdateSeasonSchema(ctx, seasonID, se.SchemaRev, edit); err != nil {
+	if err := s.UpdateSeasonSchema(ctx, seasonID, se.SchemaRev, mutate); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.UpdateSeasonSchema(ctx, seasonID, se.SchemaRev, edit); !errors.Is(err, store.ErrSeasonChanged) {
+	if err := s.UpdateSeasonSchema(ctx, seasonID, se.SchemaRev, mutate); !errors.Is(err, store.ErrSeasonChanged) {
 		t.Fatalf("a stale editor saved over a newer revision: %v", err)
 	}
 
@@ -231,7 +242,7 @@ func TestDropUnusedFilesProtectsKpopRefs(t *testing.T) {
 	if err := putFile(ctx, s, b.ID, "slot1", fBallot, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.WriteBallot(ctx, store.BallotWrite{ID: b.ID, Allow: anySeason, Poster: &fPoster}); err != nil {
+	if _, err := s.WriteBallot(ctx, store.BallotWrite{ID: b.ID, Edit: write("", nil, nil), Poster: &fPoster}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.UpsertKpopArtist(ctx, store.KpopArtist{Name: "Artist", PhotoFileID: &fArtist}); err != nil {
@@ -265,11 +276,23 @@ func TestDropUnusedFilesProtectsKpopRefs(t *testing.T) {
 
 	storetest.Board(t, s, "kpop", nil)
 	banned := []int64{fBallot, fPoster, fArtist, fMV, fAgency, fIdol, fTrack, fMusic}
+	epoch := s.SeasonEpoch()
 	for _, id := range banned {
+		if id == fPoster { // the picture in it was banned just before
+			if b, err = s.BallotByPublicID(ctx, b.PublicID); err != nil || b.PosterFileID != nil {
+				t.Fatalf("a poster with a banned picture stayed: %+v %v", b, err)
+			}
+		}
 		op := post(t, s, store.NewPost{Body: "x", Files: []store.Attachment{{FileID: id}}})
 		if _, err := s.Moderate(ctx, storetest.Admin, op, store.Verdict{BanFiles: true}); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if s.SeasonEpoch() == epoch {
+		t.Fatal("the season kept the banned soundtrack in memory")
+	}
+	if err := putFile(ctx, s, b.ID, "slot1", fBallot, ""); err == nil {
+		t.Fatal("a banned file went into a ballot")
 	}
 	removed = nil
 	if err := s.DropUnusedFiles(ctx, func(f board.File) error {
@@ -372,6 +395,6 @@ func TestFrozenResultsArePublished(t *testing.T) {
 }
 
 func putFile(ctx context.Context, s *store.Store, ballotID int64, slot string, fileID int64, srcURL string) error {
-	_, err := s.WriteBallot(ctx, store.BallotWrite{ID: ballotID, Allow: func(store.KpopSeason) error { return nil }, Put: []store.KpopBallotFile{{Slot: slot, FileID: fileID, SrcURL: srcURL}}})
+	_, err := s.WriteBallot(ctx, store.BallotWrite{ID: ballotID, Edit: write("", nil, nil), Put: []store.KpopBallotFile{{Slot: slot, FileID: fileID, SrcURL: srcURL}}})
 	return err
 }

@@ -455,26 +455,13 @@
   transition: opacity 0.12s ease;
 }
 
-.kpm-slot-media:has(.has-image):hover .kpm-slot-clear,
-.kpm-slot-media:has(.has-image):focus-within .kpm-slot-clear,
-.kpm-slot-media:has(img:not([hidden])):hover .kpm-slot-clear,
-.kpm-slot-media:has(img:not([hidden])):focus-within .kpm-slot-clear,
-.kpm-avatar-row:has(.has-image):hover .kpm-slot-clear,
-.kpm-avatar-row:has(.has-image):focus-within .kpm-slot-clear,
-.kpm-avatar-row:has(img:not([hidden])):hover .kpm-slot-clear,
-.kpm-avatar-row:has(img:not([hidden])):focus-within .kpm-slot-clear,
-.kpm-slot-frame:hover .kpm-slot-clear,
-.kpm-slot-frame:focus-within .kpm-slot-clear,
-.kpm-avatar-frame:hover .kpm-slot-clear,
-.kpm-avatar-frame:focus-within .kpm-slot-clear {
+.kpm-slot-media:hover .kpm-slot-clear,
+.kpm-slot-media:focus-within .kpm-slot-clear {
   opacity: 1;
 }
 
 @media (hover: none) {
-  .kpm-slot-media:has(.has-image) .kpm-slot-clear,
-  .kpm-slot-media:has(img:not([hidden])) .kpm-slot-clear,
-  .kpm-avatar-row:has(.has-image) .kpm-slot-clear,
-  .kpm-avatar-row:has(img:not([hidden])) .kpm-slot-clear {
+  .kpm-slot-clear {
     opacity: 1;
   }
 }
@@ -1317,6 +1304,24 @@ li.kpm-rank-row:last-child {
 .kpm-p-name {
   font-weight: 600;
   overflow-wrap: anywhere;
+}
+
+.kpm-p-ring {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 7rem;
+  aspect-ratio: 1;
+  margin: 0 auto;
+}
+
+.kpm-p-ring::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: conic-gradient(var(--accent) var(--share), transparent 0);
+  mask: radial-gradient(closest-side, transparent 74%, #000 75%);
 }
 
 .kpm-p-sub {

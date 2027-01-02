@@ -4,9 +4,11 @@ package awards
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 
+	"github.com/rawizhere/pabochan/internal/board"
 	"github.com/rawizhere/pabochan/internal/kpop"
 	"github.com/rawizhere/pabochan/internal/kpopmaxxing"
 	"github.com/rawizhere/pabochan/internal/store"
@@ -23,9 +25,14 @@ func Schema(se store.KpopSeason) (kpopmaxxing.SeasonSchema, error) {
 	return sc, json.Unmarshal(se.Title, &sc.Title)
 }
 
-func Build(ctx context.Context, db *store.Store, catalog *kpop.Service, se store.KpopSeason, lang string) (*kpopmaxxing.FrozenSnapshot, error) {
-	if catalog == nil {
-		return nil, fmt.Errorf("season %s: catalog unavailable", se.Slug)
+// Results are the frozen results of a season, or the live ones while nothing is frozen.
+func Results(ctx context.Context, db *store.Store, catalog *kpop.Service, se store.KpopSeason, lang string) (*kpopmaxxing.FrozenSnapshot, error) {
+	row, err := db.SeasonSnapshot(ctx, se.ID)
+	if err == nil {
+		return restore(se, row, lang)
+	}
+	if !errors.Is(err, board.ErrNotFound) || se.PublicResults() {
+		return nil, err
 	}
 	in, err := db.SeasonInputs(ctx, se.ID)
 	if err != nil {
@@ -94,7 +101,7 @@ func Preview(se store.KpopSeason, lang string) (*kpopmaxxing.FrozenSnapshot, err
 	return render(se, sc, wrapped, kpopmaxxing.BuildDetails(sc, wrapped), lang)
 }
 
-func Restore(se store.KpopSeason, row store.KpopSeasonSnapshot, lang string) (*kpopmaxxing.FrozenSnapshot, error) {
+func restore(se store.KpopSeason, row store.KpopSeasonSnapshot, lang string) (*kpopmaxxing.FrozenSnapshot, error) {
 	var sc kpopmaxxing.SeasonSchema
 	var w kpopmaxxing.WrappedResult
 	var details kpopmaxxing.DetailsView
@@ -115,7 +122,7 @@ func render(se store.KpopSeason, sc kpopmaxxing.SeasonSchema, w kpopmaxxing.Wrap
 	if lang == "" {
 		lang = "en"
 	}
-	layout, err := kpopmaxxing.BuildLayout(kpopmaxxing.ResolveLocale(sc, lang), kpopmaxxing.LayoutOptions{Strategy: sc.Layout.Strategy})
+	layout, err := kpopmaxxing.BuildLayout(sc, lang)
 	if err != nil {
 		return nil, err
 	}
@@ -133,6 +140,7 @@ func render(se store.KpopSeason, sc kpopmaxxing.SeasonSchema, w kpopmaxxing.Wrap
 	return kpopmaxxing.BuildFrozenSnapshot(sc, layout, w, kpopmaxxing.LocalizeDetails(sc, d, lang), deck, kpopmaxxing.BuildCues(deck))
 }
 
+// Save freezes the results and, with publish, shows them to everyone.
 func Save(ctx context.Context, db *store.Store, catalog *kpop.Service, se store.KpopSeason, publish bool) (int, error) {
 	if catalog == nil {
 		return 0, fmt.Errorf("season %s: catalog unavailable", se.Slug)

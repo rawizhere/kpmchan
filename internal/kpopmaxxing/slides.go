@@ -53,8 +53,8 @@ var presets = []PresetSpec{
 	{PresetNumbers, MoodWarm, 8000, []string{"forms", "artists", "songs"}},
 	{PresetFans, MoodWarm, 6500, []string{"items"}},
 	{PresetCarry, MoodWarm, 6500, []string{"items"}},
-	{PresetMainstream, MoodWarm, 6500, nil},
-	{PresetTaste, MoodWarm, 6500, nil},
+	{PresetMainstream, MoodWarm, 6500, []string{"items"}},
+	{PresetTaste, MoodWarm, 6500, []string{"items"}},
 	{PresetMatches, MoodWarm, 7500, []string{"items"}},
 	{PresetSummary, MoodClimax, 10000, []string{"artist_winner", "song_winner"}},
 }
@@ -124,9 +124,6 @@ func CustomAdapterPath(seasonSlug, slideID string) string {
 }
 
 func BuildDeck(s SeasonSchema, w WrappedResult, cfg SlidesConfig, lang string) (SlideDeck, error) {
-	if err := ValidateSchema(s); err != nil {
-		return SlideDeck{}, err
-	}
 	lang = strings.TrimSpace(lang)
 	if lang == "" {
 		lang = s.DefaultLang
@@ -334,67 +331,28 @@ func slidePayloadAndSpoilers(spec SlideSpec, preset string, w WrappedResult, nom
 	case PresetGenerations:
 		payload["items"] = w.Generations
 	case PresetFans:
-		type fanItem struct {
-			Name   string `json:"name"`
-			Points int    `json:"points"`
-			Sub    string `json:"sub,omitempty"`
-			Nick   string `json:"nick"`
-			Fav    string `json:"fav"`
-			Count  int    `json:"count"`
-			Image  string `json:"img,omitempty"`
-		}
-		fans := make([]fanItem, 0, len(w.People))
-		for nick, p := range w.People {
-			if p.Fav == "" || p.FavN <= 0 {
-				continue
-			}
-			fans = append(fans, fanItem{Name: nick, Points: p.FavN, Sub: p.Fav, Nick: nick, Fav: p.Fav, Count: p.FavN, Image: p.Image})
-		}
-		slices.SortFunc(fans, func(a, b fanItem) int {
-			if a.Count != b.Count {
-				return b.Count - a.Count
-			}
-			return cmp.Compare(a.Nick, b.Nick)
-		})
-		if len(fans) > 6 {
-			fans = fans[:6]
-		}
-		payload["items"] = fans
+		payload["items"] = topPeople(w.People, func(p PersonResult) (int, string) { return p.FavN, p.Fav })
 	case PresetCarry:
-		type carryItem struct {
-			Name    string `json:"name"`
-			Points  int    `json:"points"`
-			Sub     string `json:"sub,omitempty"`
-			Nick    string `json:"nick"`
-			Unique  int    `json:"unique"`
-			Answers int    `json:"answers"`
-			Sample  string `json:"sample,omitempty"`
-			Image   string `json:"img,omitempty"`
-		}
-		carries := make([]carryItem, 0, len(w.People))
-		for nick, p := range w.People {
-			if len(p.Own) == 0 && p.Answers == 0 {
-				continue
+		payload["items"] = topPeople(w.People, func(p PersonResult) (int, string) {
+			if len(p.Own) == 0 {
+				return 0, ""
 			}
-			sample := ""
-			if len(p.Own) > 0 {
-				sample = p.Own[0].Label
-			}
-			carries = append(carries, carryItem{Name: nick, Points: len(p.Own), Sub: sample, Nick: nick, Unique: len(p.Own), Answers: p.Answers, Sample: sample, Image: p.Image})
-		}
-		slices.SortFunc(carries, func(a, b carryItem) int {
-			if a.Unique != b.Unique {
-				return b.Unique - a.Unique
-			}
-			if a.Answers != b.Answers {
-				return b.Answers - a.Answers
-			}
-			return cmp.Compare(a.Nick, b.Nick)
+			return len(p.Own), p.Own[0].Label
 		})
-		if len(carries) > 6 {
-			carries = carries[:6]
-		}
-		payload["items"] = carries
+	case PresetMainstream:
+		payload["items"] = topPeople(w.People, func(p PersonResult) (int, string) {
+			if p.Pop == nil || len(p.Hi) == 0 {
+				return 0, ""
+			}
+			return *p.Pop, p.Hi[0].Name
+		})
+	case PresetTaste:
+		payload["items"] = topPeople(w.People, func(p PersonResult) (int, string) {
+			if p.Pop == nil || len(p.Lo) == 0 {
+				return 0, ""
+			}
+			return 100 - *p.Pop, p.Lo[0].Name
+		})
 	case PresetMatches:
 		limit := min(6, len(w.Matches))
 		payload["items"] = w.Matches[:limit]
@@ -414,4 +372,23 @@ func slidePayloadAndSpoilers(spec SlideSpec, preset string, w WrappedResult, nom
 		}
 	}
 	return payload, spoilers
+}
+
+type personItem struct {
+	Name   string `json:"name"`
+	Points int    `json:"points"`
+	Sub    string `json:"sub,omitempty"`
+	Image  string `json:"img,omitempty"`
+}
+
+// topPeople ranks the voters by what measure gives, with a line of text. It leaves out those with nothing.
+func topPeople(people map[string]PersonResult, measure func(PersonResult) (int, string)) []personItem {
+	items := make([]personItem, 0, len(people))
+	for nick, p := range people {
+		if points, sub := measure(p); points > 0 {
+			items = append(items, personItem{Name: nick, Points: points, Sub: sub, Image: p.Image})
+		}
+	}
+	slices.SortFunc(items, func(a, b personItem) int { return cmp.Or(b.Points-a.Points, cmp.Compare(a.Name, b.Name)) })
+	return items[:min(6, len(items))]
 }

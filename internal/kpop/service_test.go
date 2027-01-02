@@ -102,7 +102,7 @@ func TestCoalescedEnrichArtist(t *testing.T) {
 	}}
 	now := time.Now()
 	svc := NewService(st, ServiceOptions{
-		Wikidata:    NewWikidataClient(srv.URL, "test", srv.Client()),
+		Wikidata:    NewWikidataClient(srv.URL, srv.Client()),
 		MissBackoff: time.Hour,
 		Now:         func() time.Time { return now },
 	})
@@ -116,9 +116,8 @@ func TestCoalescedEnrichArtist(t *testing.T) {
 	svc.EnrichArtist(2)
 	svc.EnrichArtist(3)
 
-	results, err := svc.DrainEnrichBatch(context.Background())
-	if err != nil {
-		t.Fatalf("DrainEnrichBatch: %v", err)
+	if n, err := svc.drain(t.Context()); err != nil || n != 2 { // the manual one and the found one
+		t.Fatalf("drain: %d, %v", n, err)
 	}
 	if sparqlCalls.Load() != 1 {
 		t.Fatalf("expected 1 coalesced SPARQL call, got %d", sparqlCalls.Load())
@@ -129,11 +128,29 @@ func TestCoalescedEnrichArtist(t *testing.T) {
 	if st.artists[3].Fandom != "StaffSet" {
 		t.Fatalf("manual_override artist 3 must not be overwritten, got %q", st.artists[3].Fandom)
 	}
-	if len(results) != 2 {
-		t.Fatalf("expected 2 results (manual + updated), got %+v", results)
-	}
 	if svc.EnrichArtist(2) {
 		t.Fatal("artist 2 should be in negative-miss backoff")
+	}
+}
+
+func TestForcedEnrichRetriesWithSyncOff(t *testing.T) {
+	asked := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if asked++; asked == 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write([]byte(`{"results":{"bindings":[{"item":{"value":"http://www.wikidata.org/entity/Q1"},"fandom":{"value":"MY"}}]}}`))
+	}))
+	defer srv.Close()
+	st := &memStore{artists: map[int64]Artist{1: {ID: 1, Name: "aespa", WikidataID: "Q1"}}}
+	svc := NewService(st, ServiceOptions{Wikidata: NewWikidataClient(srv.URL, srv.Client()), Enabled: func() bool { return false }})
+	svc.ForceEnrichArtist(1)
+	if _, err := svc.drain(t.Context()); err == nil {
+		t.Fatal("the failure is not reported")
+	}
+	if _, err := svc.drain(t.Context()); err != nil || st.artists[1].Fandom != "MY" {
+		t.Fatalf("no second try: %v, %+v", err, st.artists[1])
 	}
 }
 

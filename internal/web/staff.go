@@ -66,6 +66,11 @@ func (s *Server) moderate(w http.ResponseWriter, r *http.Request, v *visitor) er
 	if err != nil {
 		return err
 	}
+	if checked(f, "ban_files") { // the kpop catalog may show one of them
+		if err := s.Kpop.Reload(r.Context()); err != nil {
+			return err
+		}
+	}
 	if wantsJSON(r) {
 		writeJSON(w, r, http.StatusOK, map[string]string{"url": afterRemoval(p, removed)})
 		return nil

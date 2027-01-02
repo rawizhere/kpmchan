@@ -20,7 +20,7 @@ Map normal nominations to built-in presets through `/staff/kpopmaxxing/wrapped` 
 | `sideHero` | Hero image beside ranked entries | `hype` | 8000 ms |
 | `heroBars` | Winner hero with score bars | `hype` | 8000 ms |
 | `podium` | Ranked podium (fallback preset) | `hype` | 6500 ms |
-| `rings` | Concentric stat or share rings | `hype` | 7500 ms |
+| `rings` | Share of the points that each entry got | `hype` | 7500 ms |
 | `board` | Multi-row leaderboard | `hype` | 7500 ms |
 | `bias` | Bias / favorite picks breakdown | `warm` | 6500 ms |
 | `heroIdol` | Single idol spotlight / reveal | `climax` | 10000 ms |
@@ -28,10 +28,10 @@ Map normal nominations to built-in presets through `/staff/kpopmaxxing/wrapped` 
 | `generations` | Generation breakdown (`w.Generations`) | `hype` | 6500 ms |
 | `versus` | Head-to-head comparison | `hype` | 6500 ms |
 | `numbers` | Year in numbers (`forms`, `artists`, `songs`) | `warm` | 8000 ms |
-| `fans` | Biggest fans callout | `warm` | 6500 ms |
-| `carry` | Solo carry stat | `warm` | 6500 ms |
-| `mainstream` | Mainstream score distribution | `warm` | 6500 ms |
-| `taste` | Taste profile breakdown | `warm` | 6500 ms |
+| `fans` | Voters who named one artist most | `warm` | 6500 ms |
+| `carry` | Voters with the most answers nobody else gave | `warm` | 6500 ms |
+| `mainstream` | Voters with the most popular artists | `warm` | 6500 ms |
+| `taste` | Voters with the rarest artists | `warm` | 6500 ms |
 | `matches` | Taste matches (`w.Matches`, top 6) | `warm` | 7500 ms |
 | `summary` | Finale winner recap (`artist_winner`, `song_winner`) | `climax` | 10000 ms |
 

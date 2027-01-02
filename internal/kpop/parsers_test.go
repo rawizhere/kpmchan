@@ -52,9 +52,9 @@ func TestWikidata429CircuitBreaker(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	wd := NewWikidataClient(srv.URL, "test-agent", srv.Client())
-	if _, err := wd.FetchArtists(context.Background(), []string{"Q1"}); !errors.Is(err, ErrWikidataRateLimit) {
-		t.Fatalf("expected ErrWikidataRateLimit, got %v", err)
+	wd := NewWikidataClient(srv.URL, srv.Client())
+	if _, err := wd.FetchArtists(context.Background(), []string{"Q1"}); !errors.Is(err, ErrRateLimit) {
+		t.Fatalf("expected ErrRateLimit, got %v", err)
 	}
 	if _, err := wd.FetchArtists(context.Background(), []string{"Q2"}); !errors.Is(err, ErrCircuitOpen) {
 		t.Fatalf("expected ErrCircuitOpen, got %v", err)
@@ -90,29 +90,6 @@ func TestParseMusicBrainzArtist(t *testing.T) {
 }
 
 func TestParseKastdenFixtures(t *testing.T) {
-	listHTML := `
-	<table><tr><td><a href="/noona/group/aespa/">aespa</a></td></tr></table>
-	<table><tr><td><a href="/noona/group/got-the-beat/">GOT the beat</a></td></tr></table>`
-	refs, err := ParseKastdenGroupList([]byte(listHTML))
-	if err != nil || len(refs) != 2 || refs[0].IsSubunit || !refs[1].IsSubunit {
-		t.Fatalf("ParseKastdenGroupList: %+v, err=%v", refs, err)
-	}
-
-	pageHTML := `
-	<table>
-		<tr><td>Display name (romanized)</td><td>aespa</td></tr>
-		<tr><td>Display name (original)</td><td>에스파</td></tr>
-		<tr><td>Company</td><td>SM Entertainment</td></tr>
-		<tr><td>Fandom</td><td>MY</td></tr>
-		<tr><td>Debut date</td><td>2020-11-17</td></tr>
-	</table>
-	<h2>Members</h2>
-	<div><a href="/noona/idol/aespa_karina/">Karina</a><a href="/noona/idol/aespa_winter/">Winter</a></div>`
-	g, err := ParseKastdenGroupPage("aespa", []byte(pageHTML))
-	if err != nil || g.Name != "aespa" || g.NameKO != "에스파" || g.Debut != "2020-11-17" || len(g.Members) != 2 {
-		t.Fatalf("ParseKastdenGroupPage: %+v, err=%v", g, err)
-	}
-
 	idolHTML := `<table><tr>
 		<td><a href="/noona/idol/aespa_karina/">Karina</a> (<a href="/noona/group/aespa/">aespa</a>)</td>
 		<td><span class="nobr">Yu Jimin</span> <span class="nobr">(유지민)</span></td>

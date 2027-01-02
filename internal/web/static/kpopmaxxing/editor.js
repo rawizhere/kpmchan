@@ -1,5 +1,5 @@
 import { tr } from '../ui.js';
-import { exportPoster, loadImage, renderPoster } from './poster.js';
+import { exportPoster, loadImage, postForm, renderPoster } from './poster.js';
 
 function setStatus(el, state, text) {
   if (!el) return;
@@ -11,25 +11,10 @@ function setStatus(el, state, text) {
 function collectState(form, editable = false) {
   const state = {};
   for (const field of form.elements) {
-    if (!field.name || (editable && field.disabled) || field.type === 'file' || field.type === 'submit' || field.type === 'button') continue;
-    if (field.type === 'checkbox') {
-      state[field.name] = field.checked ? '1' : '';
-    } else if (field.type === 'radio') {
-      if (field.checked) state[field.name] = field.value;
-    } else {
-      state[field.name] = field.value;
-    }
+    if (!field.name || (editable && field.disabled) || ['hidden', 'file', 'submit', 'button'].includes(field.type)) continue;
+    state[field.name] = field.value;
   }
   return state;
-}
-
-function buildPayload(form, version) {
-  return { version, fields: collectState(form, true) };
-}
-
-function slotKeyFromInput(input) {
-  if (input.dataset.acSlot) return input.dataset.acSlot;
-  return (input.name || '').replace(/-(cap|name|artist|group)$/, '');
 }
 
 function slotCompletion(container) {
@@ -81,26 +66,23 @@ function attachAutocomplete(input, onPhoto) {
   function applySelection(idx) {
     const item = items[idx];
     if (!item) return;
-    input.value = item.name || item.label || item.value || '';
-    const artist = item.artist || item.sub || '';
-    if (input.dataset.acArtistTarget && artist) {
+    input.value = item.name;
+    if (input.dataset.acArtistTarget && item.sub) {
       const target = input.form?.elements[input.dataset.acArtistTarget];
-      if (target) target.value = artist;
+      if (target) target.value = item.sub;
     }
     if (kind === 'idol' && group && group !== input) {
       group.value = item.sub && item.sub !== item.name ? item.sub : '';
       group.dataset.auto = '1';
     }
-    if (item.photo && onPhoto) {
-      onPhoto(slotKeyFromInput(input), item.photo);
-    }
+    if (!input.name.endsWith('-artist')) onPhoto(input.closest('[data-slot-group]').dataset.slotGroup, item.photo);
     input.dispatchEvent(new Event('input', { bubbles: true }));
     cancelPending(); // the event above starts a search for the picked name
     closeList();
   }
 
   function renderItems(results) {
-    items = Array.isArray(results) ? results : [];
+    items = results;
     activeIndex = -1;
     list.replaceChildren();
     if (items.length === 0) {
@@ -113,12 +95,12 @@ function attachAutocomplete(input, onPhoto) {
       li.setAttribute('role', 'option');
       li.setAttribute('aria-selected', 'false');
       const main = document.createElement('span');
-      main.textContent = item.name || item.label || item.value || '';
+      main.textContent = item.name;
       li.append(main);
-      if (item.sub || item.artist || item.group) {
+      if (item.sub) {
         const sub = document.createElement('span');
         sub.className = 'kpm-ac-sub';
-        sub.textContent = item.sub || item.artist || item.group;
+        sub.textContent = item.sub;
         li.append(sub);
       }
       li.addEventListener('mousedown', (ev) => {
@@ -154,8 +136,7 @@ function attachAutocomplete(input, onPhoto) {
         const url = `/kpopmaxxing/api/search?kind=${encodeURIComponent(kind)}&q=${encodeURIComponent(q)}`;
         const res = await fetch(url, { signal: controller.signal });
         if (!res.ok) return;
-        const data = await res.json();
-        renderItems(Array.isArray(data) ? data : data.items || []);
+        renderItems(await res.json());
       } catch (err) {
         if (err?.name !== 'AbortError') closeList();
       }
@@ -186,70 +167,28 @@ function attachAutocomplete(input, onPhoto) {
   });
 }
 
-async function initEditor() {
-  const form = document.querySelector('form[data-kpm-editor], .kpm-editor form');
+function initEditor() {
+  const form = document.getElementById('kpm-ballot-form');
   if (!form) return;
 
-  const root = form.closest('.kpm-editor') || document;
+  const root = form.closest('.kpm-editor');
   const statusEl = root.querySelector('.kpm-status');
-  const canvas = root.querySelector('.kpm-poster-canvas');
   const dialog = document.getElementById('kpm-poster-dialog');
-  const dialogCanvas = dialog?.querySelector('canvas');
-  const openPreviewBtn = root.querySelector('[data-kpm-open-preview]');
-  const exportBtns = [...root.querySelectorAll('[data-kpm-export-poster]')];
-  const fillPctEl = root.querySelector('[data-kpm-fill-pct]');
-  const fillCountEl = root.querySelector('[data-kpm-fill-count]');
-  const progressBar = root.querySelector('.kpm-progress-bar');
+  const canvas = dialog.querySelector('canvas');
   const tabs = [...root.querySelectorAll('[data-cat-tab]')];
   const panels = [...root.querySelectorAll('[data-cat-panel]')];
-  const saveUrl = form.action;
-  const baseUrl = saveUrl.replace(/\/$/, '');
-  let version = Number(form.dataset.version || '0') || 0;
+  const crops = JSON.parse(form.dataset.crops) || {};
+  const assets = {}; // pictures by the id of their place on the poster
+  const uploaded = new Set();
+  let plan = null;
   let editGen = 0;
+  let sendingGen = -1;
   let dirty = false;
   let conflicted = false;
   let saveTimer = 0;
   let redrawTimer = 0;
-  let lastRedraw = 0;
-  let plan = null;
-  const crops = JSON.parse(form.dataset.crops || '{}') || {};
-  const assets = {};
-  const uploadedSlots = new Set();
 
-  const layoutUrl = form.dataset.layoutUrl || root.querySelector?.('[data-layout-url]')?.dataset.layoutUrl;
-  if (layoutUrl) {
-    try {
-      const res = await fetch(layoutUrl);
-      if (res.ok) plan = await res.json();
-    } catch {
-    }
-  }
-
-  function setPreviewImage(slot, url, isUpload) {
-    const frame = root.querySelector(`[data-drop-slot="${CSS.escape(slot)}"]`);
-    let imgEl = root.querySelector(`[data-slot-preview="${CSS.escape(slot)}"]`);
-    if (!imgEl && frame) {
-      imgEl = document.createElement('img');
-      imgEl.dataset.slotPreview = slot;
-      imgEl.alt = slot;
-      frame.prepend(imgEl);
-    }
-    if (imgEl) {
-      imgEl.src = url;
-      imgEl.hidden = false;
-    }
-    if (frame) frame.classList.add('has-image');
-    if (isUpload) uploadedSlots.add(slot);
-  }
-
-  let inflight = Promise.resolve();
-  let writes = 0;
-  let sendingGen = -1;
-  function enqueue(job) { // writes go one at a time, each with the version that the last one returned
-    writes += 1;
-    inflight = inflight.then(job).finally(() => { writes -= 1; });
-    return inflight;
-  }
+  const bySlot = (attribute, slot) => root.querySelector(`[${attribute}="${CSS.escape(slot)}"]`);
 
   function setConflict() {
     conflicted = true;
@@ -260,279 +199,200 @@ async function initEditor() {
     );
   }
 
-  function adoptVersion(data) {
-    version = data.version;
-    form.dataset.version = String(version);
-    for (const input of document.querySelectorAll('input[name="version"]')) input.value = String(version);
+  let inflight = Promise.resolve();
+  let writes = 0;
+  function enqueue(job) { // writes go one at a time, each with the version that the last one returned
+    writes += 1;
+    inflight = inflight.then(job).finally(() => { writes -= 1; });
+    return inflight;
   }
 
-  function hidePreviewImage(slot) {
-    delete assets[slot];
-    delete assets[`${slot}-img`];
-    uploadedSlots.delete(slot);
-    const imgEl = root.querySelector(`[data-slot-preview="${CSS.escape(slot)}"]`);
-    if (imgEl) {
-      imgEl.removeAttribute('src');
-      imgEl.hidden = true;
+  // withVersion adds what tells the server which ballot and which nominations the page shows.
+  function withVersion(body) {
+    for (const name of ['version', 'shape']) body.append(name, form.elements[name].value);
+    return body;
+  }
+
+  // sendEdit posts a part of the ballot and returns the answer, or null when the page is outdated.
+  async function sendEdit(body) {
+    const res = await postForm(form.action, withVersion(body));
+    if (res.status === 409) {
+      setConflict();
+      return null;
     }
-    const frame = root.querySelector(`[data-drop-slot="${CSS.escape(slot)}"]`);
-    if (frame) frame.classList.remove('has-image');
-    const fileInput = root.querySelector(`input[type="file"][data-slot="${CSS.escape(slot)}"]`);
-    if (fileInput) fileInput.value = '';
+    if (!res.ok) throw new Error(`${form.action}: ${res.status}`);
+    const data = await res.json();
+    for (const input of document.querySelectorAll('input[name="version"]')) input.value = data.version;
+    return data;
+  }
+
+  function redrawPoster() {
+    if (!plan || !dialog.open || redrawTimer) return;
+    redrawTimer = setTimeout(() => {
+      redrawTimer = 0;
+      renderPoster(canvas, plan, collectState(form), assets, crops);
+    }, 150);
+  }
+
+  // showPicture puts a picture into a slot, or empties the slot without one. Only an uploaded picture can be cleared.
+  async function showPicture(slot, url, isUpload = false) {
+    const frame = bySlot('data-drop-slot', slot);
+    let img = bySlot('data-slot-preview', slot);
+    if (!img) {
+      img = document.createElement('img');
+      img.dataset.slotPreview = slot;
+      img.alt = '';
+      frame.prepend(img);
+    }
+    if (url) img.src = url;
+    else img.removeAttribute('src');
+    img.hidden = !url;
+    frame.classList.toggle('has-image', Boolean(url));
+    bySlot('data-clear-slot', slot).hidden = !isUpload;
+    if (isUpload) uploaded.add(slot);
+    else uploaded.delete(slot);
+    delete assets[`${slot}-img`];
+    const loaded = url && await loadImage(url);
+    if (loaded && img.getAttribute('src') === url) assets[`${slot}-img`] = loaded;
     redrawPoster();
   }
 
-  async function clearPreviewImage(slot, customUrl) {
-    if (!slot || conflicted) return;
-    hidePreviewImage(slot);
-    const deleteUrl = customUrl || `${baseUrl}/file/${encodeURIComponent(slot)}`;
-    try {
-      const res = await fetch(`${deleteUrl}?version=${version}`, { method: 'DELETE' });
-      if (res.status === 409) {
-        setConflict();
-        return;
-      }
-      if (!res.ok) {
-        setStatus(statusEl, 'error', tr('Не удалось удалить изображение.', 'Failed to clear image.', '이미지를 제거하지 못했습니다.'));
-        return;
-      }
-      adoptVersion(await res.json());
-      setStatus(statusEl, 'saved', tr('Изображение убрано.', 'Image cleared.', '이미지가 제거되었습니다.'));
-    } catch {
-      setStatus(statusEl, 'error', tr('Ошибка сети при удалении изображения.', 'Network error clearing image.', '이미지 제거 중 네트워크 오류가 발생했습니다.'));
-    }
-  }
-
-  function renderPosterNow() {
-    if (!plan || !dialog?.open) return;
-    const target = dialogCanvas || canvas;
-    if (!target) return;
-    lastRedraw = Date.now();
-    renderPoster(target, plan, collectState(form), assets, crops);
-  }
-
-  function redrawPoster(immediate) {
-    if (!plan || !dialog?.open) return;
-    if (immediate) {
-      clearTimeout(redrawTimer);
-      redrawTimer = 0;
-      renderPosterNow();
-      return;
-    }
-    const wait = 250 - (Date.now() - lastRedraw);
-    if (wait <= 0) {
-      clearTimeout(redrawTimer);
-      redrawTimer = 0;
-      renderPosterNow();
-      return;
-    }
-    if (!redrawTimer) {
-      redrawTimer = setTimeout(() => {
-        redrawTimer = 0;
-        renderPosterNow();
-      }, wait);
-    }
-  }
-
   function updateProgress() {
-    let totalDone = 0;
-    let totalAll = 0;
-    if (panels.length > 0) {
-      for (const panel of panels) {
-        const id = panel.dataset.catPanel;
-        const { done, total } = slotCompletion(panel);
-        totalDone += done;
-        totalAll += total;
-        const tab = tabs.find((t) => t.dataset.catTab === id);
-        const countEl = tab?.querySelector('[data-cat-count]');
-        if (countEl) {
-          countEl.textContent = `${done}/${total}`;
-          countEl.classList.toggle('is-full', total > 0 && done >= total);
-        }
-      }
-    } else {
-      const { done, total } = slotCompletion(root);
-      totalDone = done;
-      totalAll = total;
+    const nick = form.elements['avatar-cap'].value.trim() !== '';
+    let filled = nick ? 1 : 0;
+    let all = 1;
+    for (const panel of panels) {
+      const { done, total } = slotCompletion(panel);
+      filled += done;
+      all += total;
+      const count = root.querySelector(`[data-cat-count="${CSS.escape(panel.dataset.catPanel)}"]`);
+      count.textContent = `${done}/${total}`;
+      count.classList.toggle('is-full', total > 0 && done >= total);
     }
-    const nick = form.elements['avatar-cap'];
-    if (nick) {
-      totalAll += 1;
-      if (nick.value.trim() !== '') totalDone += 1;
-    }
-    const pct = totalAll > 0 ? Math.round((100 * totalDone) / totalAll) : 0;
-    if (fillPctEl) fillPctEl.textContent = `${pct}%`;
-    if (fillCountEl) fillCountEl.textContent = `${totalDone}/${totalAll}`;
-    if (progressBar) {
-      progressBar.max = 100;
-      progressBar.value = pct;
-    }
+    const pct = Math.round((100 * filled) / all);
+    root.querySelector('[data-kpm-fill-pct]').textContent = `${pct}%`;
+    root.querySelector('[data-kpm-fill-count]').textContent = `${filled}/${all}`;
+    root.querySelector('.kpm-progress-bar').value = pct;
   }
 
-  function selectCategory(id, shouldScroll) {
-    if (panels.length === 0 || !id) return;
+  function selectCategory(id, scroll) {
     for (const tab of tabs) {
       const active = tab.dataset.catTab === id;
       if (active) tab.setAttribute('aria-current', 'true');
       else tab.removeAttribute('aria-current');
       tab.classList.toggle('is-active', active);
     }
-    let activePanel = null;
     for (const panel of panels) {
-      const active = panel.dataset.catPanel === id;
-      panel.hidden = !active;
-      if (active) activePanel = panel;
-    }
-    if (shouldScroll && activePanel) {
-      activePanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-  }
-
-  if (tabs.length > 0 && panels.length > 0) {
-    for (const tab of tabs) {
-      tab.addEventListener('click', (ev) => {
-        ev.preventDefault();
-        selectCategory(tab.dataset.catTab, true);
-      });
-    }
-    const initial = tabs.find((t) => t.getAttribute('aria-current') === 'true')?.dataset.catTab || tabs[0].dataset.catTab;
-    selectCategory(initial, false);
-  }
-
-  async function applyAutoPhoto(slot, photoUrl) {
-    if (!slot || !photoUrl || uploadedSlots.has(slot)) return;
-    const existing = root.querySelector(`[data-slot-preview="${CSS.escape(slot)}"]`);
-    if (existing?.getAttribute('src') && uploadedSlots.has(slot)) return;
-    const img = await loadImage(photoUrl);
-    if (!img || uploadedSlots.has(slot)) return;
-    assets[slot] = img;
-    assets[`${slot}-img`] = img;
-    setPreviewImage(slot, photoUrl, false);
-    redrawPoster();
-  }
-
-  for (const input of root.querySelectorAll('[data-ac-kind]')) {
-    attachAutocomplete(input, applyAutoPhoto);
-  }
-
-  async function preloadInitialAssets() {
-    const slots = root.querySelectorAll('[data-slot-preview]');
-    const jobs = [];
-    for (const imgEl of slots) {
-      const slot = imgEl.dataset.slotPreview;
-      if (!slot || !imgEl.getAttribute('src')) continue;
-      if (!('auto' in imgEl.dataset)) uploadedSlots.add(slot);
-      const frame = root.querySelector(`[data-drop-slot="${CSS.escape(slot)}"]`);
-      if (frame) frame.classList.add('has-image');
-      jobs.push(
-        loadImage(imgEl.src).then((img) => {
-          if (img) {
-            assets[slot] = img;
-            assets[`${slot}-img`] = img;
-          }
-        }),
-      );
-    }
-    await Promise.all(jobs);
-  }
-
-  async function uploadSlotFile(slot, file, customUrl) {
-    if (!file || !slot || conflicted) return;
-    const uploadUrl = customUrl || `${baseUrl}/file/${encodeURIComponent(slot)}`;
-    const body = new FormData();
-    body.append('file', file);
-    body.append('version', String(version));
-    setStatus(statusEl, 'saving', tr('Загрузка изображения...', 'Uploading image...', '이미지 업로드 중...'));
-    try {
-      const res = await fetch(uploadUrl, { method: 'POST', body });
-      if (res.status === 409) {
-        setConflict();
-        return;
-      }
-      if (!res.ok) {
-        setStatus(statusEl, 'error', tr('Не удалось загрузить файл.', 'Image upload failed.', '이미지 업로드에 실패했습니다.'));
-        return;
-      }
-      const data = await res.json();
-      adoptVersion(data);
-      const img = await loadImage(data.url);
-      if (img) {
-        assets[slot] = img;
-        assets[`${slot}-img`] = img;
-      }
-      setPreviewImage(slot, data.url, true);
-      redrawPoster();
-      setStatus(statusEl, 'saved', tr('Изображение загружено.', 'Image uploaded.', '이미지가 업로드되었습니다.'));
-    } catch {
-      setStatus(statusEl, 'error', tr('Ошибка сети при загрузке файла.', 'Network error during upload.', '업로드 중 네트워크 오류가 발생했습니다.'));
+      panel.hidden = panel.dataset.catPanel !== id;
+      if (scroll && !panel.hidden) panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   }
 
   const saveNow = () => enqueue(save);
 
   async function save() {
-    if (!dirty || conflicted || !saveUrl) return;
-    const sentGen = editGen;
-    sendingGen = sentGen;
-    const sending = buildPayload(form, version);
+    if (!dirty || conflicted) return;
+    sendingGen = editGen;
     setStatus(statusEl, 'saving', tr('Сохранение...', 'Saving...', '저장 중...'));
     try {
-      const res = await fetch(saveUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify(sending),
-      });
-      if (res.status === 409) {
-        setConflict();
-        return;
-      }
-      if (!res.ok) {
-        setStatus(statusEl, 'error', tr('Ошибка сохранения. Попробуйте снова.', 'Save failed. Please try again.', '저장에 실패했습니다. 다시 시도하세요.'));
-        return;
-      }
-      adoptVersion(await res.json());
-      if (sentGen === editGen) {
-        dirty = false;
-        setStatus(statusEl, 'saved', tr('Сохранено.', 'Saved.', '저장되었습니다.'));
-      } else {
-        dirty = true;
+      if (!await sendEdit(new URLSearchParams(collectState(form, true)))) return;
+      dirty = sendingGen !== editGen;
+      if (dirty) {
         clearTimeout(saveTimer);
         saveTimer = setTimeout(saveNow, 1500);
+      } else {
+        setStatus(statusEl, 'saved', tr('Сохранено.', 'Saved.', '저장되었습니다.'));
       }
     } catch {
-      setStatus(statusEl, 'error', tr('Нет соединения. Изменения не сохранены.', 'Network error. Changes were not saved.', '네트워크 오류로 저장되지 않았습니다.'));
+      setStatus(statusEl, 'error', tr('Изменения не сохранены. Попробуйте снова.', 'Changes were not saved. Please try again.', '저장되지 않았습니다. 다시 시도하세요.'));
     } finally {
       sendingGen = -1;
     }
   }
 
-  function scheduleSave() {
+  async function uploadPicture(slot, file) {
+    if (conflicted) return;
+    setStatus(statusEl, 'saving', tr('Загрузка изображения...', 'Uploading image...', '이미지 업로드 중...'));
+    const body = new FormData();
+    body.append(`file-${slot}`, file);
+    try {
+      const data = await sendEdit(body);
+      if (!data) return;
+      await showPicture(slot, data.pictures[slot], true);
+      setStatus(statusEl, 'saved', tr('Изображение загружено.', 'Image uploaded.', '이미지가 업로드되었습니다.'));
+    } catch {
+      setStatus(statusEl, 'error', tr('Не удалось загрузить файл.', 'Image upload failed.', '이미지 업로드에 실패했습니다.'));
+    }
+  }
+
+  async function clearPicture(slot) {
+    if (conflicted) return;
+    try {
+      if (!await sendEdit(new URLSearchParams({ clear: slot }))) return;
+      showPicture(slot, '');
+      setStatus(statusEl, 'saved', tr('Изображение убрано.', 'Image cleared.', '이미지가 제거되었습니다.'));
+    } catch {
+      setStatus(statusEl, 'error', tr('Не удалось удалить изображение.', 'Failed to clear image.', '이미지를 제거하지 못했습니다.'));
+    }
+  }
+
+  async function savePoster() {
+    clearTimeout(saveTimer);
+    await save();
+    await ready;
+    if (dirty || conflicted || !plan) return;
+    const drawnGen = editGen;
+    setStatus(statusEl, 'saving', tr('Экспорт постера...', 'Exporting poster...', '포스터 내보내는 중...'));
+    try {
+      const blob = await exportPoster(plan, collectState(form), assets, crops);
+      if (drawnGen !== editGen) return; // the save that follows would drop this poster
+      const body = new FormData();
+      body.append('poster', blob, 'poster');
+      if (!await sendEdit(body)) return;
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = `kpopmaxxing-poster.${blob.type === 'image/webp' ? 'webp' : 'jpg'}`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      if (drawnGen === editGen) setStatus(statusEl, 'saved', tr('Постер сохранён.', 'Poster saved.', '포스터가 저장되었습니다.'));
+    } catch {
+      setStatus(statusEl, 'error', tr('Ошибка при создании постера.', 'Poster export failed.', '포스터 생성에 실패했습니다.'));
+    }
+  }
+
+  for (const tab of tabs) {
+    tab.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      selectCategory(tab.dataset.catTab, true);
+    });
+  }
+  if (tabs.length > 0) selectCategory(tabs[0].dataset.catTab, false);
+
+  for (const input of root.querySelectorAll('[data-ac-kind]')) {
+    attachAutocomplete(input, (slot, url) => {
+      if (!uploaded.has(slot)) showPicture(slot, url);
+    });
+  }
+
+  root.addEventListener('input', (ev) => {
+    if (ev.target.type === 'file') return; // it has its own upload below
+    const slot = ev.target.closest('[data-slot-group]')?.dataset.slotGroup;
+    if (ev.isTrusted && slot && !uploaded.has(slot) && !ev.target.name.endsWith('-note')) showPicture(slot, ''); // the catalog's picture of the old answer
     updateProgress();
+    redrawPoster();
     if (conflicted) return;
     editGen += 1;
     dirty = true;
     setStatus(statusEl, 'dirty', tr('Есть несохранённые изменения.', 'Unsaved changes.', '저장되지 않은 변경사항이 있습니다.'));
     clearTimeout(saveTimer);
     saveTimer = setTimeout(saveNow, 1500);
-    redrawPoster();
-  }
-
-  root.addEventListener('input', (ev) => {
-    const slot = ev.target.closest?.('[data-slot-group]')?.dataset.slotGroup;
-    if (ev.isTrusted && slot && !uploadedSlots.has(slot) && !ev.target.name?.endsWith('-note')) hidePreviewImage(slot); // the catalog's picture of the old answer
-    scheduleSave();
-  });
-  root.addEventListener('change', (ev) => {
-    if (ev.target?.type === 'file') return;
-    scheduleSave();
   });
 
-  form.addEventListener('submit', async (ev) => {
-    if (!saveUrl) return;
+  form.addEventListener('submit', (ev) => {
     ev.preventDefault();
     clearTimeout(saveTimer);
     dirty = true;
-    await saveNow();
+    saveNow();
   });
 
   for (const other of document.querySelectorAll('form.kpm-bookmark')) {
@@ -547,114 +407,48 @@ async function initEditor() {
   window.addEventListener('beforeunload', (ev) => {
     if (dirty && !conflicted && writes > 0 && sendingGen !== editGen) ev.preventDefault(); // the beacon below would have the version from before that write
   });
-
   window.addEventListener('pagehide', () => {
-    if (!dirty || conflicted || !saveUrl || !navigator.sendBeacon) return;
-    const blob = new Blob([JSON.stringify(buildPayload(form, version))], { type: 'application/json' });
-    navigator.sendBeacon(saveUrl, blob);
+    if (dirty && !conflicted) navigator.sendBeacon(form.action, withVersion(new URLSearchParams(collectState(form, true))));
   });
-
-  for (const input of root.querySelectorAll('input[type="file"][data-slot]')) {
-    input.addEventListener('change', () => {
-      const file = input.files?.[0];
-      if (file) enqueue(() => uploadSlotFile(input.dataset.slot, file, input.dataset.uploadUrl));
-    });
-  }
 
   for (const frame of root.querySelectorAll('[data-drop-slot]')) {
     const slot = frame.dataset.dropSlot;
-    if (!slot) continue;
-    frame.addEventListener('dragenter', (ev) => {
-      ev.preventDefault();
-      frame.classList.add('is-dragover');
+    const input = frame.querySelector('input[type="file"]');
+    if (input.disabled) continue;
+    input.addEventListener('change', () => {
+      const [file] = input.files;
+      if (!file) return;
+      input.value = ''; // else the same file could not be picked again
+      enqueue(() => uploadPicture(slot, file));
     });
-    frame.addEventListener('dragover', (ev) => {
-      ev.preventDefault();
-      frame.classList.add('is-dragover');
-    });
-    frame.addEventListener('dragleave', (ev) => {
-      if (!frame.contains(ev.relatedTarget)) frame.classList.remove('is-dragover');
-    });
-    frame.addEventListener('drop', (ev) => {
-      ev.preventDefault();
-      frame.classList.remove('is-dragover');
-      const file = [...(ev.dataTransfer?.files || [])].find((f) => f.type.startsWith('image/'));
-      const fileInput = frame.querySelector('input[type="file"][data-slot]');
-      if (file) enqueue(() => uploadSlotFile(slot, file, fileInput?.dataset.uploadUrl));
-    });
-  }
-
-  for (const btn of root.querySelectorAll('[data-clear-slot]')) {
-    btn.addEventListener('click', (ev) => {
-      ev.preventDefault();
-      ev.stopPropagation();
-      enqueue(() => clearPreviewImage(btn.dataset.clearSlot, btn.dataset.clearUrl));
-    });
-  }
-
-  if (openPreviewBtn && dialog) {
-    openPreviewBtn.addEventListener('click', (ev) => {
-      ev.preventDefault();
-      if (!dialog.open && dialog.showModal) dialog.showModal();
-      else dialog.open = true;
-      redrawPoster(true);
-    });
-    dialog.addEventListener('click', (ev) => {
-      if (ev.target === dialog || ev.target.closest('[data-kpm-close-preview]')) dialog.close();
-    });
-  }
-
-  function downloadBlob(blob, filename) {
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.append(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
-
-  async function handleExport(btn) {
-    if (!plan || conflicted) return;
-    clearTimeout(saveTimer);
-    await save();
-    if (dirty || conflicted) return;
-    const exportVersion = version;
-    const exportGen = editGen;
-    setStatus(statusEl, 'saving', tr('Экспорт постера...', 'Exporting poster...', '포스터 내보내는 중...'));
-    try {
-      const blob = await exportPoster(plan, collectState(form), assets, crops);
-      const posterUrl = btn.dataset.posterUrl || `${baseUrl}/poster`;
-      const body = new FormData();
-      body.append('poster', blob, 'poster');
-      if (exportGen !== editGen || conflicted) return;
-      body.append('version', String(exportVersion));
-      const res = await fetch(posterUrl, { method: 'POST', body });
-      if (res.status === 409) {
-        setConflict();
-        return;
-      }
-      if (!res.ok) {
-        setStatus(statusEl, 'error', tr('Не удалось сохранить постер.', 'Failed to upload poster.', '포스터 업로드에 실패했습니다.'));
-        return;
-      }
-      downloadBlob(blob, `kpopmaxxing-poster.${blob.type === 'image/webp' ? 'webp' : 'jpg'}`);
-      if (exportGen !== editGen || conflicted) return;
-      setStatus(statusEl, 'saved', tr('Постер сохранён.', 'Poster saved.', '포스터가 저장되었습니다.'));
-    } catch {
-      setStatus(statusEl, 'error', tr('Ошибка при создании постера.', 'Poster export failed.', '포스터 생성에 실패했습니다.'));
+    for (const [type, over] of [['dragenter', true], ['dragover', true], ['dragleave', false], ['drop', false]]) {
+      frame.addEventListener(type, (ev) => {
+        ev.preventDefault();
+        frame.classList.toggle('is-dragover', over);
+      });
     }
-  }
-
-  for (const btn of exportBtns) {
-    btn.addEventListener('click', (ev) => {
-      ev.preventDefault();
-      enqueue(() => handleExport(btn));
+    frame.addEventListener('drop', (ev) => {
+      const file = [...ev.dataTransfer.files].find((f) => f.type.startsWith('image/'));
+      if (file) enqueue(() => uploadPicture(slot, file));
     });
   }
+  for (const btn of root.querySelectorAll('[data-clear-slot]')) {
+    btn.addEventListener('click', () => enqueue(() => clearPicture(btn.dataset.clearSlot)));
+  }
 
-  await preloadInitialAssets();
+  root.querySelector('[data-kpm-open-preview]').addEventListener('click', () => {
+    dialog.showModal();
+    redrawPoster();
+  });
+  dialog.addEventListener('click', (ev) => {
+    if (ev.target === dialog) dialog.close();
+  });
+  for (const btn of root.querySelectorAll('[data-kpm-export-poster]')) btn.addEventListener('click', () => enqueue(savePoster));
+
+  const ready = Promise.all([
+    fetch(form.dataset.layoutUrl).then(async (res) => { plan = res.ok ? await res.json() : null; }).catch(() => {}),
+    ...[...root.querySelectorAll('[data-slot-preview]')].map((img) => showPicture(img.dataset.slotPreview, img.getAttribute('src'), !('auto' in img.dataset))),
+  ]).then(redrawPoster);
   updateProgress();
 }
 

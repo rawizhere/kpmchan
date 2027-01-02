@@ -2,6 +2,7 @@ package kpop
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -51,29 +52,18 @@ type SongPlaysProvider interface {
 }
 
 type KworbProvider struct {
-	URL     string
-	client  *http.Client
-	breaker *circuitBreaker
+	URL    string
+	remote *remote
 }
 
 func NewKworbProvider(chartURL string, client *http.Client) *KworbProvider {
-	if chartURL == "" {
-		chartURL = defaultKworbURL
-	}
-	if client == nil {
-		client = &http.Client{Timeout: playsTimeout}
-	}
-	return &KworbProvider{
-		URL:     chartURL,
-		client:  client,
-		breaker: newCircuitBreaker(),
-	}
+	return &KworbProvider{URL: cmp.Or(chartURL, defaultKworbURL), remote: newRemote(client, playsTimeout)}
 }
 
 func (k *KworbProvider) Name() string { return "kworb" }
 
 func (k *KworbProvider) FetchChart(ctx context.Context) ([]ArtistPlay, error) {
-	data, err := getWithBreaker(ctx, k.client, k.breaker, k.URL, "kworb")
+	data, err := k.remote.get(ctx, k.URL, "")
 	if err != nil {
 		return nil, err
 	}
@@ -86,7 +76,7 @@ func (k *KworbProvider) FetchSongs(ctx context.Context, spotifyArtistID string) 
 	if err != nil {
 		return nil, err
 	}
-	data, err := getWithBreaker(ctx, k.client, k.breaker, page, "kworb")
+	data, err := k.remote.get(ctx, page, "")
 	if err != nil {
 		return nil, err
 	}
@@ -151,59 +141,21 @@ func ParseKworbHTML(data []byte) ([]ArtistPlay, error) {
 }
 
 type StreamCloutProvider struct {
-	URL     string
-	client  *http.Client
-	breaker *circuitBreaker
+	URL    string
+	remote *remote
 }
 
 func NewStreamCloutProvider(apiURL string, client *http.Client) *StreamCloutProvider {
-	if apiURL == "" {
-		apiURL = defaultStreamCloutURL
-	}
-	if client == nil {
-		client = &http.Client{Timeout: playsTimeout}
-	}
-	return &StreamCloutProvider{
-		URL:     apiURL,
-		client:  client,
-		breaker: newCircuitBreaker(),
-	}
+	return &StreamCloutProvider{URL: cmp.Or(apiURL, defaultStreamCloutURL), remote: newRemote(client, playsTimeout)}
 }
 
 func (s *StreamCloutProvider) Name() string { return "streamclout" }
 
 func (s *StreamCloutProvider) FetchChart(ctx context.Context) ([]ArtistPlay, error) {
-	host := hostOf(s.URL)
-	if err := s.breaker.allow(host); err != nil {
-		return nil, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.URL, nil)
+	data, err := s.remote.get(ctx, s.URL, "application/json")
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", defaultUserAgent)
-	req.Header.Set("Accept", "application/json")
-	resp, err := s.client.Do(req)
-	if err != nil {
-		s.breaker.failure(host)
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode == http.StatusTooManyRequests {
-		ra := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
-		s.breaker.openFor(host, ra)
-		return nil, fmt.Errorf("kpop: streamclout status 429")
-	}
-	if resp.StatusCode != http.StatusOK {
-		s.breaker.failure(host)
-		return nil, fmt.Errorf("kpop: streamclout status %d", resp.StatusCode)
-	}
-	data, err := readLimited(resp.Body, maxResponseBytes)
-	if err != nil {
-		s.breaker.failure(host)
-		return nil, err
-	}
-	s.breaker.success(host)
 	return ParseStreamCloutJSON(data)
 }
 

@@ -281,6 +281,7 @@ templ StaffKpopBuilder(p Page, season store.KpopSeason, schemaJSON, message stri
 						<textarea name="schema" data-schema-json="1" rows="20">{ schemaJSON }</textarea>
 					</label>
 					<button type="submit">Save schema</button>
+					<button type="submit" formaction={ "/staff/kpopmaxxing/builder/form?season=" + season.Slug } formtarget="_blank">Preview the ballot form</button>
 				</form>
 				<div class="kpm-poster-wrap">
 					<canvas class="kpm-poster-canvas" aria-label="Layout preview"></canvas>
@@ -298,6 +299,9 @@ templ StaffKpopBallots(p Page, d KpopBallotsData) {
 		<p class="error" role="alert" hidden?={ d.Message == "" }>{ d.Message }</p>
 		<section class="narrow">
 			<h2>Ballots ({ fmt.Sprint(len(d.Ballots)) })</h2>
+			if d.Season.PublicResults() {
+				<p class="hint">The results are public. Changes here show after a new count in Wrapped.</p>
+			}
 			if len(d.Ballots) == 0 {
 				<p class="empty">No ballots for this season.</p>
 			} else {
@@ -365,11 +369,13 @@ templ StaffKpopBallots(p Page, d KpopBallotsData) {
 			<form method="post" action={ templ.SafeURL("/staff/kpopmaxxing/ballots/playlist" + query) }>
 				<label>Spotify playlist <input name="playlist" value={ d.Season.PlaylistURL } placeholder="https://open.spotify.com/playlist/..."/></label>
 				<button name="action" value="save">Save link</button>
-				if d.Season.PlaylistID != "" {
-					<input type="hidden" name="playlist_id" value={ d.Season.PlaylistID }/>
-					<button name="action" value="fill">Replace its tracks with the results</button>
-				}
 			</form>
+			if d.Season.PlaylistID != "" {
+				<form method="post" action={ templ.SafeURL("/staff/kpopmaxxing/ballots/playlist" + query) }>
+					<input type="hidden" name="playlist_id" value={ d.Season.PlaylistID }/>
+					<button name="action" value="fill">Replace the tracks of { d.Season.PlaylistURL } with the results</button>
+				</form>
+			}
 			if len(d.Songs) > 0 {
 				<details>
 					<summary>All matches</summary>

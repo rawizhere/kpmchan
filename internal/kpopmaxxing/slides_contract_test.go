@@ -13,6 +13,7 @@ import (
 )
 
 func TestSlidePresetContract(t *testing.T) {
+	pop := 64
 	w := WrappedResult{
 		Forms:       31,
 		Artists:     []ArtistResult{{Name: "ArtistWin"}},
@@ -20,7 +21,7 @@ func TestSlidePresetContract(t *testing.T) {
 		Idols:       []IdolResult{{Name: "IdolWin", Group: "IdolGroup", Height: 170}},
 		Agencies:    []AgencyResult{{Name: "AgencyWin", Points: 111}},
 		Generations: []GenerationResult{{Gen: 4, Points: 222}},
-		People:      map[string]PersonResult{"NickOne": {Answers: 3, Fav: "FavOne", FavN: 7, Own: []OwnPick{{Label: "OwnOne"}}}},
+		People:      map[string]PersonResult{"NickOne": {Answers: 3, Fav: "FavOne", FavN: 7, Own: []OwnPick{{Label: "OwnOne"}}, Pop: &pop, Hi: []PopEntry{{Name: "HitOne"}}, Lo: []PopEntry{{Name: "RareOne"}}}},
 		Matches:     []MatchResult{{Pair: [2]string{"Ann", "Bob"}, Shared: 5, Score: 88}},
 		Nominations: []NominationResult{{Slug: "albums", Top: []RankedEntry{{Name: "TopName", Points: 9}}}},
 	}
@@ -29,8 +30,10 @@ func TestSlidePresetContract(t *testing.T) {
 		PresetAgencies:    {"AgencyWin", "111"},
 		PresetGenerations: {"4G", "222"},
 		PresetNumbers:     {"31", "Ballots"},
-		PresetFans:        {"NickOne", "7"},
-		PresetCarry:       {"NickOne", "1"},
+		PresetFans:        {"NickOne", "FavOne", "7"},
+		PresetCarry:       {"NickOne", "OwnOne", "1"},
+		PresetMainstream:  {"NickOne", "HitOne", "64"},
+		PresetTaste:       {"NickOne", "RareOne", "36"},
 		PresetMatches:     {"Ann × Bob", "Shared: 5", "88"},
 		PresetSummary:     {"ArtistWin", "SongArtist — SongWin"},
 	}

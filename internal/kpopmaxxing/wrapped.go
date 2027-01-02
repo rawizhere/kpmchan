@@ -3,6 +3,7 @@ package kpopmaxxing
 import (
 	"cmp"
 	"fmt"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -26,6 +27,7 @@ type IdolFacts struct {
 type AlbumTrack struct {
 	Artist string `json:"artist"`
 	Name   string `json:"name"`
+	URI    string `json:"uri,omitempty"` // on Spotify
 }
 
 type PlayInfo struct {
@@ -239,6 +241,9 @@ type songAgg struct {
 	byForm map[string]VoterRef
 }
 
+// typedIdolRE reads "Karina (aespa)", typed by hand instead of picked from the list.
+var typedIdolRE = regexp.MustCompile(`^(.+?)\s*\((.+)\)$`)
+
 type pickedIdol struct {
 	stage string
 	group string
@@ -260,10 +265,17 @@ func ComputeWrapped(s SeasonSchema, ballots []Ballot, cat CatalogLookup, curatio
 		lang = "en"
 	}
 	counted := make([]Ballot, 0, len(ballots))
+	named := make(map[string]bool)
 	for _, b := range ballots {
-		if IsCounted(s, b) {
-			counted = append(counted, b)
+		if !IsCounted(s, b) {
+			continue
 		}
+		b.nick = Author(b.State)
+		for i := 2; named[b.nick]; i++ { // the results know voters by name, and two voters may have the same one
+			b.nick = fmt.Sprintf("%s (%d)", Author(b.State), i)
+		}
+		named[b.nick] = true
+		counted = append(counted, b)
 	}
 
 	themeCounts := newTally[string]()
@@ -308,7 +320,6 @@ func ComputeWrapped(s SeasonSchema, ballots []Ballot, cat CatalogLookup, curatio
 				head.Kind = "free"
 				top := make([]RankedEntry, 0)
 				for _, b := range counted {
-					nick := Author(b.State)
 					for _, k := range keys {
 						ans := strings.TrimSpace(b.State.Texts[k+"-cap"])
 						pic := b.Images[k+"-img"]
@@ -322,7 +333,7 @@ func ComputeWrapped(s SeasonSchema, ballots []Ballot, cat CatalogLookup, curatio
 						entry := RankedEntry{
 							Name:   label,
 							Image:  pic,
-							Voters: []VoterRef{{Nick: nick, Place: 1}},
+							Voters: []VoterRef{{Nick: b.nick, Place: 1}},
 						}
 						if n.ScoreRole == ScoreRoleFeaturedOut {
 							entry.OutfitPick = curations.Outfits[ans]
@@ -342,15 +353,11 @@ func ComputeWrapped(s SeasonSchema, ballots []Ballot, cat CatalogLookup, curatio
 			given := make([]Answer, 0)
 			for _, b := range counted {
 				seen := make(map[string]bool)
-				nick := Author(b.State)
 				for place, k := range keys {
 					var ansKey, artist, name, who string
 					if n.AnswerType == AnswerTypeRelease {
 						rawArtist := strings.TrimSpace(b.State.Texts[k+"-artist"])
 						rawName := strings.TrimSpace(b.State.Texts[k+"-name"])
-						if rawName == "" {
-							rawName = strings.TrimSpace(b.State.Texts[k+"-cap"])
-						}
 						if rawName == "" {
 							continue
 						}
@@ -361,8 +368,14 @@ func ComputeWrapped(s SeasonSchema, ballots []Ballot, cat CatalogLookup, curatio
 						if rawAns == "" {
 							continue
 						}
-						group := strings.TrimSpace(b.State.Texts[k+"-group"])
-						if group == "" && n.AnswerType == AnswerTypeIdol && !strings.Contains(rawAns, "(") && cat != nil {
+						group := ""
+						if n.AnswerType == AnswerTypeIdol {
+							group = strings.TrimSpace(b.State.Texts[k+"-group"])
+							if m := typedIdolRE.FindStringSubmatch(rawAns); m != nil && group == "" {
+								rawAns, group = m[1], m[2]
+							}
+						}
+						if group == "" && n.AnswerType == AnswerTypeIdol && cat != nil {
 							if gName, ok := cat.StageGroup(Squash(rawAns)); ok {
 								group = gName
 							} else if solo, ok := cat.SoloCanonical(Squash(rawAns)); ok {
@@ -417,7 +430,7 @@ func ComputeWrapped(s SeasonSchema, ballots []Ballot, cat CatalogLookup, curatio
 					given = append(given, Answer{
 						NomSlug: n.Slug,
 						FormID:  b.ID,
-						Nick:    nick,
+						Nick:    b.nick,
 						Place:   place + 1,
 						Points:  PlacePoints(place, len(keys)),
 						Key:     ansKey,
@@ -1017,10 +1030,9 @@ func addAvatars(people map[string]PersonResult, ballots []Ballot) {
 		if pic == "" {
 			continue
 		}
-		nick := Author(b.State)
-		if p, ok := people[nick]; ok {
+		if p, ok := people[b.nick]; ok {
 			p.Image = pic
-			people[nick] = p
+			people[b.nick] = p
 		}
 	}
 }

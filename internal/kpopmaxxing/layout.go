@@ -1,9 +1,10 @@
 package kpopmaxxing
 
 import (
+	"cmp"
+	"errors"
 	"fmt"
 	"math"
-	"sync"
 )
 
 // Rect is an integer-or-float rectangle [x, y, w, h] on the poster canvas.
@@ -20,14 +21,11 @@ type Element struct {
 	HAlign  string     `json:"ha,omitempty"`
 	VAlign  string     `json:"va,omitempty"`
 	Radius  [4]float64 `json:"rad,omitempty"`
-	PH      string     `json:"ph,omitempty"`
 	RO      bool       `json:"ro,omitempty"`
-	Opt     bool       `json:"opt,omitempty"`
 	Wrap    bool       `json:"wrap,omitempty"`
 	MaxLen  int        `json:"max,omitempty"`
 	AccLast bool       `json:"accLast,omitempty"`
 	If      []string   `json:"if,omitempty"`
-	Top     bool       `json:"top,omitempty"`
 	Narrow  bool       `json:"narrow,omitempty"`
 }
 
@@ -36,48 +34,11 @@ type Canvas struct {
 	Height float64 `json:"height"`
 }
 
-type LayoutOptions struct {
-	Strategy LayoutStrategy
-	Width    float64
-	Height   float64
-	ImgBase  string
-}
-
 type LayoutPlan struct {
-	Strategy  LayoutStrategy `json:"strategy"`
-	Canvas    Canvas         `json:"canvas"`
-	Themes    []Theme        `json:"themes,omitempty"`
-	Elements  []Element      `json:"elements"`
-	FillItems [][]string     `json:"fillItems"`
-}
-
-func planThemes(src []LocalizedTheme) []Theme {
-	if len(src) == 0 {
-		return nil
-	}
-	out := make([]Theme, len(src))
-	for i, t := range src {
-		out[i] = Theme{
-			Slug:   t.Slug,
-			Name:   LocalizedText{En: t.Name},
-			BG:     t.BG,
-			BG2:    t.BG2,
-			Card:   t.Card,
-			Card2:  t.Card2,
-			FG:     t.FG,
-			Muted:  t.Muted,
-			Acc:    t.Acc,
-			Acc2:   t.Acc2,
-			Border: t.Border,
-			Shade:  t.Shade,
-			Light:  t.Light,
-		}
-	}
-	return out
-}
-
-func localizedAnswerKeys(n LocalizedNomination) []string {
-	return AnswerKeys(Nomination{Slug: n.Slug, SlotsCount: n.SlotsCount})
+	Strategy LayoutStrategy `json:"strategy"`
+	Canvas   Canvas         `json:"canvas"`
+	Themes   []Theme        `json:"themes,omitempty"`
+	Elements []Element      `json:"elements"`
 }
 
 func enabledCategories(cats []LocalizedCategory) []LocalizedCategory {
@@ -99,25 +60,28 @@ func enabledCategories(cats []LocalizedCategory) []LocalizedCategory {
 	return out
 }
 
-func BuildLayout(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error) {
-	if len(s.Categories) == 0 {
-		return LayoutPlan{}, fmt.Errorf("layout requires at least one category")
+// BuildLayout places the questions of a season on its poster.
+func BuildLayout(schema SeasonSchema, lang string) (LayoutPlan, error) {
+	if len(schema.Categories) == 0 {
+		return LayoutPlan{}, errors.New("layout requires at least one category")
 	}
-	strategy := opts.Strategy
-	if strategy == "" {
-		strategy = s.Layout.Strategy
-	}
-	if strategy == "" {
-		strategy = LayoutStrategyGridFlow
-	}
-	switch strategy {
+	s := ResolveLocale(schema, lang)
+	switch strategy := cmp.Or(s.Layout.Strategy, LayoutStrategyGridFlow); strategy {
 	case LayoutStrategyClassic2026:
-		return buildClassic2026(s, opts)
+		return buildClassic2026(s), nil
 	case LayoutStrategyGridFlow:
-		return buildGridFlow(s, opts)
+		return buildGridFlow(s), nil
 	default:
 		return LayoutPlan{}, fmt.Errorf("unknown layout strategy %q", strategy)
 	}
+}
+
+// px is a size from the layout settings, or the default when it is not set.
+func px(set int, def float64) float64 {
+	if set > 0 {
+		return float64(set)
+	}
+	return def
 }
 
 func uniformRad(r float64) [4]float64 {
@@ -134,71 +98,63 @@ func addBadge(els *[]Element, key string, x, y, w, h float64, n int) {
 	)
 }
 
-func addPhoto(els *[]Element, key string, x, y, w, h, rad float64, ph, notePH string, num int, note, narrow bool) {
-	*els = append(*els, Element{ID: key + "-img", Kind: "img", Rect: Rect{x, y, w, h}, Radius: uniformRad(rad), Narrow: narrow})
-	if note {
-		boxH := math.Min(90, h*0.3)
-		nboxH := math.Min(110, h*0.35)
-		*els = append(*els,
-			Element{ID: key + "-box", Kind: "box", Rect: Rect{x, y, w, boxH}, Color: "shade", Radius: [4]float64{rad, rad, 0, 0}, If: []string{key + "-cap"}, Top: true},
-			Element{ID: key + "-cap", Kind: "text", Rect: Rect{x + 8, y, math.Max(1, w-16), boxH}, Font: "cap", Size: 37, Color: "white", HAlign: "center", VAlign: "center", PH: ph},
-			Element{ID: key + "-nbox", Kind: "box", Rect: Rect{x, y + h - nboxH, w, nboxH}, Color: "shade", Radius: [4]float64{0, 0, rad, rad}, If: []string{key + "-note"}},
-			Element{ID: key + "-note", Kind: "text", Rect: Rect{x + 8, y + h - nboxH + 6, math.Max(1, w-16), math.Max(1, nboxH-12)}, Font: "body", Size: 28, Color: "white", HAlign: "center", VAlign: "center", PH: notePH, Wrap: true, Opt: true, MaxLen: 40},
-		)
-	} else {
-		boxH := math.Min(90, h*0.35)
-		*els = append(*els,
-			Element{ID: key + "-box", Kind: "box", Rect: Rect{x, y + h - boxH, w, boxH}, Color: "shade", Radius: [4]float64{0, 0, rad, rad}, If: []string{key + "-cap"}},
-			Element{ID: key + "-cap", Kind: "text", Rect: Rect{x + 8, y + h - boxH, math.Max(1, w-16), boxH}, Font: "cap", Size: 37, Color: "white", HAlign: "center", VAlign: "center", PH: ph},
-		)
+func addPhoto(els *[]Element, n LocalizedNomination, key string, x, y, w, h, rad float64, num int) {
+	*els = append(*els, Element{ID: key + "-img", Kind: "img", Rect: Rect{x, y, w, h}, Radius: uniformRad(rad), Narrow: n.Narrow})
+	boxH := math.Min(90, h*0.35)
+	boxY, corners := y+h-boxH, [4]float64{0, 0, rad, rad}
+	if n.HasNote { // the note takes the bottom
+		boxH = math.Min(90, h*0.3)
+		boxY, corners = y, [4]float64{rad, rad, 0, 0}
+	}
+	*els = append(*els,
+		Element{ID: key + "-box", Kind: "box", Rect: Rect{x, boxY, w, boxH}, Color: "shade", Radius: corners, If: []string{key + "-cap"}},
+		Element{ID: key + "-cap", Kind: "text", Rect: Rect{x + 8, boxY, math.Max(1, w-16), boxH}, Font: "cap", Size: 37, Color: "white", HAlign: "center", VAlign: "center"},
+	)
+	if n.HasNote {
+		noteH := math.Min(110, h*0.35)
+		addNote(els, key, x, y+h-noteH, w, noteH, [4]float64{0, 0, rad, rad})
 	}
 	if num > 0 {
 		addBadge(els, key, x, y, w, h, num)
 	}
 }
 
-func addCover(els *[]Element, key string, x, y, w, h, rad float64, artistPH, namePH string, num int) {
+func addNote(els *[]Element, key string, x, y, w, h float64, corners [4]float64) {
+	*els = append(*els,
+		Element{ID: key + "-nbox", Kind: "box", Rect: Rect{x, y, w, h}, Color: "shade", Radius: corners, If: []string{key + "-note"}},
+		Element{ID: key + "-note", Kind: "text", Rect: Rect{x + 8, y + 6, math.Max(1, w-16), math.Max(1, h-12)}, Font: "body", Size: 28, Color: "white", HAlign: "center", VAlign: "center", Wrap: true, MaxLen: 40},
+	)
+}
+
+func addCover(els *[]Element, n LocalizedNomination, key string, x, y, w, h, rad float64, num int) {
 	boxH := math.Min(120, h*0.42)
 	artistH := boxH * 0.42
 	nameH := boxH - artistH
 	*els = append(*els,
-		Element{ID: key + "-img", Kind: "img", Rect: Rect{x, y, w, h}, Radius: uniformRad(rad)},
+		Element{ID: key + "-img", Kind: "img", Rect: Rect{x, y, w, h}, Radius: uniformRad(rad), Narrow: n.Narrow},
 		Element{ID: key + "-box", Kind: "box", Rect: Rect{x, y + h - boxH, w, boxH}, Color: "shade", Radius: [4]float64{0, 0, rad, rad}, If: []string{key + "-artist", key + "-name"}},
-		Element{ID: key + "-artist", Kind: "text", Rect: Rect{x + 12, y + h - boxH + 4, math.Max(1, w-24), artistH}, Font: "body", Size: 30, Color: "white", HAlign: "left", VAlign: "center", PH: artistPH},
-		Element{ID: key + "-name", Kind: "text", Rect: Rect{x + 12, y + h - nameH, math.Max(1, w-24), nameH}, Font: "cap", Size: 37, Color: "white", HAlign: "left", VAlign: "center", PH: namePH},
+		Element{ID: key + "-artist", Kind: "text", Rect: Rect{x + 12, y + h - boxH + 4, math.Max(1, w-24), artistH}, Font: "body", Size: 30, Color: "white", HAlign: "left", VAlign: "center"},
+		Element{ID: key + "-name", Kind: "text", Rect: Rect{x + 12, y + h - nameH, math.Max(1, w-24), nameH}, Font: "cap", Size: 37, Color: "white", HAlign: "left", VAlign: "center"},
 	)
+	if n.HasNote {
+		addNote(els, key, x, y, w, math.Min(110, h*0.35), [4]float64{rad, rad, 0, 0})
+	}
 	if num > 0 {
 		addBadge(els, key, x, y, w, h, num)
 	}
 }
 
 // addAnswer draws a slot with the fields that its answer type has.
-func addAnswer(els *[]Element, n LocalizedNomination, key string, x, y, w, h, rad float64, artistPH, titlePH, notePH string, num int) {
+func addAnswer(els *[]Element, n LocalizedNomination, key string, x, y, w, h, rad float64, num int) {
 	if n.AnswerType == AnswerTypeRelease {
-		addCover(els, key, x, y, w, h, rad, artistPH, titlePH, num)
+		addCover(els, n, key, x, y, w, h, rad, num)
 	} else {
-		addPhoto(els, key, x, y, w, h, rad, n.Placeholder, notePH, num, n.HasNote, n.Narrow)
+		addPhoto(els, n, key, x, y, w, h, rad, num)
 	}
-}
-
-func localizedFillItems(s LocalizedSchema) [][]string {
-	items := [][]string{{"avatar-cap"}}
-	for _, cat := range s.Categories {
-		items = append(items, CategoryItems(cat)...)
-	}
-	return items
 }
 
 // addHeader fills the strip above top, which is 494 px on the 2026 poster. A lower strip gets a smaller header.
 func addHeader(els *[]Element, s LocalizedSchema, canvasW, pad, top float64) {
-	authorHead := s.Layout.AuthorHead.Resolve(s.Lang)
-	if authorHead == "" {
-		authorHead = "AUTHOR"
-	}
-	authorPH := s.Layout.AuthorPH.Resolve(s.Lang)
-	if authorPH == "" {
-		authorPH = "@nick"
-	}
 	k := math.Min(1, top/494)
 	stubW := math.Min(880*k, (canvasW-2*pad)*0.4)
 	sx, sy, pic := canvasW-pad-stubW, 133*k, math.Min(280*k, stubW/2)
@@ -206,8 +162,8 @@ func addHeader(els *[]Element, s LocalizedSchema, canvasW, pad, top float64) {
 	*els = append(*els,
 		Element{ID: "title", Kind: "text", Rect: Rect{pad, math.Min(pad, 120*k), sx - pad - 80*k, 307 * k}, Text: s.Title, Font: "title", Size: 213 * k, Color: "fg", HAlign: "left", VAlign: "center", AccLast: true},
 		Element{ID: "avatar-bg", Kind: "box", Rect: Rect{sx, sy, stubW, 280 * k}, Color: "card", Radius: uniformRad(47 * k)},
-		Element{ID: "avatar-title", Kind: "text", Rect: Rect{sx + 60*k, sy + 40*k, textW, 50 * k}, Text: authorHead, Font: "label", Size: 30 * k, Color: "muted", HAlign: "left", VAlign: "center", RO: true},
-		Element{ID: "avatar-cap", Kind: "text", Rect: Rect{sx + 60*k, sy + 100*k, textW, 130 * k}, Font: "head", Size: 73 * k, Color: "fg", HAlign: "left", VAlign: "center", PH: authorPH, Wrap: true},
+		Element{ID: "avatar-title", Kind: "text", Rect: Rect{sx + 60*k, sy + 40*k, textW, 50 * k}, Text: cmp.Or(s.Layout.AuthorHead.Resolve(s.Lang), "AUTHOR"), Font: "label", Size: 30 * k, Color: "muted", HAlign: "left", VAlign: "center", RO: true},
+		Element{ID: "avatar-cap", Kind: "text", Rect: Rect{sx + 60*k, sy + 100*k, textW, 130 * k}, Font: "head", Size: 73 * k, Color: "fg", HAlign: "left", VAlign: "center", Wrap: true},
 		Element{ID: "avatar-line", Kind: "line", Rect: Rect{sx + stubW - pic, sy + 20*k, 0, 240 * k}, Color: "bg"},
 		Element{ID: "avatar-img", Kind: "img", Rect: Rect{sx + stubW - pic, sy, pic, 280 * k}, Radius: [4]float64{0, 47 * k, 47 * k, 0}},
 	)
@@ -229,82 +185,19 @@ func releasesCategoryIndex(cats []LocalizedCategory) int {
 	return 0
 }
 
-func buildClassic2026(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error) {
-	posterW := float64(s.Layout.Width)
-	if opts.Width > 0 {
-		posterW = opts.Width
-	}
-	if posterW <= 0 {
-		posterW = 6000
-	}
-	posterH := float64(s.Layout.Height)
-	if opts.Height > 0 {
-		posterH = opts.Height
-	}
-	if posterH <= 0 {
-		posterH = 3000
-	}
-	pad := float64(s.Layout.Padding)
-	if pad <= 0 {
-		pad = 120
-	}
-	rad := float64(s.Layout.Radius)
-	if rad <= 0 {
-		rad = 33
-	}
-	lw := float64(s.Layout.LeftWidth)
-	if lw <= 0 {
-		lw = 1867
-	}
-	top := float64(s.Layout.HeaderTop)
-	if top <= 0 {
-		top = 494
-	}
-	sw := float64(s.Layout.SideWidth)
-	if sw <= 0 {
-		sw = 500
-	}
-	coverSize := float64(s.Layout.CoverSize)
-	if coverSize <= 0 {
-		coverSize = 350
-	}
-	cols := s.Layout.RightCols
-	if cols <= 0 {
-		cols = 9
-	}
-	rows := s.Layout.RightRows
-	if rows <= 0 {
-		rows = 4
-	}
-	artistPH := s.Layout.ArtistPH.Resolve(s.Lang)
-	if artistPH == "" {
-		artistPH = "artist"
-	}
-	titlePH := s.Layout.TitlePH.Resolve(s.Lang)
-	if titlePH == "" {
-		titlePH = "title"
-	}
-	trackPH := s.Layout.TrackPH.Resolve(s.Lang)
-	if trackPH == "" {
-		trackPH = "track"
-	}
-	notePH := s.Layout.NoteLabel.Resolve(s.Lang)
-	if notePH == "" {
-		notePH = "note"
-	}
+func buildClassic2026(s LocalizedSchema) LayoutPlan {
+	posterW, posterH := px(s.Layout.Width, 6000), px(s.Layout.Height, 3000)
+	pad, rad := px(s.Layout.Padding, 120), px(s.Layout.Radius, 33)
+	lw, sw := px(s.Layout.LeftWidth, 1867), px(s.Layout.SideWidth, 500)
+	top, coverSize := px(s.Layout.HeaderTop, 494), px(s.Layout.CoverSize, 350)
+	cols, rows := int(px(s.Layout.RightCols, 9)), int(px(s.Layout.RightRows, 4))
 
 	els := make([]Element, 0, 320)
 	addHeader(&els, s, posterW, pad, top)
 
 	cats := enabledCategories(s.Categories)
 	if len(cats) == 0 {
-		return LayoutPlan{
-			Strategy:  LayoutStrategyClassic2026,
-			Canvas:    Canvas{Width: posterW, Height: posterH},
-			Themes:    planThemes(s.Themes),
-			Elements:  els,
-			FillItems: localizedFillItems(s),
-		}, nil
+		return LayoutPlan{Strategy: LayoutStrategyClassic2026, Canvas: Canvas{Width: posterW, Height: posterH}, Themes: s.Themes, Elements: els}
 	}
 
 	relIdx := releasesCategoryIndex(cats)
@@ -316,10 +209,10 @@ func buildClassic2026(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error)
 		switch release := n.AnswerType == AnswerTypeRelease; {
 		case release && n.LayoutKind == LayoutCovers:
 			covers = append(covers, n)
-		case release && n.LayoutKind == LayoutTracks && tracks == nil:
+		case release && n.LayoutKind == LayoutTracks && tracks == nil && !n.HasNote:
 			tracks = &n
 		case n.SlotsCount > 1: // the side column has one slot for each nomination
-			return buildGridFlow(s, opts)
+			return buildGridFlow(s)
 		default:
 			side = append(side, n)
 		}
@@ -331,7 +224,7 @@ func buildClassic2026(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error)
 		)
 	}
 	for j, n := range covers {
-		keys := localizedAnswerKeys(n)
+		keys := AnswerKeys(n.Nomination)
 		cnt := len(keys)
 		size, gap := coverSize, 0.0
 		if cnt > 1 {
@@ -345,7 +238,7 @@ func buildClassic2026(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error)
 			if cnt > 1 {
 				num = i + 1
 			}
-			addCover(&els, k, pad+float64(i)*(size+gap), y+80, size, size, rad, artistPH, titlePH, num)
+			addCover(&els, n, k, pad+float64(i)*(size+gap), y+80, size, size, rad, num)
 		}
 	}
 	by := top + float64(len(covers))*477
@@ -362,11 +255,11 @@ func buildClassic2026(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error)
 		need = math.Max(need, float64(len(side))*240)
 	}
 	if bh < need || posterW < lw+2*pad {
-		return buildGridFlow(s, opts)
+		return buildGridFlow(s)
 	}
 	if tracks != nil {
 		lineHead(*tracks, pad, by, tw)
-		keys := localizedAnswerKeys(*tracks)
+		keys := AnswerKeys(tracks.Nomination)
 		cnt := len(keys)
 		tRows := (cnt + 1) / 2
 		rh := (bh - 80 - float64(max(tRows-1, 0))*20) / float64(max(tRows, 1))
@@ -385,8 +278,8 @@ func buildClassic2026(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error)
 				Element{ID: k + "-bg", Kind: "box", Rect: Rect{x, y, cw, rh}, Color: "card", Radius: uniformRad(27)},
 				Element{ID: k + "-pos", Kind: "text", Rect: Rect{x, y, nw, rh}, Text: fmt.Sprintf("%d", i+1), Font: "label", Size: 33, Color: "acc", HAlign: "center", VAlign: "center", RO: true},
 				Element{ID: k + "-img", Kind: "img", Rect: Rect{ix, y, rh, rh}},
-				Element{ID: k + "-name", Kind: "text", Rect: Rect{tx, y + 12, textW, rh / 2}, Font: "cap", Size: 40, Color: "fg", HAlign: "left", VAlign: "center", PH: trackPH},
-				Element{ID: k + "-artist", Kind: "text", Rect: Rect{tx, y + rh/2, textW, rh/2 - 12}, Font: "body", Size: 33, Color: "muted", HAlign: "left", VAlign: "center", PH: artistPH},
+				Element{ID: k + "-name", Kind: "text", Rect: Rect{tx, y + 12, textW, rh / 2}, Font: "cap", Size: 40, Color: "fg", HAlign: "left", VAlign: "center"},
+				Element{ID: k + "-artist", Kind: "text", Rect: Rect{tx, y + rh/2, textW, rh/2 - 12}, Font: "body", Size: 33, Color: "muted", HAlign: "left", VAlign: "center"},
 			)
 		}
 	}
@@ -396,7 +289,7 @@ func buildClassic2026(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error)
 			x := pad + lw - sw
 			y := by + float64(j)*(sh+33)
 			els = append(els, Element{ID: n.Slug + "-title", Kind: "text", Rect: Rect{x, y, sw, 60}, Text: n.Title, Font: "head", Size: 37, Color: "fg", HAlign: "left", VAlign: "center"})
-			addAnswer(&els, n, n.Slug, x, y+73, sw, sh-73, rad, artistPH, titlePH, notePH, 0)
+			addAnswer(&els, n, n.Slug, x, y+73, sw, sh-73, rad, 0)
 		}
 	}
 
@@ -415,7 +308,7 @@ func buildClassic2026(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error)
 		rh := (gh - float64(rows-1)*rg) / float64(rows)
 		blocks, ok := packBlocks(rest, cols, rows)
 		if !ok || cw < 100 || rh < 240 { // a cell has 133 px of titles
-			return buildGridFlow(s, opts)
+			return buildGridFlow(s)
 		}
 		for b, cat := range rest {
 			for j, n := range cat.Nominations {
@@ -436,27 +329,21 @@ func buildClassic2026(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error)
 					Element{ID: n.Slug + "-cat", Kind: "text", Rect: Rect{x, y, w, 36}, Text: cat.Name, Font: "label", Size: 27, Color: "acc", HAlign: "left", VAlign: "center", RO: true},
 					Element{ID: n.Slug + "-title", Kind: "text", Rect: Rect{x, y + 36, w, 84}, Text: n.Title, Font: "head", Size: titleSize, Color: "fg", HAlign: "left", VAlign: "bottom", Wrap: true},
 				)
-				keys := localizedAnswerKeys(n)
+				keys := AnswerKeys(n.Nomination)
 				if len(keys) == 1 {
-					addAnswer(&els, n, keys[0], x, y+133, w, h-133, rad, artistPH, titlePH, notePH, 0)
+					addAnswer(&els, n, keys[0], x, y+133, w, h-133, rad, 0)
 				} else {
 					sg := math.Min(cg, w/2/float64(len(keys)-1))
 					slotW := (w - float64(len(keys)-1)*sg) / float64(len(keys))
 					for i, k := range keys {
-						addAnswer(&els, n, k, x+float64(i)*(slotW+sg), y+133, slotW, h-133, rad, artistPH, titlePH, notePH, i+1)
+						addAnswer(&els, n, k, x+float64(i)*(slotW+sg), y+133, slotW, h-133, rad, i+1)
 					}
 				}
 			}
 		}
 	}
 
-	return LayoutPlan{
-		Strategy:  LayoutStrategyClassic2026,
-		Canvas:    Canvas{Width: posterW, Height: posterH},
-		Themes:    planThemes(s.Themes),
-		Elements:  els,
-		FillItems: localizedFillItems(s),
-	}, nil
+	return LayoutPlan{Strategy: LayoutStrategyClassic2026, Canvas: Canvas{Width: posterW, Height: posterH}, Themes: s.Themes, Elements: els}
 }
 
 func spanFor(kind LayoutKind) (cs, rs int) {
@@ -582,48 +469,12 @@ func packBlocks(cats []LocalizedCategory, cols, rows int) ([]blockPos, bool) {
 	return blocks, place(0)
 }
 
-func buildGridFlow(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error) {
-	posterW := float64(s.Layout.Width)
-	if opts.Width > 0 {
-		posterW = opts.Width
-	}
-	if posterW <= 0 {
-		posterW = 6000
-	}
-	posterH := float64(s.Layout.Height)
-	if opts.Height > 0 {
-		posterH = opts.Height
-	}
-	if posterH <= 0 {
-		posterH = 3000
-	}
-	pad := float64(s.Layout.Padding)
-	if pad <= 0 {
-		pad = math.Min(120, posterW*0.02)
-	}
-	gap := float64(s.Layout.Gap)
-	if gap <= 0 {
-		gap = 24
-	}
-	rad := float64(s.Layout.Radius)
-	if rad <= 0 {
-		rad = 18
-	}
+func buildGridFlow(s LocalizedSchema) LayoutPlan {
+	posterW, posterH := px(s.Layout.Width, 6000), px(s.Layout.Height, 3000)
+	pad, rad, gap := px(s.Layout.Padding, math.Min(120, posterW*0.02)), px(s.Layout.Radius, 18), px(s.Layout.Gap, 24)
 	headerTop := math.Min(494, posterH*0.18)
 	if s.Layout.HeaderTop > 0 && float64(s.Layout.HeaderTop) < posterH*0.4 {
 		headerTop = float64(s.Layout.HeaderTop)
-	}
-	artistPH := s.Layout.ArtistPH.Resolve(s.Lang)
-	if artistPH == "" {
-		artistPH = "artist"
-	}
-	titlePH := s.Layout.TitlePH.Resolve(s.Lang)
-	if titlePH == "" {
-		titlePH = "title"
-	}
-	notePH := s.Layout.NoteLabel.Resolve(s.Lang)
-	if notePH == "" {
-		notePH = "note"
 	}
 
 	els := make([]Element, 0, 128)
@@ -640,13 +491,7 @@ func buildGridFlow(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error) {
 		}
 	}
 	if len(all) == 0 {
-		return LayoutPlan{
-			Strategy:  LayoutStrategyGridFlow,
-			Canvas:    Canvas{Width: posterW, Height: posterH},
-			Themes:    planThemes(s.Themes),
-			Elements:  els,
-			FillItems: localizedFillItems(s),
-		}, nil
+		return LayoutPlan{Strategy: LayoutStrategyGridFlow, Canvas: Canvas{Width: posterW, Height: posterH}, Themes: s.Themes, Elements: els}
 	}
 
 	innerW := math.Max(100, posterW-2*pad)
@@ -701,60 +546,19 @@ func buildGridFlow(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error) {
 				sx := x + float64(sc)*(sw+2)
 				sy := bodyY + float64(sr)*(sh+2)
 				key := fmt.Sprintf("%s-%d", n.Slug, i+1)
-				addAnswer(&els, n, key, sx, sy, sw, sh, math.Min(rad, 8), artistPH, titlePH, notePH, i+1)
+				addAnswer(&els, n, key, sx, sy, sw, sh, math.Min(rad, 8), i+1)
 			}
 		case slots == 1:
-			addAnswer(&els, n, n.Slug, x, bodyY, cellW, bodyH, math.Min(rad, math.Min(cellW, bodyH)*0.1), artistPH, titlePH, notePH, 0)
+			addAnswer(&els, n, n.Slug, x, bodyY, cellW, bodyH, math.Min(rad, math.Min(cellW, bodyH)*0.1), 0)
 		default:
 			sw := math.Max(2, (cellW-float64(slots-1)*slotGap)/float64(slots))
 			for i := range slots {
 				sx := x + float64(i)*(sw+slotGap)
 				key := fmt.Sprintf("%s-%d", n.Slug, i+1)
-				addAnswer(&els, n, key, sx, bodyY, sw, bodyH, math.Min(rad, math.Min(sw, bodyH)*0.1), artistPH, titlePH, notePH, i+1)
+				addAnswer(&els, n, key, sx, bodyY, sw, bodyH, math.Min(rad, math.Min(sw, bodyH)*0.1), i+1)
 			}
 		}
 	}
 
-	return LayoutPlan{
-		Strategy:  LayoutStrategyGridFlow,
-		Canvas:    Canvas{Width: posterW, Height: posterH},
-		Themes:    planThemes(s.Themes),
-		Elements:  els,
-		FillItems: localizedFillItems(s),
-	}, nil
-}
-
-type layoutCacheKey struct {
-	seasonID string
-	rev      int
-	lang     string
-}
-
-// LayoutCache memoizes LayoutPlan values in memory by (season_id, schema_rev, lang).
-type LayoutCache struct {
-	mu    sync.RWMutex
-	items map[layoutCacheKey]LayoutPlan
-}
-
-// NewLayoutCache returns an empty thread-safe LayoutCache.
-func NewLayoutCache() *LayoutCache {
-	return &LayoutCache{items: make(map[layoutCacheKey]LayoutPlan)}
-}
-
-func (c *LayoutCache) GetOrBuild(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error) {
-	key := layoutCacheKey{seasonID: s.SeasonID, rev: s.Rev, lang: s.Lang}
-	c.mu.RLock()
-	if plan, ok := c.items[key]; ok {
-		c.mu.RUnlock()
-		return plan, nil
-	}
-	c.mu.RUnlock()
-	plan, err := BuildLayout(s, opts)
-	if err != nil {
-		return LayoutPlan{}, err
-	}
-	c.mu.Lock()
-	c.items[key] = plan
-	c.mu.Unlock()
-	return plan, nil
+	return LayoutPlan{Strategy: LayoutStrategyGridFlow, Canvas: Canvas{Width: posterW, Height: posterH}, Themes: s.Themes, Elements: els}
 }

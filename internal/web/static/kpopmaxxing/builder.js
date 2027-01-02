@@ -138,12 +138,12 @@ function initBuilder() {
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify(schema),
       });
+      const plan = await res.json();
       if (!res.ok) {
-        setStatus('error', 'Failed to refresh layout preview.');
+        setStatus('error', plan.error);
         return;
       }
-      const plan = await res.json();
-      renderPoster(canvas, plan, {}, {});
+      renderPoster(canvas, plan);
       setStatus('saved', 'Preview updated.');
     } catch {
       setStatus('error', 'Network error loading preview.');
@@ -197,6 +197,11 @@ function initBuilder() {
     });
     const answerSel = makeSelect(ANSWER_TYPES, nom.answer_type, (v) => {
       nom.answer_type = v;
+      if (v !== 'release' && nom.is_chart) { // only releases have charts
+        nom.score_role = '';
+        nom.is_chart = false;
+        render();
+      }
       syncText();
     }, 'Answer type');
     const layoutSel = makeSelect(LAYOUT_KINDS, nom.layout_kind, (v) => {

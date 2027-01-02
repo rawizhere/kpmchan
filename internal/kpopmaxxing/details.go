@@ -2,7 +2,9 @@ package kpopmaxxing
 
 import (
 	"cmp"
+	"slices"
 	"sort"
+	"strings"
 )
 
 type DetailsNomination struct {
@@ -46,6 +48,50 @@ type DetailsView struct {
 	Idols   []IdolResult    `json:"idols"`
 	Songs   []SongResult    `json:"songs"`
 	Matches []MatchResult   `json:"matches"`
+}
+
+// DetailsFilter picks the answers that mention all of it.
+type DetailsFilter struct {
+	Voter  string
+	Artist string
+	Idol   string
+	Gen    int
+	Query  string
+}
+
+// SearchText is what the artist and idol filters search in an entry. The page repeats it on its rows, so that details.js finds the same ones.
+func (e RankedEntry) SearchText() (artist, idol string) {
+	return strings.ToLower(e.Artist + " " + e.Group + " " + e.Name), strings.ToLower(e.Stage + " " + e.Name)
+}
+
+func (f DetailsFilter) matches(e RankedEntry) bool {
+	artist, idol := e.SearchText()
+	return (f.Gen <= 0 || e.Gen == f.Gen) &&
+		strings.Contains(artist, strings.ToLower(f.Artist)) && strings.Contains(idol, strings.ToLower(f.Idol)) &&
+		strings.Contains(artist+" "+idol, strings.ToLower(f.Query)) &&
+		(f.Voter == "" || slices.ContainsFunc(e.Voters, func(v VoterRef) bool { return strings.EqualFold(v.Nick, f.Voter) }))
+}
+
+// Filter keeps the matching answers with the places that they have among all.
+func (d DetailsView) Filter(f DetailsFilter) DetailsView {
+	groups := d.Groups
+	d.Groups = make([]DetailsGroup, len(groups))
+	for i, g := range groups {
+		noms := g.Nominations
+		g.Nominations = make([]DetailsNomination, len(noms))
+		for j, n := range noms {
+			top, ranks := n.Top, n.Ranks
+			n.Top, n.Ranks = nil, nil
+			for k, e := range top {
+				if f.matches(e) {
+					n.Top, n.Ranks = append(n.Top, e), append(n.Ranks, ranks[k])
+				}
+			}
+			g.Nominations[j] = n
+		}
+		d.Groups[i] = g
+	}
+	return d
 }
 
 func LocalizeDetails(s SeasonSchema, d DetailsView, lang string) DetailsView {

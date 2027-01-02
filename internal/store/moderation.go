@@ -149,21 +149,8 @@ func detachFiles(ctx context.Context, tx *pageTx, ids []int64) error {
 		return err
 	}
 	tx.threads(threads...)
-	// Without these references the cleanup removes the files, also from the catalog and from frozen results.
-	for _, drop := range []string{
-		`DELETE FROM kpop_ballot_files WHERE file_id = ANY($1)`,
-		`UPDATE kpop_ballots SET poster_file_id = NULL WHERE poster_file_id = ANY($1)`,
-		`UPDATE release_artists SET photo_file_id = NULL WHERE photo_file_id = ANY($1)`,
-		`UPDATE releases SET mv_cover_file_id = NULL WHERE mv_cover_file_id = ANY($1)`,
-		`UPDATE kpop_agencies SET logo_file_id = NULL WHERE logo_file_id = ANY($1)`,
-		`UPDATE kpop_idols SET photo_file_id = NULL WHERE photo_file_id = ANY($1)`,
-		`UPDATE kpop_tracks SET img_file_id = NULL WHERE img_file_id = ANY($1)`,
-		`UPDATE kpop_season_snapshots SET file_ids = ARRAY(SELECT unnest(file_ids) EXCEPT SELECT unnest($1::bigint[])) WHERE file_ids && $1`,
-		`UPDATE kpop_seasons SET music_config = music_config - 'audio_file_id' - 'audio_url' WHERE (music_config->>'audio_file_id')::bigint = ANY($1)`,
-	} {
-		if _, err := tx.Exec(ctx, drop, ids); err != nil {
-			return err
-		}
+	if err := detachKpopFiles(ctx, tx, ids); err != nil {
+		return err
 	}
 	return recount(ctx, tx, threads)
 }

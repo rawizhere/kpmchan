@@ -59,10 +59,6 @@ func TestAnswerKeysProperty(t *testing.T) {
 		}
 
 		items := FillItems(sc)
-		local := ResolveLocale(sc, "en")
-		if !reflect.DeepEqual(items, localizedFillItems(local)) {
-			t.Fatalf("case %d: poster and schema count different items", i)
-		}
 		done := 0
 		for _, item := range items {
 			full := true

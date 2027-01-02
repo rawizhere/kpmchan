@@ -8,8 +8,7 @@ import (
 
 func TestClassic2026Layout(t *testing.T) {
 	schema := Build2026Schema()
-	loc := ResolveLocale(schema, "en")
-	plan, err := BuildLayout(loc, LayoutOptions{})
+	plan, err := BuildLayout(schema, "en")
 	if err != nil {
 		t.Fatalf("BuildLayout: %v", err)
 	}
@@ -66,14 +65,14 @@ func FuzzLayoutInvariants(f *testing.F) {
 					AnswerType: atype,
 					LayoutKind: kind,
 					SlotsCount: slots,
+					HasNote:    nomIdx%3 == 0,
 					Enabled:    true,
 				})
 				nomIdx++
 			}
 			schema.Categories = append(schema.Categories, cat)
 		}
-		loc := ResolveLocale(schema, "en")
-		plan, err := BuildLayout(loc, LayoutOptions{})
+		plan, err := BuildLayout(schema, "en")
 		if err != nil {
 			t.Fatalf("BuildLayout: %v", err)
 		}
@@ -82,11 +81,10 @@ func FuzzLayoutInvariants(f *testing.F) {
 		for _, e := range plan.Elements {
 			drawn[e.ID] = true
 		}
-		for _, fields := range FillItems(schema) {
-			for _, field := range fields {
-				if !drawn[field] {
-					t.Fatalf("%s poster has no place for %q", plan.Strategy, field)
-				}
+		fields, _ := BallotKeys(schema)
+		for field := range fields {
+			if !drawn[field] && field != "theme" && !strings.HasSuffix(field, "-group") {
+				t.Fatalf("%s poster has no place for %q", plan.Strategy, field)
 			}
 		}
 	})

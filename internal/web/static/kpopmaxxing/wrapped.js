@@ -15,9 +15,13 @@ function collectImageURLs(payload, out = []) {
   return out;
 }
 
-function preloadSlideImages(slide, cache) {
-  if (!slide) return;
-  for (const url of collectImageURLs(slide.payload)) {
+// keepImages holds the pictures of the shown slide and the next one, and lets go of the rest.
+function keepImages(cache, slides) {
+  const urls = new Set(slides.flatMap((slide) => collectImageURLs(slide?.payload)));
+  for (const url of cache.keys()) {
+    if (!urls.has(url)) cache.delete(url);
+  }
+  for (const url of urls) {
     if (cache.has(url)) continue;
     const img = new Image();
     img.src = url;
@@ -134,7 +138,7 @@ async function initWrapped() {
       const ratio = i < index ? 1 : i === index ? Math.min(1, localMS / durationMS) : 0;
       fill.style.setProperty('--progress', String(ratio));
     });
-    syncAnimations(localMS);
+    syncAnimations();
   }
 
   function updatePlayLabel() {
@@ -146,8 +150,7 @@ async function initWrapped() {
     const slide = slides[index];
     currentIndex = index;
     stage.dataset.mood = slide.mood || 'hype';
-    preloadSlideImages(slide, imgCache);
-    preloadSlideImages(slides[index + 1], imgCache);
+    keepImages(imgCache, [slide, slides[index + 1]]);
 
     const card = document.createElement('section');
     card.className = 'kpm-slide';
@@ -199,14 +202,16 @@ async function initWrapped() {
       ],
       { duration: 360, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' },
     );
-    syncAnimations(slideOffset(elapsedMS).localMS);
+    syncAnimations();
   }
 
-  // The reveals follow the time of the player, so that they pause and seek with it and do not run ahead of the sound.
-  function syncAnimations(localMS) {
+  // The reveals follow the time of the player, so that they pause with it and do not run ahead of the sound. A slide opened on pause shows everything at once.
+  function syncAnimations() {
+    const { localMS, durationMS } = slideOffset(elapsedMS);
+    const at = playing || manualCapture ? localMS : durationMS;
     for (const animation of host.getAnimations?.({ subtree: true }) || []) {
       if (animation.playState !== 'paused') animation.pause();
-      animation.currentTime = localMS;
+      animation.currentTime = at;
     }
   }
 
@@ -221,6 +226,7 @@ async function initWrapped() {
     audio.play().catch((err) => {
       if (err.name !== 'NotAllowedError') return; // a broken file must not stop the slides
       playing = false; // the browser wants a click before it plays sound
+      syncAnimations();
       updatePlayLabel();
     });
   }
@@ -326,7 +332,14 @@ async function initWrapped() {
   rafId = requestAnimationFrame(tick);
   window.addEventListener('pagehide', () => {
     cancelAnimationFrame(rafId);
+    rafId = 0;
     audio?.pause();
+  });
+  window.addEventListener('pageshow', (ev) => {
+    if (!ev.persisted || !playing) return;
+    lastFrameTS = 0;
+    rafId = requestAnimationFrame(tick);
+    syncAudioPlayback();
   });
 }
 

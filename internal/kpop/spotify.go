@@ -2,10 +2,10 @@ package kpop
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -23,9 +23,6 @@ const (
 	spotifyTimeout      = 10 * time.Second
 )
 
-// ErrSpotifyQuota indicates Spotify returned 429 or QUOTA_EXCEEDED.
-var ErrSpotifyQuota = errors.New("kpop: spotify quota exceeded")
-
 type SpotifyConfig struct {
 	ClientID     string
 	ClientSecret string
@@ -36,9 +33,8 @@ type SpotifyConfig struct {
 }
 
 type SpotifyClient struct {
-	cfg     SpotifyConfig
-	client  *http.Client
-	breaker *circuitBreaker
+	cfg    SpotifyConfig
+	remote *remote
 
 	mu          sync.Mutex
 	accessToken string
@@ -46,41 +42,20 @@ type SpotifyClient struct {
 }
 
 func NewSpotifyClient(cfg SpotifyConfig) *SpotifyClient {
-	if cfg.APIBase == "" {
-		cfg.APIBase = defaultSpotifyAPI
-	}
-	if cfg.TokenURL == "" {
-		cfg.TokenURL = defaultSpotifyToken
-	}
-	client := cfg.HTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: spotifyTimeout}
-	}
-	return &SpotifyClient{
-		cfg:     cfg,
-		client:  client,
-		breaker: newCircuitBreaker(),
-	}
+	cfg.APIBase = strings.TrimRight(cmp.Or(cfg.APIBase, defaultSpotifyAPI), "/")
+	cfg.TokenURL = cmp.Or(cfg.TokenURL, defaultSpotifyToken)
+	return &SpotifyClient{cfg: cfg, remote: newRemote(cfg.HTTPClient, spotifyTimeout)}
 }
 
 func (s *SpotifyClient) token(ctx context.Context) (string, error) {
-	s.mu.Lock()
-	if s.accessToken != "" && time.Now().Before(s.expiresAt) {
-		tok := s.accessToken
-		s.mu.Unlock()
-		return tok, nil
+	s.mu.Lock() // a second caller waits for the token that the first one asks for
+	defer s.mu.Unlock()
+	if time.Now().Before(s.expiresAt) {
+		return s.accessToken, nil
 	}
-	s.mu.Unlock()
-
-	if err := s.breaker.allow(hostOf(s.cfg.TokenURL)); err != nil {
-		return "", err
-	}
-	form := url.Values{}
+	form := url.Values{"grant_type": {"client_credentials"}}
 	if s.cfg.RefreshToken != "" {
-		form.Set("grant_type", "refresh_token")
-		form.Set("refresh_token", s.cfg.RefreshToken)
-	} else {
-		form.Set("grant_type", "client_credentials")
+		form = url.Values{"grant_type": {"refresh_token"}, "refresh_token": {s.cfg.RefreshToken}}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.cfg.TokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
@@ -88,24 +63,9 @@ func (s *SpotifyClient) token(ctx context.Context) (string, error) {
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.SetBasicAuth(s.cfg.ClientID, s.cfg.ClientSecret)
-	resp, err := s.client.Do(req)
-	if err != nil {
-		s.breaker.failure(hostOf(s.cfg.TokenURL))
-		return "", err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body, err := readLimited(resp.Body, 1<<20)
+	body, err := s.remote.do(req)
 	if err != nil {
 		return "", err
-	}
-	if resp.StatusCode == http.StatusTooManyRequests {
-		ra := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
-		s.breaker.openFor(hostOf(s.cfg.TokenURL), ra)
-		return "", ErrSpotifyQuota
-	}
-	if resp.StatusCode != http.StatusOK {
-		s.breaker.failure(hostOf(s.cfg.TokenURL))
-		return "", fmt.Errorf("kpop: spotify token status %d", resp.StatusCode)
 	}
 	var out struct {
 		AccessToken string `json:"access_token"`
@@ -114,39 +74,22 @@ func (s *SpotifyClient) token(ctx context.Context) (string, error) {
 	if err := json.Unmarshal(body, &out); err != nil || out.AccessToken == "" {
 		return "", errors.New("kpop: invalid spotify token response")
 	}
-	s.breaker.success(hostOf(s.cfg.TokenURL))
-	ttl := time.Duration(out.ExpiresIn)*time.Second - 30*time.Second
-	if ttl < time.Minute {
-		ttl = time.Minute
-	}
-	s.mu.Lock()
-	s.accessToken = out.AccessToken
-	s.expiresAt = time.Now().Add(ttl)
-	s.mu.Unlock()
-	return out.AccessToken, nil
+	s.accessToken, s.expiresAt = out.AccessToken, time.Now().Add(max(time.Duration(out.ExpiresIn)*time.Second-30*time.Second, time.Minute))
+	return s.accessToken, nil
 }
 
 func (s *SpotifyClient) doJSON(ctx context.Context, method, path string, payload any) ([]byte, error) {
-	fullURL := strings.TrimRight(s.cfg.APIBase, "/") + path
-	host := hostOf(fullURL)
-	if err := s.breaker.allow(host); err != nil {
-		return nil, err
-	}
 	tok, err := s.token(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var bodyReader *bytes.Reader
+	var body bytes.Buffer
 	if payload != nil {
-		raw, err := json.Marshal(payload)
-		if err != nil {
+		if err := json.NewEncoder(&body).Encode(payload); err != nil {
 			return nil, err
 		}
-		bodyReader = bytes.NewReader(raw)
-	} else {
-		bodyReader = bytes.NewReader(nil)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, fullURL, bodyReader)
+	req, err := http.NewRequestWithContext(ctx, method, s.cfg.APIBase+path, &body)
 	if err != nil {
 		return nil, err
 	}
@@ -154,27 +97,7 @@ func (s *SpotifyClient) doJSON(ctx context.Context, method, path string, payload
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := s.client.Do(req)
-	if err != nil {
-		s.breaker.failure(host)
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	data, err := readLimited(resp.Body, maxResponseBytes)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode == http.StatusTooManyRequests || bytes.Contains(data, []byte("QUOTA_EXCEEDED")) {
-		ra := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
-		s.breaker.openFor(host, ra)
-		return nil, ErrSpotifyQuota
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		s.breaker.failure(host)
-		return nil, fmt.Errorf("kpop: spotify %s %s status %d", method, path, resp.StatusCode)
-	}
-	s.breaker.success(host)
-	return data, nil
+	return s.remote.do(req)
 }
 
 type spotifyItem struct {
@@ -270,5 +193,5 @@ func hostOf(raw string) string {
 	if err != nil {
 		return raw
 	}
-	return strings.ToLower(u.Hostname())
+	return u.Host
 }

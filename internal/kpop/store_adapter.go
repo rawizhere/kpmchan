@@ -238,26 +238,20 @@ func (a *StoreAdapter) SaveEnrichResults(ctx context.Context, results []EnrichRe
 			g := res.Generation
 			gen = &g
 		}
-		var parentID *int64
-		if res.ParentArtistID > 0 {
-			p := res.ParentArtistID
-			parentID = &p
-		}
 		if err := a.db.UpdateKpopArtistEnrichment(ctx, store.KpopArtistEnrichment{
-			ID:             res.ArtistID,
-			MBID:           res.MusicBrainzID,
-			WikidataID:     res.WikidataID,
-			Aliases:        res.Aliases,
-			NameKO:         res.NameKO,
-			DebutDate:      res.DebutDate,
-			DisbandedDate:  res.DisbandedDate,
-			Fandom:         res.Fandom,
-			SpotifyID:      res.SpotifyID,
-			YouTubeID:      res.YouTubeID,
-			Generation:     gen,
-			ParentArtistID: parentID,
-			CompanyRaw:     res.CompanyRaw,
-			EnrichedAt:     now,
+			ID:            res.ArtistID,
+			MBID:          res.MusicBrainzID,
+			WikidataID:    res.WikidataID,
+			Aliases:       res.Aliases,
+			NameKO:        res.NameKO,
+			DebutDate:     res.DebutDate,
+			DisbandedDate: res.DisbandedDate,
+			Fandom:        res.Fandom,
+			SpotifyID:     res.SpotifyID,
+			YouTubeID:     res.YouTubeID,
+			Generation:    gen,
+			CompanyRaw:    res.CompanyRaw,
+			EnrichedAt:    now,
 		}); err != nil {
 			return err
 		}

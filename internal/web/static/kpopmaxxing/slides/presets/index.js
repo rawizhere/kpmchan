@@ -56,6 +56,7 @@ function barRow(ctx, item, idx, count, maxVal) {
   if (pic) row.append(imgNode(pic, 'kpm-p-thumb', item.name));
   const wrap = el('div', 'kpm-p-bar-wrap');
   wrap.append(el('div', 'kpm-p-name', labelFor(item)));
+  if (item.sub) wrap.append(el('div', 'kpm-p-label', item.sub));
   const track = el('div', 'kpm-p-bar-track');
   const fill = el('div', 'kpm-p-bar-fill');
   const pct = maxVal > 0 ? Math.max(4, Math.round(((item.points ?? item.score ?? item.votes ?? 0) / maxVal) * 100)) : 0;
@@ -150,6 +151,22 @@ function renderBarsList(ctx, payload) {
   const items = itemsOf(payload).slice(0, 6);
   const maxVal = Math.max(1, ...items.map((x) => x.points ?? x.score ?? x.votes ?? 0));
   items.forEach((item, idx) => ctx.root.append(barRow(ctx, item, idx, items.length, maxVal)));
+}
+
+// renderRings shows what share of the points each entry got.
+function renderRings(ctx, payload) {
+  const items = itemsOf(payload).slice(0, 6);
+  const total = Math.max(1, items.reduce((acc, x) => acc + (x.points ?? 0), 0));
+  const grid = el('div', 'kpm-p-grid6');
+  items.forEach((item, idx) => {
+    const share = Math.round((100 * (item.points ?? 0)) / total);
+    const tile = el('div', 'kpm-p-tile');
+    const ring = el('div', 'kpm-p-ring', `${share}%`);
+    ring.style.setProperty('--share', `${share}%`);
+    tile.append(ring, el('div', 'kpm-p-name', labelFor(item)));
+    grid.append(reveal(tile, cueDelay(ctx, idx, items.length)));
+  });
+  ctx.root.append(grid);
 }
 
 function renderHeroIdol(ctx, payload) {
@@ -253,7 +270,7 @@ const PRESETS = {
   sideHero: renderSideHero,
   heroBars: renderHeroBars,
   podium: renderPodium,
-  rings: renderBarsList,
+  rings: renderRings,
   board: renderBarsList,
   bias: renderBarsList,
   heroIdol: renderHeroIdol,

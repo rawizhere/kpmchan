@@ -31,19 +31,8 @@ function roundRectPath(ctx, x, y, w, h, rad) {
   ctx.closePath();
 }
 
-function resolvePalette(plan, state) {
-  const themes = plan?.themes;
-  const key = state?.theme;
-  if (!themes || !key) return PALETTE;
-  const theme = Array.isArray(themes)
-    ? themes.find((t) => t && (t.slug === key || t.id === key))
-    : themes[key];
-  if (!theme || typeof theme !== 'object') return PALETTE;
-  return { ...PALETTE, ...theme };
-}
-
-function resolveColor(name, palette = PALETTE) {
-  return palette[name] || PALETTE[name] || name || palette.fg || PALETTE.fg;
+function resolveColor(name, palette) {
+  return palette[name] || name;
 }
 
 function fontString(el) {
@@ -100,11 +89,6 @@ function drawCoverImage(ctx, img, rect, rad, narrow, crop) {
   ctx.restore();
 }
 
-function hasText(state, id) {
-  const val = state?.[id];
-  return typeof val === 'string' ? val.trim() !== '' : Boolean(val);
-}
-
 function wrapLines(ctx, text, maxW) {
   const words = String(text).split(/\s+/);
   const lines = [];
@@ -149,7 +133,7 @@ function drawTextElement(ctx, el, state, palette) {
         ctx.textAlign = 'left';
         ctx.fillStyle = resolveColor(el.c, palette);
         ctx.fillText(head, leftX, startY);
-        ctx.fillStyle = palette.acc || PALETTE.acc;
+        ctx.fillStyle = palette.acc;
         ctx.fillText(last, leftX + headW, startY);
         return;
       }
@@ -159,79 +143,53 @@ function drawTextElement(ctx, el, state, palette) {
   ctx.restore();
 }
 
-export function renderPoster(canvas, plan, state = {}, assets = {}, crops = {}) {
-  if (!canvas || !plan?.canvas) return;
+// renderPoster draws at the size of the canvas that it leaves, because phones refuse a canvas of the whole 6000 by 3000 plan.
+export function renderPoster(canvas, plan, state = {}, assets = {}, crops = {}, maxSide = 2048) {
   const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-  const palette = resolvePalette(plan, state);
-  const cw = Math.max(1, Math.round(plan.canvas.width));
-  const ch = Math.max(1, Math.round(plan.canvas.height));
-  if (canvas.width !== cw) canvas.width = cw;
-  if (canvas.height !== ch) canvas.height = ch;
+  const palette = { ...PALETTE, ...plan.themes?.find((theme) => theme.slug === state.theme) };
+  const { width, height } = plan.canvas;
+  const scale = Math.min(1, maxSide / Math.max(width, height));
+  canvas.width = Math.round(width * scale);
+  canvas.height = Math.round(height * scale);
+  ctx.scale(scale, scale);
+  ctx.imageSmoothingQuality = 'high';
+  ctx.fillStyle = palette.bg;
+  ctx.fillRect(0, 0, width, height);
 
-  ctx.clearRect(0, 0, cw, ch);
-  ctx.fillStyle = palette.bg || PALETTE.bg;
-  ctx.fillRect(0, 0, cw, ch);
-
-  const elements = Array.isArray(plan.elements) ? plan.elements : [];
-  for (const el of elements) {
-    if (!el?.r) continue;
-    if (Array.isArray(el.if) && el.if.length > 0 && !el.if.some((dep) => hasText(state, dep))) continue;
+  for (const el of plan.elements) {
+    if (el.if && !el.if.some((id) => state[id]?.trim())) continue;
     const [x, y, w, h] = el.r;
-    if (el.k === 'box' || el.k === 'rect' || el.k === 'header' || el.k === 'footer') {
-      ctx.save();
-      ctx.fillStyle = resolveColor(el.c || 'card', palette);
-      roundRectPath(ctx, x, y, w, h, el.rad);
-      ctx.fill();
-      ctx.restore();
-    } else if (el.k === 'line') {
-      ctx.save();
-      ctx.fillStyle = resolveColor(el.c || 'muted', palette);
-      ctx.fillRect(x, y, w, Math.max(1, h));
-      ctx.restore();
-    } else if (el.k === 'img' || el.k === 'slot' || el.k === 'avatar') {
-      const img = assets[el.id] || assets[state?.[el.id]];
-      ctx.save();
-      ctx.fillStyle = palette.card || PALETTE.card;
-      roundRectPath(ctx, x, y, w, h, el.rad);
-      ctx.fill();
-      ctx.restore();
-      if (img && img.complete !== false) {
-        drawCoverImage(ctx, img, el.r, el.rad, Boolean(el.narrow), crops?.[el.id]);
-      }
-    } else if (el.k === 'text') {
+    if (el.k === 'text') {
       drawTextElement(ctx, el, state, palette);
+      continue;
     }
+    ctx.fillStyle = resolveColor(el.c || 'card', palette);
+    if (el.k === 'line') {
+      ctx.fillRect(x, y, w, Math.max(1, h));
+      continue;
+    }
+    roundRectPath(ctx, x, y, w, h, el.rad);
+    ctx.fill();
+    if (el.k === 'img' && assets[el.id]) drawCoverImage(ctx, assets[el.id], el.r, el.rad, Boolean(el.narrow), crops[el.id]);
   }
 }
 
-export function exportPoster(plan, state = {}, assets = {}, crops = {}, maxSide = 4096) {
-  return new Promise((resolve, reject) => {
-    if (!plan?.canvas) {
-      reject(new Error('Missing layout plan'));
-      return;
-    }
-    const rawW = Math.max(1, plan.canvas.width);
-    const rawH = Math.max(1, plan.canvas.height);
-    const scale = Math.min(1, maxSide / Math.max(rawW, rawH));
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(rawW * scale));
-    canvas.height = Math.max(1, Math.round(rawH * scale));
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      reject(new Error('Canvas unavailable'));
-      return;
-    }
-    const work = document.createElement('canvas');
-    renderPoster(work, plan, state, assets, crops);
-    ctx.drawImage(work, 0, 0, canvas.width, canvas.height);
-    const done = (blob) => {
-      if (blob) resolve(blob);
-      else reject(new Error('Poster export failed'));
-    };
-    canvas.toBlob((blob) => {
-      if (blob?.type === 'image/webp') done(blob);
-      else canvas.toBlob(done, 'image/jpeg', 0.9); // Safari cannot write WebP and gives a huge PNG instead
-    }, 'image/webp', 0.9);
+export function exportPoster(plan, state, assets, crops) {
+  const canvas = document.createElement('canvas');
+  renderPoster(canvas, plan, state, assets, crops, 4096);
+  const encode = (type) => new Promise((resolve) => { canvas.toBlob(resolve, type, 0.9); });
+  return encode('image/webp').then(async (webp) => {
+    const blob = webp?.type === 'image/webp' ? webp : await encode('image/jpeg'); // Safari cannot write WebP and gives a huge PNG instead
+    if (!blob) throw new Error('Poster export failed');
+    return blob;
   });
+}
+
+// postForm waits and repeats, because the server takes about one write a second from one visitor.
+export async function postForm(url, body) {
+  for (let attempt = 0; ; attempt += 1) {
+    const res = await fetch(url, { method: 'POST', headers: { Accept: 'application/json' }, body });
+    if (res.status !== 429 || attempt === 5) return res;
+    await new Promise((resolve) => { setTimeout(resolve, 2000); });
+  }
 }
