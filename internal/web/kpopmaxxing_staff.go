@@ -157,6 +157,7 @@ func (s *Server) staffKpopEditSeason(w http.ResponseWriter, r *http.Request, v *
 	if err != nil {
 		return err
 	}
+	se = atRevision(r, se)
 	err = awards.EditSeason(r.Context(), s.Store, se, form)
 	if invalid, ok := errors.AsType[board.Invalid](err); ok {
 		return s.show(w, r, http.StatusUnprocessableEntity, view.StaffKpopSeason(s.page(v, "Kpopmaxxing seasons"), se, form, invalid.Error()))
@@ -172,7 +173,7 @@ func (s *Server) staffKpopSeasonStatus(w http.ResponseWriter, r *http.Request, _
 	if err != nil {
 		return err
 	}
-	if err := s.Store.SetSeasonStatus(r.Context(), se.ID, strings.TrimSpace(r.PostFormValue("status"))); err != nil {
+	if err := awards.SetStatus(r.Context(), s.Store, se, strings.TrimSpace(r.PostFormValue("status"))); err != nil {
 		return err
 	}
 	return seeOther(w, r, "/staff/kpopmaxxing/seasons")
@@ -186,7 +187,7 @@ func (s *Server) staffKpopFreezeSeason(w http.ResponseWriter, r *http.Request, _
 	if r.PostFormValue("action") == "unfreeze" {
 		err = s.Store.DeleteSeasonSnapshot(r.Context(), se.ID)
 	} else {
-		_, err = awards.Save(r.Context(), s.Store, s.Kpop, se, false)
+		_, err = awards.Save(r.Context(), s.Store, s.Kpop, atRevision(r, se), false)
 	}
 	if err != nil {
 		return err
@@ -209,6 +210,14 @@ func (s *Server) staffSeasonFromQuery(r *http.Request) (store.KpopSeason, error)
 	return seasons[0], nil
 }
 
+// atRevision is the season as the form showed it, so that a save refuses to undo edits made since.
+func atRevision(r *http.Request, se store.KpopSeason) store.KpopSeason {
+	if rev, err := strconv.Atoi(r.PostFormValue("rev")); err == nil {
+		se.SchemaRev = rev
+	}
+	return se
+}
+
 func (s *Server) staffKpopBuilder(w http.ResponseWriter, r *http.Request, v *visitor) error {
 	se, err := s.staffSeasonFromQuery(r)
 	if err != nil {
@@ -225,44 +234,22 @@ func (s *Server) staffKpopSaveBuilder(w http.ResponseWriter, r *http.Request, v 
 	if err := r.ParseForm(); err != nil {
 		return err
 	}
-	raw := []byte(r.PostForm.Get("schema"))
-	var next kpopmaxxing.SeasonSchema
-	if err := json.Unmarshal(raw, &next); err != nil {
-		return s.show(w, r, http.StatusUnprocessableEntity, view.StaffKpopBuilder(s.page(v, "Kpopmaxxing builder"), se, string(raw), "Invalid JSON: "+err.Error()))
+	raw := r.PostForm.Get("schema")
+	err = awards.SetSchema(r.Context(), s.Store, atRevision(r, se), []byte(raw))
+	status := http.StatusUnprocessableEntity
+	locked, isLocked := errors.AsType[kpopmaxxing.Locked](err)
+	if isLocked {
+		err = board.Invalid(locked)
 	}
-	if err := kpopmaxxing.ValidateSchema(next); err != nil {
-		return s.show(w, r, http.StatusUnprocessableEntity, view.StaffKpopBuilder(s.page(v, "Kpopmaxxing builder"), se, string(raw), err.Error()))
+	if isLocked || errors.Is(err, store.ErrSeasonChanged) {
+		status = http.StatusConflict
 	}
-	answeredKeys, err := s.Store.AnsweredTextKeys(r.Context(), se.ID)
+	if invalid, ok := errors.AsType[board.Invalid](err); ok {
+		return s.show(w, r, status, view.StaffKpopBuilder(s.page(v, "Kpopmaxxing builder"), atRevision(r, se), raw, invalid.Error()))
+	}
 	if err != nil {
 		return err
 	}
-	prev := decodeSeasonSchema(se)
-	answered := kpopmaxxing.ResolveAnsweredSlugs(prev, answeredKeys)
-	if err := kpopmaxxing.CanMutate(prev, next, kpopmaxxing.SeasonStatus(se.Status), answered); err != nil {
-		if wantsJSON(r) {
-			writeJSON(w, r, http.StatusConflict, map[string]string{"error": err.Error()})
-			return nil
-		}
-		return s.show(w, r, http.StatusConflict, view.StaffKpopBuilder(s.page(v, "Kpopmaxxing builder"), se, string(raw), err.Error()))
-	}
-	next.Rev = se.SchemaRev + 1
-	updated, err := json.Marshal(next)
-	if err != nil {
-		return err
-	}
-	if _, err := s.Store.UpdateSeasonSchema(r.Context(), se.ID, se.SchemaRev, updated); err != nil {
-		if errors.Is(err, board.ErrNotFound) {
-			const msg = "Schema was modified elsewhere. Reload and try again."
-			if wantsJSON(r) {
-				writeJSON(w, r, http.StatusConflict, map[string]string{"error": msg})
-				return nil
-			}
-			return s.show(w, r, http.StatusConflict, view.StaffKpopBuilder(s.page(v, "Kpopmaxxing builder"), se, string(raw), msg))
-		}
-		return err
-	}
-
 	return seeOther(w, r, "/staff/kpopmaxxing/builder?season="+se.Slug)
 }
 
@@ -382,7 +369,7 @@ func (s *Server) staffKpopSaveCurations(w http.ResponseWriter, r *http.Request, 
 	if err != nil {
 		return err
 	}
-	raw := r.PostFormValue("curations")
+	se, raw := atRevision(r, se), r.PostFormValue("curations")
 	err = awards.SetCurations(r.Context(), s.Store, se, []byte(raw))
 	if invalid, ok := errors.AsType[board.Invalid](err); ok {
 		return s.showKpopBallots(w, r, v, http.StatusUnprocessableEntity, se, raw, invalid.Error())
@@ -441,6 +428,7 @@ func readSlides(se store.KpopSeason, form url.Values) (json.RawMessage, error) {
 		sp.DurationMS = int(seconds * 1000)
 	}
 	slices.SortStableFunc(c.Order, func(a, b kpopmaxxing.SlideSpec) int { return place[a.ID] - place[b.ID] })
+	kpopmaxxing.OwnTitles(decodeSeasonSchema(se), c.Order)
 	return json.Marshal(c)
 }
 
@@ -452,6 +440,7 @@ func (s *Server) staffKpopSaveWrapped(w http.ResponseWriter, r *http.Request, v 
 	if err := r.ParseForm(); err != nil {
 		return err
 	}
+	se = atRevision(r, se)
 	raw := json.RawMessage(r.PostForm.Get("slides_config"))
 	switch r.PostForm.Get("action") {
 	case "table":
@@ -476,7 +465,10 @@ func (s *Server) staffKpopPublishWrapped(w http.ResponseWriter, r *http.Request,
 	if err != nil {
 		return err
 	}
-	if _, err := awards.Save(r.Context(), s.Store, s.Kpop, se, true); err != nil {
+	if se.PublicResults() {
+		return board.Invalid("The results are public already.")
+	}
+	if _, err := awards.Save(r.Context(), s.Store, s.Kpop, atRevision(r, se), true); err != nil {
 		return err
 	}
 	return seeOther(w, r, "/staff/kpopmaxxing/wrapped?season="+se.Slug)
@@ -512,19 +504,9 @@ func (s *Server) staffKpopUploadAudio(w http.ResponseWriter, r *http.Request, _ 
 	if err != nil {
 		return err
 	}
-	var music kpopmaxxing.MusicConfig
-	if err := json.Unmarshal(se.MusicConfig, &music); err != nil {
+	if err := awards.SetAudio(r.Context(), s.Store, se, fileID, "/media/"+staged.File.SourceName()); err != nil {
 		return err
 	}
-	music.AudioFileID, music.AudioURL = fileID, "/media/"+staged.File.SourceName()
-	raw, err := json.Marshal(music)
-	if err != nil {
-		return err
-	}
-	if err := s.Store.UpdateSeasonMusic(r.Context(), se.ID, raw); err != nil {
-		return err
-	}
-
 	return seeOther(w, r, "/staff/kpopmaxxing/wrapped?season="+se.Slug)
 }
 

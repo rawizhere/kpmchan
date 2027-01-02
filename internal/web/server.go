@@ -215,7 +215,7 @@ func (s *Server) register(add func(string, http.Handler)) {
 	handle("GET /kpopmaxxing/{season}/cues.json", s.kpopOnly(s.kpopArtifact("cues")))
 	handle("GET /kpopmaxxing/{season}/details", s.kpopOnly(s.kpopDetails))
 	handle("POST /kpopmaxxing/{season}/queue-mvs", s.kpopOnly(s.kpopQueueMVs))
-	handle("GET /f/{legacy_id}", s.kpopOnly(s.kpopLegacyRedirect))
+	handle("GET /f/{thread}", s.kpopLegacyRedirect)
 
 	handle("GET /events/{thread}", s.events)
 	handle("GET /events/{thread}/state", s.threadState)

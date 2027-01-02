@@ -71,6 +71,11 @@ func PresetNames() []string {
 	return names
 }
 
+// NominationPresets are the ones that can show the answers of a nomination.
+func NominationPresets() []string {
+	return slices.DeleteFunc(PresetNames(), func(name string) bool { return name == PresetNumbers || name == PresetSummary })
+}
+
 func presetSpec(name string) (PresetSpec, bool) {
 	i := slices.IndexFunc(presets, func(p PresetSpec) bool { return p.Name == name })
 	if i < 0 {
@@ -128,18 +133,10 @@ func BuildDeck(s SeasonSchema, w WrappedResult, cfg SlidesConfig, lang string) (
 		nomBySlug[nm.Slug] = nm
 	}
 
-	specs := cfg.Order
-	if len(specs) == 0 {
-		specs = defaultSlideSpecs(s)
-	}
-
+	specs := SlideSpecs(s, cfg)
 	slides := make([]Slide, 0, len(specs))
 	for _, spec := range specs {
-		enabled := spec.Enabled
-		if override, ok := cfg.Enabled[spec.ID]; ok {
-			enabled = override
-		}
-		if !enabled {
+		if _, ok := nomBySlug[spec.NomSlug]; !spec.Enabled || spec.NomSlug != "" && !ok {
 			continue
 		}
 		preset := spec.Preset
@@ -156,6 +153,7 @@ func BuildDeck(s SeasonSchema, w WrappedResult, cfg SlidesConfig, lang string) (
 		if dur <= 0 {
 			dur = defaults.DurationMS
 		}
+		dur = max(dur, minSlideMS)
 		subCues := defaultSubCues(dur, preset)
 		payload, spoilers := slidePayloadAndSpoilers(spec, preset, w, nomBySlug)
 		slides = append(slides, Slide{
@@ -193,11 +191,36 @@ func SlideSpecs(s SeasonSchema, cfg SlidesConfig) []SlideSpec {
 		}
 	}
 	for i := range specs {
-		if on, ok := cfg.Enabled[specs[i].ID]; ok {
-			specs[i].Enabled = on
+		sp := &specs[i]
+		if on, ok := cfg.Enabled[sp.ID]; ok {
+			sp.Enabled = on
+		}
+		if d := slices.IndexFunc(all, func(d SlideSpec) bool { return d.ID == sp.ID }); d >= 0 {
+			if sp.Title == (LocalizedText{}) {
+				sp.Title = all[d].Title
+			}
+			if sp.Kicker == (LocalizedText{}) {
+				sp.Kicker = all[d].Kicker
+			}
 		}
 	}
 	return specs
+}
+
+// OwnTitles drops the titles that match the nominations, so that the slides follow when those are renamed.
+func OwnTitles(s SeasonSchema, specs []SlideSpec) {
+	for _, d := range defaultSlideSpecs(s) {
+		i := slices.IndexFunc(specs, func(sp SlideSpec) bool { return sp.ID == d.ID })
+		if i < 0 {
+			continue
+		}
+		if specs[i].Title == d.Title {
+			specs[i].Title = LocalizedText{}
+		}
+		if specs[i].Kicker == d.Kicker {
+			specs[i].Kicker = LocalizedText{}
+		}
+	}
 }
 
 func defaultSlideSpecs(s SeasonSchema) []SlideSpec {
@@ -244,6 +267,10 @@ func normalizeMood(mood, fallback string) string {
 	return fallback
 }
 
+// minSlideMS keeps a slide on screen long enough to read its title.
+const minSlideMS = 1000
+
+// defaultSubCues are the times of the reveals inside a slide. The player shows the entries at them, see cueDelay in presets/index.js.
 func defaultSubCues(durMS int, preset string) []int {
 	if durMS < 2000 {
 		return nil
@@ -373,6 +400,7 @@ func slidePayloadAndSpoilers(spec SlideSpec, preset string, w WrappedResult, nom
 		}
 		if len(w.Songs) > 0 {
 			payload["song_winner"] = w.Songs[0]
+			addSpoiler(w.Songs[0].Artist + " - " + w.Songs[0].Name)
 		}
 	}
 	return payload, spoilers

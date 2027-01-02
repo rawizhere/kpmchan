@@ -2,12 +2,14 @@ package web
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -26,6 +28,7 @@ import (
 	"github.com/rawizhere/pabochan/internal/kpop"
 	"github.com/rawizhere/pabochan/internal/kpopmaxxing"
 	"github.com/rawizhere/pabochan/internal/media"
+	"github.com/rawizhere/pabochan/internal/rooms"
 	"github.com/rawizhere/pabochan/internal/store"
 	"github.com/rawizhere/pabochan/internal/web/view"
 )
@@ -37,6 +40,7 @@ const (
 	kpopRecoveryMax    = 1000
 	kpopMaxJSONBytes   = 256 << 10
 	kpopMaxFieldRunes  = 200
+	kpopQueueVideos    = 10
 )
 
 type kpopSnapshots struct {
@@ -78,22 +82,25 @@ func (k *kpopSnapshots) set(slug, lang string, snap *kpopmaxxing.FrozenSnapshot,
 }
 
 func (s *Server) seasonResults(ctx context.Context, se store.KpopSeason, lang string, epoch uint64) (*kpopmaxxing.FrozenSnapshot, error) {
-	if !se.PublicResults() {
-		return awards.Build(ctx, s.Store, s.Kpop, se, lang)
-	}
-	if snap := s.kpopCache.get(se.Slug, lang, epoch); snap != nil {
-		return snap, nil
+	public := se.PublicResults()
+	if public {
+		if snap := s.kpopCache.get(se.Slug, lang, epoch); snap != nil {
+			return snap, nil
+		}
 	}
 	key := kpopCacheKey(se.Slug, lang) + ":" + strconv.FormatUint(epoch, 10)
 	res, err, _ := s.kpopCache.flights.Do(key, func() (any, error) {
 		shared, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
 		row, err := s.Store.SeasonSnapshot(shared, se.ID)
+		if errors.Is(err, board.ErrNotFound) && !public {
+			return awards.Build(shared, s.Store, s.Kpop, se, lang) // staff preview of results that are not frozen
+		}
 		if err != nil {
 			return nil, err
 		}
 		snap, err := awards.Restore(se, row, lang)
-		if err == nil {
+		if err == nil && public {
 			s.kpopCache.set(se.Slug, lang, snap, epoch)
 		}
 		return snap, err
@@ -418,7 +425,37 @@ func (s *Server) kpopSeason(w http.ResponseWriter, r *http.Request, v *visitor) 
 	}
 	p := s.page(v, resolveSeasonTitle(se, v.lang))
 	p.Current = "kpopmaxxing"
-	return s.show(w, r, http.StatusOK, view.KpopSeasonPage(p, seasonSummary(se, v.lang, len(rows)), rows))
+	var queue *view.KpopQueue
+	if se.Status == "published" && p.Rooms {
+		if queue, err = s.kpopQueueForm(r.Context(), v); err != nil {
+			return err
+		}
+	}
+	return s.show(w, r, http.StatusOK, view.KpopSeasonPage(p, seasonSummary(se, v.lang, len(rows)), rows, queue))
+}
+
+// kpopQueueForm asks for a room that takes videos, and for a captcha when the visitor has no pass. Without such rooms it is nil.
+func (s *Server) kpopQueueForm(ctx context.Context, v *visitor) (*view.KpopQueue, error) {
+	b, err := s.findBoard(v, board.RoomsSlug)
+	if errors.Is(err, board.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	list, err := s.Store.Rooms(ctx)
+	if err != nil {
+		return nil, err
+	}
+	list = slices.DeleteFunc(list, func(room board.Room) bool { return room.HostOnly })
+	if len(list) == 0 || !s.Rooms.Ready() {
+		return nil, nil
+	}
+	form, err := s.form(ctx, v, b, list[0].ID)
+	if err != nil {
+		return nil, err
+	}
+	return &view.KpopQueue{Form: *form, Rooms: list}, nil
 }
 
 func truncateRunes(s string, maxLen int) string {
@@ -435,9 +472,6 @@ func (s *Server) kpopCreateBallot(w http.ResponseWriter, r *http.Request, v *vis
 	se, err := s.Store.SeasonBySlug(r.Context(), r.PathValue("season"))
 	if err != nil {
 		return err
-	}
-	if !seasonOpen(se, time.Now()) {
-		return board.Invalid("This season is not open for new ballots.")
 	}
 	if err := r.ParseForm(); err != nil {
 		return err
@@ -467,6 +501,11 @@ func (s *Server) kpopCreateBallot(w http.ResponseWriter, r *http.Request, v *vis
 		Version:        1,
 		State:          rawState,
 		StateHash:      kpopmaxxing.StateHash(state),
+	}, func(se store.KpopSeason) error {
+		if !seasonOpen(se, time.Now()) {
+			return board.Invalid("This season is not open for new ballots.")
+		}
+		return nil
 	})
 	if err != nil {
 		return err
@@ -551,7 +590,7 @@ func (s *Server) slotImages(sc kpopmaxxing.SeasonSchema, st kpopmaxxing.BallotSt
 	images, auto = make(map[string]string), make(map[string]bool)
 	for _, f := range files {
 		if f.SrcURL != "" {
-			images[strings.TrimSuffix(f.Slot, "-img")] = f.SrcURL
+			images[f.Slot] = f.SrcURL
 		}
 	}
 	cat := s.Kpop.Catalog()
@@ -856,6 +895,20 @@ func (s *Server) applyBallotEdit(ctx context.Context, v *visitor, in ballotIntak
 	return s.Store.WriteBallot(ctx, write)
 }
 
+func ballotConflict(w http.ResponseWriter, r *http.Request, v *visitor) error {
+	writeJSON(w, r, http.StatusConflict, map[string]string{"error": view.Translate(v.lang, kpopConflictErrMsg)})
+	return nil
+}
+
+// ballotVersion is the version that the editor has, or nil when the request names none.
+func ballotVersion(text string) *int {
+	n, err := strconv.Atoi(text)
+	if err != nil {
+		return nil
+	}
+	return &n
+}
+
 func (s *Server) kpopUploadPoster(w http.ResponseWriter, r *http.Request, v *visitor) error {
 	in, err := s.openBallot(r, v)
 	if err != nil {
@@ -874,13 +927,10 @@ func (s *Server) kpopUploadPoster(w http.ResponseWriter, r *http.Request, v *vis
 		}
 		defer func() { _ = file.Close() }()
 		src = file
-		if n, err := strconv.Atoi(r.FormValue("version")); err == nil {
-			version = &n
-		}
+		version = ballotVersion(r.FormValue("version"))
 	}
 	if version != nil && *version != in.ballot.Version {
-		writeJSON(w, r, http.StatusConflict, map[string]string{"error": view.Translate(v.lang, kpopConflictErrMsg)})
-		return nil
+		return ballotConflict(w, r, v)
 	}
 	data, err := io.ReadAll(io.LimitReader(src, kpopmaxxing.MaxPosterBytes+1))
 	if err != nil {
@@ -902,8 +952,7 @@ func (s *Server) kpopUploadPoster(w http.ResponseWriter, r *http.Request, v *vis
 		ID: in.ballot.ID, Actor: v.actor, By: in.by, Allow: in.allow, Version: version, Poster: &file.FileID,
 	})
 	if errors.Is(err, store.ErrBallotConflict) {
-		writeJSON(w, r, http.StatusConflict, map[string]string{"error": view.Translate(v.lang, kpopConflictErrMsg)})
-		return nil
+		return ballotConflict(w, r, v)
 	}
 	if err != nil {
 		return err
@@ -944,10 +993,16 @@ func (s *Server) kpopUploadSlotFile(w http.ResponseWriter, r *http.Request, v *v
 	if err != nil {
 		return err
 	}
-	if _, err := s.Store.WriteBallot(r.Context(), store.BallotWrite{ID: in.ballot.ID, Actor: v.actor, By: in.by, Allow: allow, Put: []store.KpopBallotFile{file}}); err != nil {
+	written, err := s.Store.WriteBallot(r.Context(), store.BallotWrite{
+		ID: in.ballot.ID, Actor: v.actor, By: in.by, Allow: allow, Version: ballotVersion(r.FormValue("version")), Put: []store.KpopBallotFile{file},
+	})
+	if errors.Is(err, store.ErrBallotConflict) {
+		return ballotConflict(w, r, v)
+	}
+	if err != nil {
 		return err
 	}
-	writeJSON(w, r, http.StatusOK, map[string]any{"slot": slot, "file_id": file.FileID, "url": file.SrcURL})
+	writeJSON(w, r, http.StatusOK, map[string]any{"slot": slot, "file_id": file.FileID, "url": file.SrcURL, "version": written.Version})
 	return nil
 }
 
@@ -957,10 +1012,16 @@ func (s *Server) kpopDeleteSlotFile(w http.ResponseWriter, r *http.Request, v *v
 		return err
 	}
 	slot := strings.TrimSpace(r.PathValue("slot"))
-	if _, err := s.Store.WriteBallot(r.Context(), store.BallotWrite{ID: in.ballot.ID, Actor: v.actor, By: in.by, Allow: in.slotAllow(v, slot), Delete: []string{slot}}); err != nil {
+	written, err := s.Store.WriteBallot(r.Context(), store.BallotWrite{
+		ID: in.ballot.ID, Actor: v.actor, By: in.by, Allow: in.slotAllow(v, slot), Version: ballotVersion(r.URL.Query().Get("version")), Delete: []string{slot},
+	})
+	if errors.Is(err, store.ErrBallotConflict) {
+		return ballotConflict(w, r, v)
+	}
+	if err != nil {
 		return err
 	}
-	w.WriteHeader(http.StatusNoContent)
+	writeJSON(w, r, http.StatusOK, map[string]any{"version": written.Version})
 	return nil
 }
 
@@ -1023,7 +1084,7 @@ func (s *Server) kpopArtifact(kind string) handler {
 			return err
 		}
 		isFrozenPublic := se.PublicResults()
-		allowOpenLayout := kind == "layout" && (se.Status == "open" || (se.Status == "closed" && se.AvatarOpenUntilPub))
+		allowOpenLayout := kind == "layout" && (se.Status == "open" || se.Status == "closed") // it holds no results
 		if !isFrozenPublic && !allowOpenLayout && !isAdmin(v) {
 			return board.ErrNotFound
 		}
@@ -1147,7 +1208,7 @@ func (s *Server) kpopDetails(w http.ResponseWriter, r *http.Request, v *visitor)
 	}
 	p := s.page(v, resolveSeasonTitle(se, v.lang))
 	p.Current = "kpopmaxxing"
-	return s.show(w, r, http.StatusOK, view.KpopDetailsPage(p, se.Slug, resolveSeasonTitle(se, v.lang), se.SchemaRev, viewData, filter))
+	return s.show(w, r, http.StatusOK, view.KpopDetailsPage(p, se.Slug, resolveSeasonTitle(se, v.lang), viewData, filter))
 }
 
 func filterDetails(d kpopmaxxing.DetailsView, f view.KpopDetailsFilter) kpopmaxxing.DetailsView {
@@ -1178,13 +1239,13 @@ func filterDetails(d kpopmaxxing.DetailsView, f view.KpopDetailsFilter) kpopmaxx
 				if f.Gen > 0 && e.Gen != f.Gen {
 					continue
 				}
-				if la != "" && !strings.Contains(strings.ToLower(e.Artist+" "+e.Group+" "+e.Name), la) {
+				if la != "" && !strings.Contains(view.ArtistText(e), la) {
 					continue
 				}
-				if li != "" && !strings.Contains(strings.ToLower(e.Stage+" "+e.Name), li) {
+				if li != "" && !strings.Contains(view.IdolText(e), li) {
 					continue
 				}
-				if lq != "" && !strings.Contains(strings.ToLower(e.Name+" "+e.Artist+" "+e.Stage+" "+e.Group), lq) {
+				if lq != "" && !strings.Contains(view.ArtistText(e)+" "+view.IdolText(e), lq) {
 					continue
 				}
 				if lv != "" {
@@ -1236,14 +1297,18 @@ func (s *Server) kpopSearch(w http.ResponseWriter, r *http.Request, _ *visitor) 
 	return nil
 }
 
-func (s *Server) kpopLegacyRedirect(w http.ResponseWriter, r *http.Request, _ *visitor) error {
-	legacyID := r.PathValue("legacy_id")
-	if legacyID == "" {
-		return board.ErrNotFound
+// kpopLegacyRedirect serves the links of the standalone 2026 site. The same address is a thread when a board is named f.
+func (s *Server) kpopLegacyRedirect(w http.ResponseWriter, r *http.Request, v *visitor) error {
+	r.SetPathValue("board", "f")
+	if !s.Store.Settings().Kpopmaxxing {
+		return s.thread(w, r, v)
 	}
-	b, err := s.Store.BallotByLegacyID(r.Context(), legacyID)
+	b, err := s.Store.BallotByLegacyID(r.Context(), r.PathValue("thread"))
+	if errors.Is(err, board.ErrNotFound) || b.DeletedAt != nil {
+		return s.thread(w, r, v)
+	}
 	if err != nil {
-		return board.ErrNotFound
+		return err
 	}
 	se, err := s.Store.SeasonByID(r.Context(), b.SeasonID)
 	if err != nil {
@@ -1254,11 +1319,9 @@ func (s *Server) kpopLegacyRedirect(w http.ResponseWriter, r *http.Request, _ *v
 }
 
 func (s *Server) kpopQueueMVs(w http.ResponseWriter, r *http.Request, v *visitor) error {
-	if err := s.Store.CheckBan(r.Context(), v.actor, board.RoomsSlug); err != nil {
+	b, err := s.findBoard(v, board.RoomsSlug)
+	if err != nil {
 		return err
-	}
-	if s.Rooms == nil || !s.Store.Settings().Rooms {
-		return board.Invalid("Rooms are currently disabled.")
 	}
 	epoch := s.Store.SeasonEpoch()
 	se, err := s.Store.SeasonBySlug(r.Context(), r.PathValue("season"))
@@ -1268,14 +1331,6 @@ func (s *Server) kpopQueueMVs(w http.ResponseWriter, r *http.Request, v *visitor
 	if se.Status != "published" {
 		return board.Invalid("Only published seasons can queue winning MVs.")
 	}
-	active, err := s.Store.Rooms(r.Context())
-	if err != nil {
-		return err
-	}
-	if len(active) == 0 {
-		return board.Invalid("No active room is open.")
-	}
-	target := active[0]
 	var wrapped kpopmaxxing.WrappedResult
 	snap, err := s.seasonResults(r.Context(), se, "en", epoch)
 	if err != nil {
@@ -1284,48 +1339,63 @@ func (s *Server) kpopQueueMVs(w http.ResponseWriter, r *http.Request, v *visitor
 	if err := json.Unmarshal(snap.Wrapped.Raw, &wrapped); err != nil {
 		return err
 	}
-	catalog := s.Kpop.Catalog()
-	seen := make(map[string]bool)
-	queued := 0
-	for _, song := range wrapped.Songs {
-		if queued >= 10 {
-			break
-		}
-		mv, ok := kpop.MatchSong(catalog, song.Artist, song.Name)
-		if !ok {
-			continue
-		}
-		yt := mv.YouTubeID
-		if yt == "" || seen[yt] {
-			continue
-		}
-		seen[yt] = true
-		link := yt
-		if !strings.HasPrefix(link, "http://") && !strings.HasPrefix(link, "https://") {
-			link = "https://www.youtube.com/watch?v=" + yt
-		}
-		if !s.lookups.allow(v.actor) {
-			if queued == 0 {
-				return tooManyRequests
+	var winners [][2]string
+	for _, cat := range decodeSeasonSchema(se).Categories {
+		for _, nom := range cat.Nominations {
+			if nom.ScoreRole != kpopmaxxing.ScoreRoleMVChart {
+				continue
 			}
-			break
+			for _, result := range wrapped.Nominations {
+				if result.Slug == nom.Slug {
+					for _, e := range result.Top {
+						winners = append(winners, [2]string{e.Artist, e.Name})
+					}
+				}
+			}
 		}
-		sub, err := s.Rooms.Prepare(r.Context(), s.Posting, store.NewPost{
-			Board:    board.RoomsSlug,
-			ThreadID: target.ID,
-			Actor:    v.actor,
-			Poster:   v.poster,
-		}, link, false)
-		if err != nil {
-			continue
-		}
-		if _, err := sub.Send(sub.Post); err != nil {
-			continue
-		}
-		queued++
 	}
-	if queued == 0 {
-		return board.Invalid("No winning MVs could be queued.")
+	for _, song := range wrapped.Songs { // after the video chart, or instead of it when the season has none
+		winners = append(winners, [2]string{song.Artist, song.Name})
 	}
-	return seeOther(w, r, "/rooms/"+strconv.FormatInt(target.ID, 10))
+	catalog := s.Kpop.Catalog()
+	var videos []string
+	for _, song := range winners {
+		mv, ok := kpop.MatchSong(catalog, song[0], song[1])
+		if ok && mv.YouTubeID != "" && !slices.Contains(videos, mv.YouTubeID) && len(videos) < kpopQueueVideos {
+			videos = append(videos, mv.YouTubeID)
+		}
+	}
+	if len(videos) == 0 {
+		return board.Invalid("The catalog has no videos of the winning songs.")
+	}
+	if err := r.ParseForm(); err != nil {
+		return err
+	}
+	n := store.NewPost{Board: b.Slug, ThreadID: int64(number(r.PostForm, "room")), Staff: v.staff, Actor: v.actor, Poster: v.poster}
+	link, err := s.signAndSpendCaptcha(w, r, v, b, n, func(signed store.NewPost) (added board.Link, first error) {
+		for _, id := range videos {
+			if !s.lookups.allow(v.actor) {
+				first = cmp.Or[error](first, tooManyRequests)
+				break
+			}
+			submission, err := s.Rooms.Prepare(r.Context(), s.Posting, signed, "https://www.youtube.com/watch?v="+id, false)
+			if err == nil {
+				var result rooms.SubmitResult
+				if result, err = submission.Send(submission.Post); err == nil {
+					added = result.Link
+				}
+			}
+			if first == nil {
+				first = err
+			}
+		}
+		if added.ThreadID != 0 {
+			return added, nil // the room keeps the videos that it took
+		}
+		return added, first
+	})
+	if err != nil {
+		return err
+	}
+	return seeOther(w, r, fmt.Sprintf("/%s/%d", b.Slug, link.ThreadID))
 }

@@ -147,13 +147,61 @@ func CreateSeason(ctx context.Context, db *store.Store, slug, cloneFrom string, 
 }
 
 func EditSeason(ctx context.Context, db *store.Store, se store.KpopSeason, f SeasonForm) error {
-	if se.PublicResults() {
-		return board.Invalid("The results are public, so the season cannot change.")
-	}
 	if err := f.apply(&se); err != nil {
 		return err
 	}
 	return db.UpdateSeason(ctx, se)
+}
+
+// SetStatus moves a season along. Only a season that people can fill in opens.
+func SetStatus(ctx context.Context, db *store.Store, se store.KpopSeason, status string) error {
+	if status == "open" {
+		sc, err := Schema(se)
+		if err != nil {
+			return err
+		}
+		if err := kpopmaxxing.ValidateSchema(sc); err != nil {
+			return board.Invalid("Finish the nominations in the builder first: " + err.Error() + ".")
+		}
+	}
+	return db.SetSeasonStatus(ctx, se.ID, status)
+}
+
+// SetSchema saves the nominations. Those that people answered keep their slugs, answer types and slots.
+func SetSchema(ctx context.Context, db *store.Store, se store.KpopSeason, raw []byte) error {
+	var next kpopmaxxing.SeasonSchema
+	if err := json.Unmarshal(raw, &next); err != nil {
+		return board.Invalid("Invalid JSON: " + err.Error())
+	}
+	return db.UpdateSeasonSchema(ctx, se.ID, se.SchemaRev, func(se store.KpopSeason, answered []string) (json.RawMessage, error) {
+		prev, err := Schema(se)
+		if err != nil {
+			return nil, err
+		}
+		err = kpopmaxxing.CanMutate(prev, next, kpopmaxxing.SeasonStatus(se.Status), answered)
+		if _, locked := errors.AsType[kpopmaxxing.Locked](err); err != nil && !locked {
+			err = board.Invalid(err.Error())
+		}
+		if err != nil {
+			return nil, err
+		}
+		next.Rev = se.SchemaRev + 1
+		return json.Marshal(next)
+	})
+}
+
+// SetAudio sets the soundtrack of the slides.
+func SetAudio(ctx context.Context, db *store.Store, se store.KpopSeason, fileID int64, link string) error {
+	var music kpopmaxxing.MusicConfig
+	if err := json.Unmarshal(se.MusicConfig, &music); err != nil {
+		return err
+	}
+	music.AudioFileID, music.AudioURL = fileID, link
+	raw, err := json.Marshal(music)
+	if err != nil {
+		return err
+	}
+	return db.UpdateSeasonMusic(ctx, se.ID, raw)
 }
 
 // SetPlaylist takes a Spotify link or id. An empty one removes the playlist.
@@ -175,7 +223,7 @@ func SetCurations(ctx context.Context, db *store.Store, se store.KpopSeason, raw
 	if err := decodeStrict(raw, &c); err != nil {
 		return board.Invalid("Curations: " + err.Error())
 	}
-	return db.UpdateSeasonCurations(ctx, se.ID, raw)
+	return db.UpdateSeasonCurations(ctx, se.ID, se.SchemaRev, raw)
 }
 
 func SetSlides(ctx context.Context, db *store.Store, se store.KpopSeason, raw []byte) error {
@@ -190,7 +238,7 @@ func SetSlides(ctx context.Context, db *store.Store, se store.KpopSeason, raw []
 		}
 		seen[sp.ID] = true
 	}
-	return db.UpdateSeasonSlides(ctx, se.ID, raw)
+	return db.UpdateSeasonSlides(ctx, se.ID, se.SchemaRev, raw)
 }
 
 // decodeStrict rejects unknown names, because a typo in them would silently do nothing.

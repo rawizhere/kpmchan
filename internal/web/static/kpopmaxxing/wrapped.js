@@ -84,7 +84,7 @@ async function initWrapped() {
   if (!Array.isArray(deck?.slides) || deck.slides.length === 0) return;
 
   const slides = deck.slides;
-  const durations = slides.map((s) => Math.max(1000, Number(s.duration_ms) || 6500));
+  const durations = slides.map((s) => s.duration_ms);
   const totalMS = durations.reduce((acc, d) => acc + d, 0) + Math.max(0, Number(deck.tail_sec) || 0) * 1000;
 
   stage.replaceChildren();
@@ -202,11 +202,17 @@ async function initWrapped() {
 
   function syncAudioPlayback() {
     if (!audio) return;
-    if (playing && !manualCapture) {
-      audio.play?.().catch(() => {});
-    } else {
+    const at = elapsedMS / 1000;
+    if (!playing || manualCapture || at >= audio.duration) {
       audio.pause();
+      return;
     }
+    audio.currentTime = at;
+    audio.play().catch((err) => {
+      if (err.name !== 'NotAllowedError') return; // a broken file must not stop the slides
+      playing = false; // the browser wants a click before it plays sound
+      updatePlayLabel();
+    });
   }
 
   function seek(ms) {
@@ -214,9 +220,6 @@ async function initWrapped() {
     const { index, localMS, durationMS } = slideOffset(elapsedMS);
     if (index !== currentIndex) mountSlide(index);
     updateProgress(index, localMS, durationMS);
-    if (audio && Number.isFinite(audio.duration)) {
-      audio.currentTime = Math.min(audio.duration, elapsedMS / 1000);
-    }
   }
 
   function jumpToSlide(idx) {
@@ -256,7 +259,8 @@ async function initWrapped() {
     const dt = ts - lastFrameTS;
     lastFrameTS = ts;
     if (playing) {
-      elapsedMS = Math.min(totalMS, elapsedMS + dt);
+      const sound = audio && !audio.paused && !audio.ended && !audio.error;
+      elapsedMS = Math.min(totalMS, sound ? audio.currentTime * 1000 : elapsedMS + dt); // slides wait for the sound to load
       const { index, localMS, durationMS } = slideOffset(elapsedMS);
       if (index !== currentIndex) mountSlide(index);
       updateProgress(index, localMS, durationMS);
@@ -294,9 +298,10 @@ async function initWrapped() {
   });
 
   window.addEventListener('keydown', (ev) => {
+    if (ev.altKey || ev.ctrlKey || ev.metaKey || ev.target.closest?.('input, textarea, select, [contenteditable]')) return;
     if (ev.key === 'ArrowLeft') jumpToSlide(currentIndex - 1);
     else if (ev.key === 'ArrowRight') jumpToSlide(currentIndex + 1);
-    else if (ev.key === ' ' && !ev.target.closest?.('a, button, input, summary')) {
+    else if (ev.key === ' ' && !ev.target.closest?.('a, button, summary')) {
       ev.preventDefault();
       togglePlay();
     }
@@ -307,6 +312,7 @@ async function initWrapped() {
 
   updatePlayLabel();
   seek(0);
+  syncAudioPlayback();
   rafId = requestAnimationFrame(tick);
   window.addEventListener('pagehide', () => {
     cancelAnimationFrame(rafId);

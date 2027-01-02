@@ -124,10 +124,13 @@ func uniformRad(r float64) [4]float64 {
 	return [4]float64{r, r, r, r}
 }
 
-func addBadge(els *[]Element, key string, x, y float64, n int) {
+// addBadge numbers a slot. The badge shrinks with slots under 190 px, so that it stays inside them.
+func addBadge(els *[]Element, key string, x, y, w, h float64, n int) {
+	k := math.Min(1, math.Min(w, h)/190)
+	at := Rect{x + 20*k, y + 20*k, 64 * k, 64 * k}
 	*els = append(*els,
-		Element{ID: key + "-nb", Kind: "box", Rect: Rect{x + 20, y + 20, 64, 64}, Color: "bg", Radius: uniformRad(18)},
-		Element{ID: key + "-n", Kind: "text", Rect: Rect{x + 20, y + 20, 64, 64}, Text: fmt.Sprintf("%d", n), Font: "label", Size: 33, Color: "acc", HAlign: "center", VAlign: "center", RO: true},
+		Element{ID: key + "-nb", Kind: "box", Rect: at, Color: "bg", Radius: uniformRad(18 * k)},
+		Element{ID: key + "-n", Kind: "text", Rect: at, Text: fmt.Sprintf("%d", n), Font: "label", Size: 33 * k, Color: "acc", HAlign: "center", VAlign: "center", RO: true},
 	)
 }
 
@@ -150,7 +153,7 @@ func addPhoto(els *[]Element, key string, x, y, w, h, rad float64, ph, notePH st
 		)
 	}
 	if num > 0 {
-		addBadge(els, key, x, y, num)
+		addBadge(els, key, x, y, w, h, num)
 	}
 }
 
@@ -165,7 +168,7 @@ func addCover(els *[]Element, key string, x, y, w, h, rad float64, artistPH, nam
 		Element{ID: key + "-name", Kind: "text", Rect: Rect{x + 12, y + h - nameH, math.Max(1, w-24), nameH}, Font: "cap", Size: 37, Color: "white", HAlign: "left", VAlign: "center", PH: namePH},
 	)
 	if num > 0 {
-		addBadge(els, key, x, y, num)
+		addBadge(els, key, x, y, w, h, num)
 	}
 }
 
@@ -325,9 +328,10 @@ func buildClassic2026(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error)
 	for j, n := range covers {
 		keys := localizedAnswerKeys(n)
 		cnt := len(keys)
-		gap := 0.0
+		size, gap := coverSize, 0.0
 		if cnt > 1 {
-			gap = (lw - float64(cnt)*coverSize) / float64(cnt-1)
+			size = math.Min(coverSize, (lw-float64(cnt-1)*20)/float64(cnt))
+			gap = (lw - float64(cnt)*size) / float64(cnt-1)
 		}
 		y := top + float64(j)*477
 		lineHead(n, pad, y, lw)
@@ -336,7 +340,7 @@ func buildClassic2026(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error)
 			if cnt > 1 {
 				num = i + 1
 			}
-			addCover(&els, k, pad+float64(i)*(coverSize+gap), y+80, coverSize, coverSize, rad, artistPH, titlePH, num)
+			addCover(&els, k, pad+float64(i)*(size+gap), y+80, size, size, rad, artistPH, titlePH, num)
 		}
 	}
 	by := top + float64(len(covers))*477
@@ -345,6 +349,16 @@ func buildClassic2026(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error)
 	if len(side) == 0 {
 		tw = lw
 	}
+	need := -47.0 // the gap after the last row of covers may end at the margin
+	if tracks != nil {
+		need = 80 + float64((tracks.SlotsCount+1)/2)*80
+	}
+	if len(side) > 0 {
+		need = math.Max(need, float64(len(side))*240)
+	}
+	if bh < need {
+		return buildGridFlow(s, opts)
+	}
 	if tracks != nil {
 		lineHead(*tracks, pad, by, tw)
 		keys := localizedAnswerKeys(*tracks)
@@ -352,6 +366,7 @@ func buildClassic2026(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error)
 		tRows := (cnt + 1) / 2
 		rh := (bh - 80 - float64(max(tRows-1, 0))*20) / float64(max(tRows, 1))
 		cw := (tw - 33) / 2
+		rh = math.Min(rh, cw/3) // a short list would get pictures wider than its column
 		for i, k := range keys {
 			col := i / tRows
 			row := i % tRows
@@ -424,9 +439,10 @@ func buildClassic2026(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error)
 				if len(keys) == 1 {
 					addPhoto(&els, keys[0], x, y+133, w, h-133, rad, n.Placeholder, notePH, 0, n.HasNote, n.Narrow)
 				} else {
-					slotW := (w - float64(len(keys)-1)*cg) / float64(len(keys))
+					sg := math.Min(cg, w/2/float64(len(keys)-1))
+					slotW := (w - float64(len(keys)-1)*sg) / float64(len(keys))
 					for i, k := range keys {
-						addPhoto(&els, k, x+float64(i)*(slotW+cg), y+133, slotW, h-133, rad, n.Placeholder, notePH, i+1, false, n.Narrow)
+						addPhoto(&els, k, x+float64(i)*(slotW+sg), y+133, slotW, h-133, rad, n.Placeholder, notePH, i+1, false, n.Narrow)
 					}
 				}
 			}
@@ -521,10 +537,14 @@ func packBlocks(cats []LocalizedCategory, cols, rows int) ([]blockPos, bool) {
 		}
 	}
 	grid := make([]bool, rows*cols)
+	tries := 0
 	var place func(idx int) bool
 	place = func(idx int) bool {
 		if idx == len(blocks) {
 			return true
+		}
+		if tries++; tries > 10_000 { // a full grid has too many orders to try them all
+			return false
 		}
 		b := &blocks[idx]
 		for r := 0; r+b.h <= rows; r++ {
@@ -613,7 +633,7 @@ func buildGridFlow(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error) {
 		nom LocalizedNomination
 	}
 	var all []entry
-	for _, cat := range s.Categories {
+	for _, cat := range enabledCategories(s.Categories) {
 		for _, n := range cat.Nominations {
 			all = append(all, entry{cat: cat.Name, nom: n})
 		}
@@ -713,26 +733,6 @@ func buildGridFlow(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error) {
 		Elements:  els,
 		FillItems: localizedFillItems(s),
 	}, nil
-}
-
-// NarrowFit fits a narrow frame to an image aspect ratio clamped to [9:16, 16:9].
-func NarrowFit(r Rect, imgW, imgH int) Rect {
-	x, y, W, H := r[0], r[1], r[2], r[3]
-	if imgW <= 0 || imgH <= 0 || W <= 0 || H <= 0 {
-		return r
-	}
-	a := math.Min(16.0/9.0, math.Max(9.0/16.0, float64(imgW)/float64(imgH)))
-	frameA := W / H
-	if math.Abs(math.Log(a/frameA)) < 0.15 {
-		return r
-	}
-	var w, h float64
-	if a < frameA {
-		w, h = H*a, H
-	} else {
-		w, h = W, W/a
-	}
-	return Rect{x + (W-w)/2, y + (H-h)/2, w, h}
 }
 
 type layoutCacheKey struct {

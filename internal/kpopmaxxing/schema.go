@@ -185,12 +185,9 @@ type SlidesConfig struct {
 }
 
 type MusicConfig struct {
-	Enabled         bool     `json:"enabled"`
-	TopLimit        int      `json:"top_limit,omitempty"`
-	PlaylistName    string   `json:"playlist_name,omitempty"`
-	ExcludeStatuses []string `json:"exclude_statuses,omitempty"`
-	AudioFileID     int64    `json:"audio_file_id,omitempty"`
-	AudioURL        string   `json:"audio_url,omitempty"`
+	TopLimit    int    `json:"top_limit,omitempty"`
+	AudioFileID int64  `json:"audio_file_id,omitempty"`
+	AudioURL    string `json:"audio_url,omitempty"`
 }
 
 // OutfitPick names the idol behind a free-text outfit answer and the line shown under it.
@@ -215,7 +212,6 @@ type SeasonSchema struct {
 	Themes      []Theme       `json:"themes,omitempty"`
 	Categories  []Category    `json:"categories"`
 	Layout      LayoutConfig  `json:"layout"`
-	Slides      SlidesConfig  `json:"slides,omitempty"`
 	Music       MusicConfig   `json:"music,omitempty"`
 }
 
@@ -272,7 +268,6 @@ type LocalizedSchema struct {
 	Themes     []LocalizedTheme    `json:"themes,omitempty"`
 	Categories []LocalizedCategory `json:"categories"`
 	Layout     LayoutConfig        `json:"layout"`
-	Slides     SlidesConfig        `json:"slides,omitempty"`
 	Music      MusicConfig         `json:"music,omitempty"`
 }
 
@@ -354,46 +349,43 @@ func ValidateSchema(s SeasonSchema) error {
 	return nil
 }
 
-// CanMutate enforces state-gated schema evolution rules from issue #47.
-func CanMutate(prev, next SeasonSchema, status SeasonStatus, answeredSlugs map[string]bool) error {
-	switch status {
-	case StatusDraft:
-		return ValidateSchema(next)
-	case StatusPublished, StatusArchived:
-		return fmt.Errorf("season in status %q is read-only", status)
-	case StatusOpen, StatusClosed:
-		if err := ValidateSchema(next); err != nil {
-			return err
-		}
-		prevNoms := indexNominations(prev)
-		nextNoms := indexNominations(next)
-		for slug, answered := range answeredSlugs {
-			if !answered {
-				continue
-			}
-			oldNom, existed := prevNoms[slug]
-			if !existed {
-				continue
-			}
-			newNom, stillExists := nextNoms[slug]
-			if !stillExists {
-				return fmt.Errorf("nomination %q has answers and cannot be removed or renamed in status %q", slug, status)
-			}
-			if newNom.AnswerType != oldNom.AnswerType {
-				return fmt.Errorf("nomination %q has answers and answer_type cannot change from %q to %q in status %q", slug, oldNom.AnswerType, newNom.AnswerType, status)
-			}
-		}
-		return nil
-	default:
-		return fmt.Errorf("unknown season status %q", status)
+// Locked is an edit refused because of answers that people already gave.
+type Locked string
+
+func (e Locked) Error() string { return string(e) }
+
+// CanMutate rejects a schema in which answered keys, both text fields and picture slots, would be lost or mean something else.
+func CanMutate(prev, next SeasonSchema, status SeasonStatus, answered []string) error {
+	if status == StatusPublished || status == StatusArchived {
+		return Locked("The results are public, so the nominations cannot change.")
 	}
+	if err := ValidateSchema(next); err != nil {
+		return err
+	}
+	before, after := keyHolders(prev), keyHolders(next)
+	for _, key := range answered {
+		old, ok := before[key]
+		if !ok {
+			continue
+		}
+		if now := after[key]; now.Slug != old.Slug || now.AnswerType != old.AnswerType {
+			return Locked(fmt.Sprintf("Nomination %q has answers, so its slug, answer type and answered slots cannot change.", old.Slug))
+		}
+	}
+	return nil
 }
 
-func indexNominations(s SeasonSchema) map[string]Nomination {
+// keyHolders maps every key that a ballot can hold to its nomination.
+func keyHolders(s SeasonSchema) map[string]Nomination {
 	out := make(map[string]Nomination)
 	for _, cat := range s.Categories {
 		for _, nom := range cat.Nominations {
-			out[nom.Slug] = nom
+			for _, key := range AnswerKeys(nom) {
+				out[key] = nom
+				for _, field := range acceptedFields(nom, key) {
+					out[field] = nom
+				}
+			}
 		}
 	}
 	return out
@@ -447,7 +439,7 @@ func ResolveLocale(s SeasonSchema, lang string) LocalizedSchema {
 		SeasonID: s.SeasonID, Slug: s.Slug, Rev: s.Rev, Lang: lang,
 		Title: s.Title.Resolve(lang), MinFill: s.MinFill,
 		Themes: themes, Categories: cats, Layout: s.Layout,
-		Slides: s.Slides, Music: s.Music,
+		Music: s.Music,
 	}
 }
 
@@ -469,14 +461,6 @@ func CloneSchema(src SeasonSchema, newSlug string) SeasonSchema {
 		}
 		cp.Categories[i] = nc
 	}
-	cp.Slides.Order = make([]SlideSpec, len(src.Slides.Order))
-	for i, sl := range src.Slides.Order {
-		ns := sl
-		ns.Options = maps.Clone(sl.Options)
-		cp.Slides.Order[i] = ns
-	}
-	cp.Slides.Enabled = maps.Clone(src.Slides.Enabled)
-	cp.Music.ExcludeStatuses = slices.Clone(src.Music.ExcludeStatuses)
 	return cp
 }
 
@@ -533,28 +517,6 @@ func BallotKeys(s SeasonSchema) (fields, slots map[string]bool) {
 		}
 	}
 	return fields, slots
-}
-
-// ResolveAnsweredSlugs maps raw ballot text keys back to nomination slugs using exact AnswerKeys.
-func ResolveAnsweredSlugs(s SeasonSchema, textKeys []string) map[string]bool {
-	keyToSlug := make(map[string]string)
-	for _, cat := range s.Categories {
-		for _, nom := range cat.Nominations {
-			for _, ak := range AnswerKeys(nom) {
-				keyToSlug[ak] = nom.Slug
-				for _, field := range acceptedFields(nom, ak) {
-					keyToSlug[field] = nom.Slug
-				}
-			}
-		}
-	}
-	out := make(map[string]bool)
-	for _, k := range textKeys {
-		if slug, ok := keyToSlug[k]; ok {
-			out[slug] = true
-		}
-	}
-	return out
 }
 
 func FillItems(s SeasonSchema) [][]string {

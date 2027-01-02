@@ -25,6 +25,7 @@ import (
 
 	"github.com/rawizhere/pabochan/internal/board"
 	"github.com/rawizhere/pabochan/internal/config"
+	"github.com/rawizhere/pabochan/internal/kpop"
 	"github.com/rawizhere/pabochan/internal/live"
 	"github.com/rawizhere/pabochan/internal/media"
 	"github.com/rawizhere/pabochan/internal/posting"
@@ -56,6 +57,7 @@ type site struct {
 	dsn     string
 	rooms   *rooms.Service
 	youtube *videos
+	kpop    *kpop.Service
 }
 
 func newSite(t *testing.T, settings board.Settings, tune ...func(*pgxpool.Config)) site {
@@ -71,12 +73,13 @@ func newSite(t *testing.T, settings board.Settings, tune ...func(*pgxpool.Config
 	hub := live.NewHub(view.RenderPost(time.UTC, base.String()))
 	youtube := new(videos)
 	watch := rooms.New(db, hub, youtube)
+	catalog := kpop.NewService(kpop.NewStoreAdapter(db, library), kpop.ServiceOptions{})
 	server.Config.Handler, err = web.New(web.Deps{
 		Config: config.Config{
 			SiteName: "test", BaseURL: base, Secret: strings.Repeat("s", 32), Location: time.UTC, TelegramToken: "TOKEN",
 			ClientIPHeader: "X-Address", TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")},
 		},
-		Store: db, Library: library, Hub: hub, Captcha: solved{}, Rooms: watch,
+		Store: db, Library: library, Hub: hub, Captcha: solved{}, Rooms: watch, Kpop: catalog,
 		Posting: posting.New(db, library, hub), Releases: releases.New(db, library),
 		BotName: func() string { return "board_bot" },
 	})
@@ -86,7 +89,7 @@ func newSite(t *testing.T, settings board.Settings, tune ...func(*pgxpool.Config
 	server.Start()
 	t.Cleanup(server.Close)
 	t.Cleanup(hub.Close)
-	return site{t, server.URL, db, hub, data, dsn, watch, youtube}
+	return site{t, server.URL, db, hub, data, dsn, watch, youtube, catalog}
 }
 
 type browser struct {

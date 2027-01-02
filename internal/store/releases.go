@@ -106,7 +106,7 @@ func (s *Store) SaveReleaseArtists(ctx context.Context, artists []board.ReleaseA
 			ids[i], names[i] = a.ID, a.Name
 		}
 		tag, err := tx.Exec(ctx, `INSERT INTO release_artists (id, name, enabled) SELECT DISTINCT ON (id) id, name, $3::bool FROM unnest($1::bigint[], $2::text[]) AS t(id, name)
-			ON CONFLICT (id) DO UPDATE SET name = excluded.name WHERE release_artists.name <> excluded.name`, ids, names, enabled)
+			ON CONFLICT (id) DO UPDATE SET name = excluded.name WHERE release_artists.name <> excluded.name AND NOT release_artists.manual_override`, ids, names, enabled)
 		tx.threads()
 		if tag.RowsAffected() > 0 {
 			tx.lists()

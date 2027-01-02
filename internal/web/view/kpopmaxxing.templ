@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rawizhere/pabochan/internal/board"
 	"github.com/rawizhere/pabochan/internal/kpopmaxxing"
 )
 
@@ -20,6 +21,12 @@ type KpopSeasonSummary struct {
 	OpensAt     *time.Time
 	DeadlineAt  *time.Time
 	Playlist    string
+}
+
+// KpopQueue is the form that sends the winning videos to a room.
+type KpopQueue struct {
+	Form  Form
+	Rooms []board.Room
 }
 
 type KpopBallotSummary struct {
@@ -53,7 +60,6 @@ type KpopEditorData struct {
 	Categories   []kpopmaxxing.LocalizedCategory
 	RecoveryURL  string
 	PosterPath   string
-	Saved        bool
 	Error        string
 	ReadOnly     bool
 	AvatarOnly   bool
@@ -188,7 +194,7 @@ templ KpopSeasons(p Page, seasons []KpopSeasonSummary, bookmarks []KpopBookmark)
 	}
 }
 
-templ KpopSeasonPage(p Page, s KpopSeasonSummary, ballots []KpopBallotSummary) {
+templ KpopSeasonPage(p Page, s KpopSeasonSummary, ballots []KpopBallotSummary, queue *KpopQueue) {
 	@Layout(p) {
 		<div class="banner">
 			<h1>{ s.Title }</h1>
@@ -218,10 +224,27 @@ templ KpopSeasonPage(p Page, s KpopSeasonSummary, ballots []KpopBallotSummary) {
 					<p class="hint">{ tr(ctx, "You will receive a private recovery link to edit your ballot later.") }</p>
 				</section>
 			}
-			if s.Status == "published" && p.Rooms {
+			if queue != nil {
 				<section class="panel">
+					<h2>{ tr(ctx, "Queue winning MVs in Rooms") }</h2>
 					<form method="post" action={ templ.SafeURL("/kpopmaxxing/" + s.Slug + "/queue-mvs") }>
-						<button type="submit">{ tr(ctx, "Queue winning MVs in Rooms") }</button>
+						<input type="hidden" name="form_ts" value={ queue.Form.Stamp }/>
+						<label>
+							{ tr(ctx, "Room") }
+							<select name="room">
+								for _, room := range queue.Rooms {
+									<option value={ fmt.Sprint(room.ID) }>
+										if room.Shared {
+											{ tr(ctx, room.Name) }
+										} else {
+											{ room.Name }
+										}
+									</option>
+								}
+							</select>
+						</label>
+						@captcha(queue.Form)
+						<button type="submit">{ tr(ctx, "Add to the queue") }</button>
 					</form>
 				</section>
 			}
@@ -274,9 +297,6 @@ templ KpopEditor(p Page, d KpopEditorData) {
 					<p>{ tr(ctx, "Save this link now. Anyone with it can edit this ballot.") }</p>
 					<p><code>{ d.RecoveryURL }</code></p>
 				</section>
-			}
-			if d.Saved {
-				<p class="hint" role="status">{ tr(ctx, "Saved.") }</p>
 			}
 			if d.Error != "" {
 				<p class="error" role="alert">{ d.Error }</p>

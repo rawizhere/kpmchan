@@ -14,7 +14,6 @@ import (
 	"github.com/rawizhere/pabochan/internal/kpopmaxxing"
 	"github.com/rawizhere/pabochan/internal/store"
 	"github.com/rawizhere/pabochan/internal/store/storetest"
-	"github.com/rawizhere/pabochan/internal/web/view"
 )
 
 func TestKpopmaxxingSnapshotArtifactAndETag(t *testing.T) {
@@ -82,24 +81,6 @@ func TestKpopmaxxingSnapshotArtifactAndETag(t *testing.T) {
 	}
 	if rec304.Code != http.StatusNotModified {
 		t.Fatalf("status = %d, want 304", rec304.Code)
-	}
-}
-
-func TestKpopmaxxingFilterDetails(t *testing.T) {
-	sc := kpopmaxxing.Build2026Schema()
-	ballots, cat := kpopmaxxing.GenerateSyntheticBallots(sc, 6, 7)
-	wrapped, err := kpopmaxxing.ComputeWrapped(sc, ballots, cat, kpopmaxxing.CurationConfig{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	details := kpopmaxxing.BuildDetails(sc, wrapped)
-	filtered := filterDetails(details, view.KpopDetailsFilter{Artist: "no-such-artist-xyz"})
-	for _, g := range filtered.Groups {
-		for _, nm := range g.Nominations {
-			if len(nm.Top) != 0 {
-				t.Fatalf("expected 0 entries for impossible artist filter, got %d", len(nm.Top))
-			}
-		}
 	}
 }
 
@@ -193,7 +174,7 @@ func TestSeasonPublication(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.CreateBallot(ctx, store.KpopBallot{SeasonID: id, PublicID: b.ID, State: data, EditSecretHash: []byte("test")}); err != nil {
+		if _, err := db.CreateBallot(ctx, store.KpopBallot{SeasonID: id, PublicID: b.ID, State: data, EditSecretHash: []byte("test")}, func(store.KpopSeason) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
 	}

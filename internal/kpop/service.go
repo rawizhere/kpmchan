@@ -380,7 +380,7 @@ func (s *Service) discoverViaMusicBrainz(ctx context.Context, a Artist) (EnrichR
 	}
 	mb, err := s.musicbrainz.LookupArtist(ctx, mbid)
 	if err != nil {
-		return EnrichResult{ArtistID: a.ID, MusicBrainzID: mbid, Source: SourceMusicBrainz}, mbid != a.MusicBrainzID, err
+		return EnrichResult{}, false, err
 	}
 	return EnrichResult{
 		ArtistID:      a.ID,

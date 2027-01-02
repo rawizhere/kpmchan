@@ -75,9 +75,9 @@ Backups keep all of this until the copy itself is removed.
 
 ## Kpopmaxxing
 
-Turn the section on in the admin panel, under Kpopmaxxing. A season starts as a draft: copy an earlier one or build its nominations, open it for ballots, close it, then freeze and publish the results. `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET` turn on song matches, and `SPOTIFY_REFRESH_TOKEN` lets the site fill a playlist.
+Turn the section on in the admin panel, under Kpopmaxxing. A season starts as a draft: copy an earlier one or build its nominations, open it for ballots, close it, then freeze and publish the results. Publishing shows the frozen results as they are; unfreeze a closed season to count it again. `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET` turn on song matches, and `SPOTIFY_REFRESH_TOKEN` lets the site fill a playlist.
 
-The 2026 season comes from the older standalone app. Export it there with `scripts/export-kpop-2026.py`, which explains how to run it, then import the folder. A second import adds only what is missing and counts the results again.
+The 2026 season comes from the older standalone app. Export it there with `scripts/export-kpop-2026.py`, which explains how to run it, then import the folder. A second import adds only what is missing and counts the results again. Restart a running site after an import, so that it reads the new catalog.
 
 ```sh
 docker compose run --rm -v /path/to/export:/import:ro app kpop-import-2026 /import/season.json /import/files

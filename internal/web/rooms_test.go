@@ -2,14 +2,20 @@ package web_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/rawizhere/pabochan/internal/awards"
 	"github.com/rawizhere/pabochan/internal/board"
+	"github.com/rawizhere/pabochan/internal/kpopmaxxing"
+	"github.com/rawizhere/pabochan/internal/store"
 	"github.com/rawizhere/pabochan/internal/store/storetest"
 	"github.com/rawizhere/pabochan/internal/web/view"
 )
@@ -175,5 +181,55 @@ func TestRefusedVideosNeverReachYouTube(t *testing.T) {
 	setPosting(true)
 	if status, a := guest.post(fmt.Sprintf("/rooms/%d/videos", ordinary), nil, "link", link("eeeeeeeeeee")); status != http.StatusCreated {
 		t.Fatal(status, a)
+	}
+}
+
+func TestWinningVideosGoToARoom(t *testing.T) {
+	settings := storetest.Relaxed()
+	settings.Rooms, settings.Kpopmaxxing = true, true
+	s := newSite(t, settings)
+	ctx := t.Context()
+	if _, err := s.store.UpsertKpopMV(ctx, store.KpopMV{Day: time.Now().UTC(), Artist: "Artist", Kind: "mv", Title: "Song", YouTube: "https://youtu.be/wwwwwwwwwww"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.kpop.Reload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	schema, err := json.Marshal(kpopmaxxing.Build2026Schema())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.store.CreateSeason(ctx, store.KpopSeason{Slug: "test", Status: "closed", Schema: schema})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.store.CreateBallot(ctx, store.KpopBallot{
+		SeasonID: id, PublicID: "one", EditSecretHash: []byte("one"),
+		State: json.RawMessage(`{"texts":{"avatar-cap":"nick","mvs-1-artist":"Artist","mvs-1-name":"Song"}}`),
+	}, func(store.KpopSeason) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	se, err := s.store.SeasonByID(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := awards.Save(ctx, s.store, s.kpop, se, true); err != nil {
+		t.Fatal(err)
+	}
+
+	b := s.browser()
+	status, room := b.post("/rooms/", nil, "subject", "s", "link", "https://youtu.be/aaaaaaaaaaa", "max_seconds", "600")
+	if status != http.StatusCreated {
+		t.Fatalf("open a room: %d %+v", status, room)
+	}
+	if p := b.get("/kpopmaxxing/test"); !strings.Contains(p.body, `action="/kpopmaxxing/test/queue-mvs"`) {
+		t.Fatal("no form to queue the videos", p.status)
+	}
+	if p := b.form("/kpopmaxxing/test/queue-mvs", "room", strconv.FormatInt(room.ID, 10)); p.status != http.StatusOK {
+		t.Fatalf("queue the videos: %d", p.status)
+	}
+	queue, err := s.store.RoomVideos(ctx, room.ID)
+	if err != nil || !slices.ContainsFunc(queue, func(v board.Video) bool { return v.Video == "wwwwwwwwwww" }) {
+		t.Fatalf("queue %+v, %v", queue, err)
 	}
 }

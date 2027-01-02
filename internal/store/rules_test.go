@@ -56,6 +56,7 @@ var pastTx = map[string]string{
 	"SaveWidget":                 "only the bot reads it",
 	"StartReleaseCheck":          "pages read the status on every view",
 	"FinishReleaseCheck":         "pages read the status on every view",
+	"CreateBallot":               "an empty ballot is on no page",
 	"StartSyncRun":               "sync status is read uncached",
 	"FinishSyncRun":              "sync status is read uncached",
 	"UpsertKpopTrack":            "catalog tables are not on cached board pages",

@@ -7,10 +7,11 @@ function setStatus(el, state, text) {
   el.textContent = text;
 }
 
-function collectState(form) {
+// collectState reads the whole ballot for the poster. A save leaves out the fields that are closed for editing.
+function collectState(form, editable = false) {
   const state = {};
   for (const field of form.elements) {
-    if (!field.name || field.disabled || field.type === 'file' || field.type === 'submit' || field.type === 'button') continue;
+    if (!field.name || (editable && field.disabled) || field.type === 'file' || field.type === 'submit' || field.type === 'button') continue;
     if (field.type === 'checkbox') {
       state[field.name] = field.checked ? '1' : '';
     } else if (field.type === 'radio') {
@@ -23,7 +24,7 @@ function collectState(form) {
 }
 
 function buildPayload(form, version) {
-  return { version, fields: collectState(form) };
+  return { version, fields: collectState(form, true) };
 }
 
 function slotKeyFromInput(input) {
@@ -241,8 +242,28 @@ async function initEditor() {
     if (isUpload) uploadedSlots.add(slot);
   }
 
+  let inflight = Promise.resolve();
+  function enqueue(job) { // writes go one at a time, each with the version that the last one returned
+    inflight = inflight.then(job);
+    return inflight;
+  }
+
+  function setConflict() {
+    conflicted = true;
+    setStatus(
+      statusEl,
+      'conflict',
+      tr('Бюллетень изменён в другой вкладке. Обновите страницу.', 'This ballot was updated elsewhere. Reload the page.', '다른 탭에서 투표가 수정되었습니다. 페이지를 새로고침하세요.'),
+    );
+  }
+
+  function adoptVersion(data) {
+    version = data.version;
+    form.dataset.version = String(version);
+  }
+
   async function clearPreviewImage(slot, customUrl) {
-    if (!slot) return;
+    if (!slot || conflicted) return;
     delete assets[slot];
     delete assets[`${slot}-img`];
     uploadedSlots.delete(slot);
@@ -258,11 +279,16 @@ async function initEditor() {
     redrawPoster();
     const deleteUrl = customUrl || `${baseUrl}/file/${encodeURIComponent(slot)}`;
     try {
-      const res = await fetch(deleteUrl, { method: 'DELETE' });
+      const res = await fetch(`${deleteUrl}?version=${version}`, { method: 'DELETE' });
+      if (res.status === 409) {
+        setConflict();
+        return;
+      }
       if (!res.ok) {
         setStatus(statusEl, 'error', tr('Не удалось удалить изображение.', 'Failed to clear image.', '이미지를 제거하지 못했습니다.'));
         return;
       }
+      adoptVersion(await res.json());
       setStatus(statusEl, 'saved', tr('Изображение убрано.', 'Image cleared.', '이미지가 제거되었습니다.'));
     } catch {
       setStatus(statusEl, 'error', tr('Ошибка сети при удалении изображения.', 'Network error clearing image.', '이미지 제거 중 네트워크 오류가 발생했습니다.'));
@@ -403,25 +429,30 @@ async function initEditor() {
   }
 
   async function uploadSlotFile(slot, file, customUrl) {
-    if (!file || !slot) return;
+    if (!file || !slot || conflicted) return;
     const uploadUrl = customUrl || `${baseUrl}/file/${encodeURIComponent(slot)}`;
     const body = new FormData();
     body.append('file', file);
+    body.append('version', String(version));
     setStatus(statusEl, 'saving', tr('Загрузка изображения...', 'Uploading image...', '이미지 업로드 중...'));
     try {
       const res = await fetch(uploadUrl, { method: 'POST', body });
+      if (res.status === 409) {
+        setConflict();
+        return;
+      }
       if (!res.ok) {
         setStatus(statusEl, 'error', tr('Не удалось загрузить файл.', 'Image upload failed.', '이미지 업로드에 실패했습니다.'));
         return;
       }
-      const data = await res.json().catch(() => ({}));
-      const previewUrl = data.url || URL.createObjectURL(file);
-      const img = await loadImage(previewUrl);
+      const data = await res.json();
+      adoptVersion(data);
+      const img = await loadImage(data.url);
       if (img) {
         assets[slot] = img;
         assets[`${slot}-img`] = img;
       }
-      setPreviewImage(slot, previewUrl, true);
+      setPreviewImage(slot, data.url, true);
       redrawPoster();
       setStatus(statusEl, 'saved', tr('Изображение загружено.', 'Image uploaded.', '이미지가 업로드되었습니다.'));
     } catch {
@@ -429,11 +460,7 @@ async function initEditor() {
     }
   }
 
-  let inflight = Promise.resolve();
-  function saveNow() {
-    inflight = inflight.then(save);
-    return inflight;
-  }
+  const saveNow = () => enqueue(save);
 
   async function save() {
     if (!dirty || conflicted || !saveUrl) return;
@@ -447,25 +474,14 @@ async function initEditor() {
         body: JSON.stringify(sending),
       });
       if (res.status === 409) {
-        conflicted = true;
-        setStatus(
-          statusEl,
-          'conflict',
-          tr('Бюллетень изменён в другой вкладке. Обновите страницу.', 'This ballot was updated elsewhere. Reload the page.', '다른 탭에서 투표가 수정되었습니다. 페이지를 새로고침하세요.'),
-        );
+        setConflict();
         return;
       }
       if (!res.ok) {
         setStatus(statusEl, 'error', tr('Ошибка сохранения. Попробуйте снова.', 'Save failed. Please try again.', '저장에 실패했습니다. 다시 시도하세요.'));
         return;
       }
-      const data = await res.json().catch(() => ({}));
-      if (typeof data.version === 'number') {
-        version = data.version;
-        form.dataset.version = String(version);
-      } else {
-        version += 1;
-      }
+      adoptVersion(await res.json());
       if (sentGen === editGen) {
         dirty = false;
         setStatus(statusEl, 'saved', tr('Сохранено.', 'Saved.', '저장되었습니다.'));
@@ -513,7 +529,7 @@ async function initEditor() {
   for (const input of root.querySelectorAll('input[type="file"][data-slot]')) {
     input.addEventListener('change', () => {
       const file = input.files?.[0];
-      if (file) uploadSlotFile(input.dataset.slot, file, input.dataset.uploadUrl);
+      if (file) enqueue(() => uploadSlotFile(input.dataset.slot, file, input.dataset.uploadUrl));
     });
   }
 
@@ -536,7 +552,7 @@ async function initEditor() {
       frame.classList.remove('is-dragover');
       const file = [...(ev.dataTransfer?.files || [])].find((f) => f.type.startsWith('image/'));
       const fileInput = frame.querySelector('input[type="file"][data-slot]');
-      if (file) uploadSlotFile(slot, file, fileInput?.dataset.uploadUrl);
+      if (file) enqueue(() => uploadSlotFile(slot, file, fileInput?.dataset.uploadUrl));
     });
   }
 
@@ -544,7 +560,7 @@ async function initEditor() {
     btn.addEventListener('click', (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
-      clearPreviewImage(btn.dataset.clearSlot, btn.dataset.clearUrl);
+      enqueue(() => clearPreviewImage(btn.dataset.clearSlot, btn.dataset.clearUrl));
     });
   }
 
@@ -588,12 +604,7 @@ async function initEditor() {
       body.append('version', String(exportVersion));
       const res = await fetch(posterUrl, { method: 'POST', body });
       if (res.status === 409) {
-        conflicted = true;
-        setStatus(
-          statusEl,
-          'conflict',
-          tr('Бюллетень изменён в другой вкладке. Обновите страницу.', 'This ballot was updated elsewhere. Reload the page.', '다른 탭에서 투표가 수정되었습니다. 페이지를 새로고침하세요.'),
-        );
+        setConflict();
         return;
       }
       if (!res.ok) {

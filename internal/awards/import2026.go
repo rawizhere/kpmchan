@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/rawizhere/pabochan/internal/board"
@@ -56,6 +57,10 @@ func Import2026(ctx context.Context, db *store.Store, library *media.Library, in
 		if err := db.SetSeasonStatus(ctx, se.ID, "closed"); err != nil {
 			return err
 		}
+	}
+	if se.PublicResults() && added == 0 && len(im.saved) == 0 {
+		slog.InfoContext(ctx, "kpop 2026 import: nothing to add")
+		return nil
 	}
 	rev, err := Save(ctx, db, kpop.NewService(kpop.NewStoreAdapter(db, library), kpop.ServiceOptions{}), se, true)
 	if err != nil {
@@ -145,19 +150,39 @@ func (im *importer) pictureID(ctx context.Context, name string) (*int64, error) 
 	return &f.id, nil
 }
 
+// addPicture gives a catalog entry that an earlier import or staff made the picture it lacks.
+func addPicture(ctx context.Context, im *importer, have **int64, name string, save func() error) (err error) {
+	if *have != nil {
+		return nil
+	}
+	if *have, err = im.pictureID(ctx, name); err != nil || *have == nil {
+		return err
+	}
+	return save()
+}
+
 func (im *importer) agencies(ctx context.Context, rows []kpopmaxxing.LegacyAgency) (map[string]int64, error) {
 	have, err := im.db.ListKpopAgencies(ctx)
 	if err != nil {
 		return nil, err
 	}
-	ids, manual := make(map[string]int64), make(map[string]bool)
+	ids, known := make(map[string]int64), make(map[string]store.KpopAgency)
 	for _, a := range have {
-		ids[a.Slug], manual[a.Slug] = a.ID, a.ManualOverride
+		ids[a.Slug] = a.ID
+		if a.ManualOverride {
+			known[a.Slug] = a
+		}
 	}
 	for _, holding := range []bool{true, false} { // holdings first, their labels point at them
 		for _, a := range rows {
 			slug := kpop.Normalize(a.Name)
-			if (a.Holding == "") != holding || manual[slug] {
+			if (a.Holding == "") != holding {
+				continue
+			}
+			if row, ok := known[slug]; ok {
+				if err := addPicture(ctx, im, &row.LogoFileID, a.Logo, func() error { return im.db.EditKpopAgency(ctx, row) }); err != nil {
+					return nil, err
+				}
 				continue
 			}
 			row := store.KpopAgency{Slug: slug, Name: a.Name, ManualOverride: true}
@@ -181,9 +206,11 @@ func (im *importer) groups(ctx context.Context, rows []kpopmaxxing.LegacyArtist,
 	if err != nil {
 		return err
 	}
-	manual := make(map[int64]bool)
+	known := make(map[int64]store.KpopArtist)
 	for _, a := range have {
-		manual[a.ID] = a.ManualOverride
+		if a.ManualOverride {
+			known[a.ID] = a
+		}
 		if key := kpop.Normalize(a.Name); im.artists[key] == 0 || a.Slug != nil {
 			im.artists[key] = a.ID
 		}
@@ -200,7 +227,11 @@ func (im *importer) groups(ctx context.Context, rows []kpopmaxxing.LegacyArtist,
 				continue
 			}
 			id := cmp.Or(im.artists[a.Slug], im.artists[kpop.Normalize(a.Name)])
-			if !manual[id] {
+			if row, ok := known[id]; ok {
+				if err := addPicture(ctx, im, &row.PhotoFileID, a.Photo, func() error { return im.db.EditKpopArtist(ctx, row) }); err != nil {
+					return err
+				}
+			} else {
 				row := store.KpopArtist{
 					ID: id, Name: a.Name, NameKO: a.NameKO, Fandom: a.Fandom, DebutDate: a.Debut, DisbandedDate: a.Disbanded,
 					CompanyRaw: a.Agency, Source: source2026, ManualOverride: true,
@@ -209,7 +240,7 @@ func (im *importer) groups(ctx context.Context, rows []kpopmaxxing.LegacyArtist,
 					row.Slug = &a.Slug
 				}
 				if parent := im.artists[a.Parent]; parent != 0 && !main {
-					row.ParentArtistID, row.Kind = &parent, "unit"
+					row.ParentArtistID, row.Kind = &parent, "subunit"
 				}
 				if agency := agencies[kpop.Normalize(a.Agency)]; agency != 0 {
 					row.AgencyIDs = []int64{agency}
@@ -238,12 +269,17 @@ func (im *importer) idols(ctx context.Context, rows []kpopmaxxing.LegacyIdol) er
 	if err != nil {
 		return err
 	}
-	manual := make(map[string]bool)
+	known := make(map[string]store.KpopIdol)
 	for _, i := range have {
-		manual[i.Slug] = i.ManualOverride
+		if i.ManualOverride {
+			known[i.Slug] = i
+		}
 	}
 	for _, i := range rows {
-		if manual[i.Slug] {
+		if row, ok := known[i.Slug]; ok {
+			if err := addPicture(ctx, im, &row.PhotoFileID, i.Photo, func() error { return im.db.EditKpopIdol(ctx, row) }); err != nil {
+				return err
+			}
 			continue
 		}
 		profile, err := json.Marshal(kpop.IdolProfile{
@@ -278,12 +314,21 @@ func (im *importer) mvs(ctx context.Context, rows []kpopmaxxing.LegacyMV) error 
 		return err
 	}
 	type video struct{ youtube, title string } // one video can hold two songs
-	known := make(map[video]bool)
+	known := make(map[video]store.KpopMV)
 	for _, mv := range have {
-		known[video{mv.YouTube, mv.Title}] = mv.PostID == nil
+		if mv.PostID == nil {
+			known[video{mv.YouTube, mv.Title}] = mv
+		}
 	}
 	for _, mv := range rows {
-		if known[video{mv.YouTube, mv.Title}] {
+		if row, ok := known[video{mv.YouTube, mv.Title}]; ok {
+			save := func() error {
+				_, err := im.db.UpsertKpopMV(ctx, row)
+				return err
+			}
+			if err := addPicture(ctx, im, &row.MVCoverFileID, mv.Cover, save); err != nil {
+				return err
+			}
 			continue
 		}
 		// The old data has no dates, so its videos are filed under the start of the season's year.
@@ -354,12 +399,18 @@ func (im *importer) ballots(ctx context.Context, se store.KpopSeason, forms []kp
 		if err != nil {
 			return added, err
 		}
+		if row.DeletedAt != nil {
+			continue
+		}
 		if err := im.ballotFiles(ctx, row, form); err != nil {
 			return added, err
 		}
 	}
 	return added, nil
 }
+
+// anySeason allows writes that a closed season refuses to visitors.
+func anySeason(store.KpopSeason) error { return nil }
 
 func (im *importer) addBallot(ctx context.Context, se store.KpopSeason, form kpopmaxxing.LegacyForm, b kpopmaxxing.Ballot) (store.KpopBallot, error) {
 	state, err := json.Marshal(b.State)
@@ -379,7 +430,7 @@ func (im *importer) addBallot(ctx context.Context, se store.KpopSeason, form kpo
 		SeasonID: se.ID, PublicID: b.ID, EditSecretHash: secretHash, LegacyID: &form.ID, AuthorNick: nick,
 		State: state, StateHash: kpopmaxxing.StateHash(b.State), Excluded: b.Excluded,
 		CreatedAt: unixTime(form.Created), UpdatedAt: unixTime(form.Updated),
-	})
+	}, anySeason)
 }
 
 func (im *importer) ballotFiles(ctx context.Context, row store.KpopBallot, form kpopmaxxing.LegacyForm) error {
@@ -391,8 +442,9 @@ func (im *importer) ballotFiles(ctx context.Context, row store.KpopBallot, form 
 	for _, f := range have {
 		stored[f.Slot] = true
 	}
-	w := store.BallotWrite{ID: row.ID, Allow: func(store.KpopSeason) error { return nil }}
-	for slot, name := range form.Images {
+	w := store.BallotWrite{ID: row.ID, Allow: anySeason}
+	for field, name := range form.Images {
+		slot := strings.TrimSuffix(field, "-img")
 		if stored[slot] {
 			continue
 		}

@@ -173,14 +173,40 @@ func TestWrappedParity(t *testing.T) {
 			t.Fatalf("Charlie closest peer = %q, want Alice", p.ClosestPeer)
 		}
 	}
+}
 
-	mutated := CloneSchema(schema, schema.Slug)
-	mutated.Categories[0].Nominations[0].AnswerType = AnswerTypeText
-	if err := CanMutate(schema, mutated, StatusOpen, map[string]bool{"albums": true}); err == nil {
-		t.Fatalf("expected CanMutate to reject answer_type change on answered slug")
+func TestAnswersLockNominations(t *testing.T) {
+	sc := Build2026Schema()
+	n := &sc.Categories[0].Nominations[0]
+	n.Slug, n.SlotsCount, n.AnswerType = "test", 3, AnswerTypeIdol
+	edit := func(change func(*Nomination)) SeasonSchema {
+		next := CloneSchema(sc, sc.Slug)
+		change(&next.Categories[0].Nominations[0])
+		return next
 	}
-	if err := CanMutate(schema, schema, StatusPublished, nil); err == nil {
-		t.Fatalf("expected CanMutate to reject edit in published status")
+	for name, c := range map[string]struct {
+		next     SeasonSchema
+		answered []string
+		ok       bool
+	}{
+		"title":                 {edit(func(n *Nomination) { n.Title.En = "New" }), []string{"test-3-cap"}, true},
+		"more slots":            {edit(func(n *Nomination) { n.SlotsCount = 4 }), []string{"test-3-cap"}, true},
+		"drop an empty slot":    {edit(func(n *Nomination) { n.SlotsCount = 2 }), []string{"test-1-cap"}, true},
+		"drop an answered slot": {edit(func(n *Nomination) { n.SlotsCount = 2 }), []string{"test-3-cap"}, false},
+		"drop a picture":        {edit(func(n *Nomination) { n.SlotsCount = 2 }), []string{"test-3"}, false},
+		"one slot":              {edit(func(n *Nomination) { n.SlotsCount = 1 }), []string{"test-1-cap"}, false},
+		"answer type":           {edit(func(n *Nomination) { n.AnswerType = AnswerTypeArtist }), []string{"test-1-cap"}, false},
+		"slug":                  {edit(func(n *Nomination) { n.Slug = "other" }), []string{"test-1-cap"}, false},
+		"slug without answers":  {edit(func(n *Nomination) { n.Slug = "other" }), nil, true},
+	} {
+		for _, status := range []SeasonStatus{StatusDraft, StatusOpen, StatusClosed} {
+			if err := CanMutate(sc, c.next, status, c.answered); (err == nil) != c.ok {
+				t.Errorf("%s, %s: %v", status, name, err)
+			}
+		}
+	}
+	if err := CanMutate(sc, sc, StatusPublished, nil); err == nil {
+		t.Error("public results changed")
 	}
 }
 

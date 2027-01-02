@@ -158,7 +158,7 @@ func Build2026Schema() SeasonSchema {
 			{Slug: "bubblegum", Name: LocalizedText{En: "Bubblegum", Ru: "Бабблгам", Ko: "버블검"}, BG: "#FFD3EA", BG2: "#FFE7F4", Card: "#FFFFFF", Card2: "#FFE1F0", FG: "#3D0F2E", Muted: "#8A4A72", Acc: "#FF3D9A", Acc2: "#8A4DFF", Border: "#FFFFFF", Shade: "rgba(61,15,46,.7)", Light: true},
 			{Slug: "gold", Name: LocalizedText{En: "Black Gold", Ru: "Чёрное золото", Ko: "블랙 골드"}, BG: "#0B0B0A", BG2: "#16130D", Card: "#17150F", Card2: "#25211A", FG: "#F5E9CC", Muted: "#BFAE88", Acc: "#D4AF37", Acc2: "#F7E7A1", Border: "rgba(212,175,55,.7)", Shade: "rgba(5,4,2,.75)"},
 		},
-		Music: MusicConfig{Enabled: true, TopLimit: 100},
+		Music: MusicConfig{TopLimit: 100},
 		Categories: []Category{
 			{
 				Slug: "releases",

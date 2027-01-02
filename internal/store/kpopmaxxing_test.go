@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -28,12 +29,15 @@ func TestBallotWriteIsAllOrNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := s.CreateBallot(ctx, store.KpopBallot{SeasonID: seasonID, PublicID: "atomic", EditSecretHash: []byte("h")})
+	b, err := s.CreateBallot(ctx, store.KpopBallot{SeasonID: seasonID, PublicID: "atomic", EditSecretHash: []byte("h")}, anySeason)
 	if err != nil {
 		t.Fatal(err)
 	}
 	old, fresh := saveFile(t, s, "atomic-old"), saveFile(t, s, "atomic-new")
 	if err := putFile(ctx, s, b.ID, "avatar", old, "old"); err != nil {
+		t.Fatal(err)
+	}
+	if b, err = s.BallotByPublicID(ctx, b.PublicID); err != nil {
 		t.Fatal(err)
 	}
 	actor := []byte("banned-actor")
@@ -145,7 +149,7 @@ func TestBallotCASAndCascade(t *testing.T) {
 		AuthorNick:     "anon",
 		State:          state1,
 		StateHash:      hash1[:],
-	})
+	}, anySeason)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,15 +173,28 @@ func TestBallotCASAndCascade(t *testing.T) {
 		t.Fatalf("expected ErrBallotConflict, got %v", err)
 	}
 
-	keys, err := s.AnsweredTextKeys(ctx, seasonID)
-	if err != nil || len(keys) != 2 || keys[0] != "aoty-cap" || keys[1] != "soty-cap" {
-		t.Fatalf("answered text keys: %v %v", keys, err)
-	}
-
 	fID := saveFile(t, s, "ballot-img")
 	if err := putFile(ctx, s, b.ID, "avatar", fID, "https://example.com/a.jpg"); err != nil {
 		t.Fatal(err)
 	}
+	se, err := s.SeasonByID(ctx, seasonID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit := func(_ store.KpopSeason, answered []string) (json.RawMessage, error) {
+		slices.Sort(answered)
+		if want := []string{"aoty-cap", "avatar", "soty-cap"}; !slices.Equal(answered, want) {
+			t.Errorf("answered %v, want %v", answered, want)
+		}
+		return json.RawMessage(`{}`), nil
+	}
+	if err := s.UpdateSeasonSchema(ctx, seasonID, se.SchemaRev, edit); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateSeasonSchema(ctx, seasonID, se.SchemaRev, edit); !errors.Is(err, store.ErrSeasonChanged) {
+		t.Fatalf("a stale editor saved over a newer revision: %v", err)
+	}
+
 	sqlExec(t, dsn, `DELETE FROM kpop_ballots WHERE id = $1`, b.ID)
 	sqlExec(t, dsn, fmt.Sprintf(`DO $$ BEGIN IF EXISTS (SELECT 1 FROM kpop_ballot_files WHERE ballot_id = %d) THEN RAISE EXCEPTION 'orphan ballot file'; END IF; END $$`, b.ID))
 }
@@ -207,7 +224,7 @@ func TestDropUnusedFilesProtectsKpopRefs(t *testing.T) {
 		SeasonID:       seasonID,
 		PublicID:       "gc-pub",
 		EditSecretHash: []byte("hash"),
-	})
+	}, anySeason)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,23 +264,6 @@ func TestDropUnusedFilesProtectsKpopRefs(t *testing.T) {
 	}
 }
 
-func TestSaveKpopSettings(t *testing.T) {
-	s := storetest.New(t, storetest.Relaxed())
-	want := board.KpopSettings{
-		Kpopmaxxing:     true,
-		KpopmaxxingHome: true,
-		KpopSyncEnabled: true,
-		KpopSyncHours:   12,
-		KpopPlaysHours:  48,
-	}
-	if err := s.SaveKpopSettings(ctx, storetest.Admin, want); err != nil {
-		t.Fatal(err)
-	}
-	if got := s.Settings().KpopSettings; got != want {
-		t.Fatalf("got %+v, want %+v", got, want)
-	}
-}
-
 func TestFreezeLocksModeration(t *testing.T) {
 	db := storetest.New(t, storetest.Relaxed())
 	id, err := db.CreateSeason(ctx, store.KpopSeason{Slug: "test", Status: "closed"})
@@ -274,7 +274,7 @@ func TestFreezeLocksModeration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := db.CreateBallot(ctx, store.KpopBallot{SeasonID: id, PublicID: "one", EditSecretHash: []byte("test")})
+	b, err := db.CreateBallot(ctx, store.KpopBallot{SeasonID: id, PublicID: "one", EditSecretHash: []byte("test")}, anySeason)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,17 +301,45 @@ func TestFreezeLocksModeration(t *testing.T) {
 	}
 }
 
-func TestSeasonTransitions(t *testing.T) {
-	for _, from := range []string{"draft", "open", "closed", "published", "archived"} {
-		for _, to := range []string{"draft", "open", "closed", "published", "archived", "unknown"} {
-			allowed := to == "draft" || to == "open" || to == "closed"
-			if from == "published" || from == "archived" {
-				allowed = to == "archived"
-			}
-			if (store.KpopSeason{Status: from}).CanSetStatus(to) != allowed {
-				t.Errorf("%s to %s", from, to)
-			}
+func TestFrozenResultsArePublished(t *testing.T) {
+	db := storetest.New(t, storetest.Relaxed())
+	id, err := db.CreateSeason(ctx, store.KpopSeason{Slug: "test", Status: "closed"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	builds := 0
+	save := func(publish bool) {
+		t.Helper()
+		se, err := db.SeasonByID(ctx, id)
+		if err != nil {
+			t.Fatal(err)
 		}
+		if _, err := db.SaveSeasonSnapshot(ctx, se, publish, func(store.SeasonInputs) (store.KpopSeasonSnapshot, error) {
+			builds++
+			empty := json.RawMessage(`{}`)
+			return store.KpopSeasonSnapshot{SchemaJSON: empty, LayoutJSON: empty, WrappedJSON: empty, CuesJSON: empty, DetailsJSON: json.RawMessage(fmt.Sprintf(`{"build":%d}`, builds))}, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(false)
+	if err := db.SetSeasonStatus(ctx, id, "open"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SeasonSnapshot(ctx, id); !errors.Is(err, board.ErrNotFound) {
+		t.Fatalf("an open season kept its frozen results: %v", err)
+	}
+	if err := db.SetSeasonStatus(ctx, id, "closed"); err != nil {
+		t.Fatal(err)
+	}
+	save(false)
+	save(true)
+	sn, err := db.SeasonSnapshot(ctx, id)
+	if err != nil || builds != 2 || string(sn.DetailsJSON) != `{"build": 2}` {
+		t.Fatalf("published %s after %d builds, %v", sn.DetailsJSON, builds, err)
+	}
+	if se, err := db.SeasonByID(ctx, id); err != nil || se.Status != "published" {
+		t.Fatalf("status %q, %v", se.Status, err)
 	}
 }
 

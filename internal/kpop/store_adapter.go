@@ -2,7 +2,6 @@ package kpop
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -10,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rawizhere/pabochan/internal/board"
 	"github.com/rawizhere/pabochan/internal/kpopmaxxing"
 	"github.com/rawizhere/pabochan/internal/media"
 	"github.com/rawizhere/pabochan/internal/store"
@@ -153,15 +153,20 @@ func (a *StoreAdapter) LoadCatalog(ctx context.Context) (Snapshot, error) {
 		if artistName == "" && artistID != 0 {
 			artistName = artistNames[artistID]
 		}
+		video := videoID(r.YouTube)
+		thumb := mediaURL(r.MVCoverFileID)
+		if thumb == "" && video != "" {
+			thumb = "/posts/player/youtube/" + video + "/cover"
+		}
 		mvs = append(mvs, MV{
 			ID:        r.ID,
-			YouTubeID: r.YouTube,
+			YouTubeID: video,
 			ArtistID:  artistID,
 			Artist:    artistName,
 			Title:     r.Title,
 			Aliases:   r.MVAliases,
 			Released:  r.Day.Format(time.DateOnly),
-			Thumb:     cmp.Or(mediaURL(r.MVCoverFileID), "/posts/player/youtube/"+r.YouTube+"/cover"),
+			Thumb:     thumb,
 		})
 	}
 
@@ -191,6 +196,17 @@ func (a *StoreAdapter) LoadCatalog(ctx context.Context) (Snapshot, error) {
 		MVs:      mvs,
 		Tracks:   tracks,
 	}, nil
+}
+
+// videoID reads the full links of the release calendar and the bare ids of staff and the importer. A link to a playlist has none.
+func videoID(link string) string {
+	if board.ValidPlayerID("youtube", link) {
+		return link
+	}
+	if p := board.MediaPreview(link); p.Kind == "youtube" {
+		return p.ID
+	}
+	return ""
 }
 
 func (a *StoreAdapter) GetArtistsByIDs(ctx context.Context, ids []int64) ([]Artist, error) {
@@ -499,6 +515,13 @@ func (c *CatalogAdapter) PhotoFor(name string) string {
 }
 
 // IdolPhoto takes the name as scoring writes it, "Karina (aespa)" or a soloist's stage name.
+func (c *CatalogAdapter) ReleaseCover(artist, name string) string {
+	if mv, ok := MatchSong(c.cat, artist, name); ok {
+		return mv.Thumb
+	}
+	return ""
+}
+
 func (c *CatalogAdapter) IdolPhoto(fullName string) string {
 	if c == nil || c.cat == nil {
 		return ""

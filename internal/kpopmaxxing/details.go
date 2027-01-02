@@ -1,6 +1,9 @@
 package kpopmaxxing
 
-import "sort"
+import (
+	"cmp"
+	"sort"
+)
 
 type DetailsNomination struct {
 	Slug        string        `json:"slug"`
@@ -96,14 +99,17 @@ func LocalizeDetails(s SeasonSchema, d DetailsView, lang string) DetailsView {
 	return out
 }
 
-func BuildDetails(_ SeasonSchema, w WrappedResult) DetailsView {
+func BuildDetails(s SeasonSchema, w WrappedResult) DetailsView {
+	categories := make(map[string]string)
+	for _, cat := range s.Categories {
+		for _, n := range cat.Nominations {
+			categories[n.Slug] = cat.Slug
+		}
+	}
 	groupOrder := make([]string, 0)
 	groupMap := make(map[string]*DetailsGroup)
 	for _, nm := range w.Nominations {
-		key := nm.DetailsGroup
-		if key == "" {
-			key = nm.Category
-		}
+		key := cmp.Or(nm.DetailsGroup, categories[nm.Slug])
 		g := groupMap[key]
 		if g == nil {
 			g = &DetailsGroup{Key: key, Title: key}

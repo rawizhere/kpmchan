@@ -57,11 +57,6 @@ Use a custom slide only when a nomination or gag (billboard, passport, notebook,
 ```js
 import { tr } from '../../../../ui.js';
 
-export const id = 'passport';
-export const mood = 'warm';
-export const durationMs = 8000;
-export const subCuesMs = [2600, 5300];
-
 export function render(ctx, payload) {
   const root = document.createElement('section');
   root.className = 'slide-custom slide-passport';
@@ -85,10 +80,9 @@ export function render(ctx, payload) {
 ```
 
 Contract details:
-- `id`: matches the slide `id` in `SlidesConfig`.
-- `mood`: one of `hype`, `warm`, `somber`, `climax`.
-- `durationMs`: positive integer milliseconds (`>= 500`, `BuildCues` floors durations at 500 ms).
-- `subCuesMs`: optional array of relative millisecond offsets strictly between `0` and `durationMs`.
+- The title, mood and seconds come from the slide's row on the staff Wrapped screen. The player and `cues.json` both read them from there, so a module exports only `render`.
+- `ctx.slide.duration_ms`: how long the slide stays, at least 1000.
+- `ctx.subCues`: millisecond offsets of the reveals, the same ones as `sub_cues` in `cues.json`. Time the animations to them.
 - `render(ctx, payload)`: builds DOM nodes directly and renders into `ctx` without mutating global player state.
 
 Keep any custom slide styles in an external `.css` file loaded by the page, never inside the JS module.

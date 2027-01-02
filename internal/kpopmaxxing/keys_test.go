@@ -79,15 +79,6 @@ func TestAnswerKeysProperty(t *testing.T) {
 		if got := CountFilled(items, texts); got != done {
 			t.Fatalf("case %d: filled %d, want %d", i, got, done)
 		}
-		answered := ResolveAnsweredSlugs(sc, []string{sc.Categories[0].Nominations[0].Slug + "-nope"})
-		for f := range fields {
-			if f != "avatar-cap" && f != "theme" && len(ResolveAnsweredSlugs(sc, []string{f})) != 1 {
-				t.Fatalf("case %d: accepted field %s names no nomination", i, f)
-			}
-		}
-		if len(answered) != 0 {
-			t.Fatalf("case %d: unknown key resolved", i)
-		}
 	}
 }
 

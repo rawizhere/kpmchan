@@ -46,7 +46,7 @@ func BuildCues(deck SlideDeck) CueSheet {
 
 	cursor := 0.0
 	for i, sl := range deck.Slides {
-		durSec := float64(max(sl.DurationMS, 500)) / 1000.0
+		durSec := float64(sl.DurationMS) / 1000
 		start := roundMillis(cursor)
 		end := roundMillis(cursor + durSec)
 		var subCues []float64

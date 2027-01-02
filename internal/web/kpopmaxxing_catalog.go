@@ -98,19 +98,26 @@ func intText(n *int) string {
 
 // catalogEntries reads one tab of the catalog. The first entry is an empty one, for adding.
 func (s *Server) catalogEntries(ctx context.Context, kind string) ([]catalogEntry, error) {
-	switch kind {
-	case "artists":
-		return s.artistEntries(ctx)
-	case "agencies":
-		return s.agencyEntries(ctx)
-	case "idols":
-		return s.idolEntries(ctx)
-	case "videos":
-		return s.mvEntries(ctx)
-	case "tracks":
-		return s.trackEntries(ctx)
+	read, ok := map[string]func(context.Context) ([]catalogEntry, error){
+		"artists": s.artistEntries, "agencies": s.agencyEntries, "idols": s.idolEntries, "videos": s.mvEntries, "tracks": s.trackEntries,
+	}[kind]
+	if !ok {
+		return nil, board.ErrNotFound
 	}
-	return nil, board.ErrNotFound
+	entries, err := read(ctx)
+	if err != nil {
+		return nil, err
+	}
+	add := entries[0].Save
+	entries[0].Save = func(ctx context.Context, f catalogForm) error { // the store would update the entry that has the slug
+		for _, e := range entries[1:] {
+			if slices.ContainsFunc(e.Fields, func(field view.CatalogField) bool { return field.Name == "slug" && field.Value == f.get("slug") }) {
+				return board.Invalid("This slug is taken.")
+			}
+		}
+		return add(ctx, f)
+	}
+	return entries, nil
 }
 
 func (s *Server) artistEntries(ctx context.Context) ([]catalogEntry, error) {
@@ -430,6 +437,9 @@ func (s *Server) saveTrack(ctx context.Context, t store.KpopTrack, f catalogForm
 	t.ManualOverride = f.manual
 	if t.SongKey == "" {
 		t.SongKey = kpop.TrackKey(s.Kpop.Catalog(), t.Artist, t.Name)
+		if slices.ContainsFunc(s.Kpop.Catalog().Tracks(), func(known kpop.Track) bool { return known.SongKey == t.SongKey }) {
+			return board.Invalid("The catalog has this song already.")
+		}
 		return s.Store.UpsertKpopTrack(ctx, t)
 	}
 	return s.Store.EditKpopTrack(ctx, t)

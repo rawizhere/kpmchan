@@ -67,6 +67,7 @@ CREATE TABLE kpop_season_snapshots (
     wrapped_json jsonb NOT NULL,
     details_json jsonb NOT NULL,
     cues_json jsonb NOT NULL,
+    file_ids bigint[] NOT NULL DEFAULT '{}',
     frozen_at timestamptz NOT NULL DEFAULT now()
 );
 

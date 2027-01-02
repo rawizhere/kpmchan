@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
-	"strings"
 
 	"github.com/rawizhere/pabochan/internal/kpop"
 	"github.com/rawizhere/pabochan/internal/kpopmaxxing"
@@ -73,8 +72,7 @@ func Ballots(in store.SeasonInputs) ([]kpopmaxxing.Ballot, error) {
 		}
 		for _, f := range in.Files[r.ID] {
 			if f.SrcURL != "" {
-				key := strings.TrimSuffix(f.Slot, "-img")
-				b.Images[key], b.Images[key+"-img"] = f.SrcURL, f.SrcURL
+				b.Images[f.Slot], b.Images[f.Slot+"-img"] = f.SrcURL, f.SrcURL
 			}
 		}
 		ballots = append(ballots, b)

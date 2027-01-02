@@ -102,6 +102,8 @@ func (c *StaticCatalog) PhotoFor(name string) string {
 	return c.Photos[name]
 }
 
+func (c *StaticCatalog) ReleaseCover(string, string) string { return "" }
+
 func (c *StaticCatalog) IdolPhoto(fullName string) string {
 	if c == nil {
 		return ""
@@ -198,7 +200,6 @@ func GenerateSyntheticBallots(s SeasonSchema, count int, seed int64) ([]Ballot, 
 	}
 	for _, a := range agencies {
 		cat.Agencies[Squash(a)] = a
-		cat.Logos[a] = "/static/logos/" + Squash(a) + ".png"
 	}
 
 	ballots := make([]Ballot, 0, count)

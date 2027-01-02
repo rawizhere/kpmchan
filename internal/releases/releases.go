@@ -22,20 +22,20 @@ const (
 )
 
 type Service struct {
-	store       *store.Store
-	library     *media.Library
-	source      *source
-	wake        chan struct{}
-	running     atomic.Bool
-	onNewArtist func(int64)
+	store   *store.Store
+	library *media.Library
+	source  *source
+	wake    chan struct{}
+	running atomic.Bool
+	checked func(ctx context.Context, newArtists []int64)
 }
 
 func New(s *store.Store, l *media.Library) *Service {
 	return &Service{store: s, library: l, source: newSource(), wake: make(chan struct{}, 1)}
 }
 
-// SetArtistHook registers a callback invoked when new artists are saved by a calendar sync.
-func (s *Service) SetArtistHook(fn func(int64)) { s.onNewArtist = fn }
+// OnCheck sets what runs after every check, when its artists and releases are saved.
+func (s *Service) OnCheck(fn func(ctx context.Context, newArtists []int64)) { s.checked = fn }
 
 func (s *Service) Refresh() {
 	select {
@@ -85,7 +85,11 @@ func (s *Service) check(ctx context.Context) {
 	defer s.running.Store(false)
 	err := s.store.StartReleaseCheck(ctx)
 	if err == nil {
-		err = s.scan(ctx)
+		var added []int64
+		added, err = s.scan(ctx)
+		if s.checked != nil {
+			s.checked(ctx, added)
+		}
 	}
 	failure := ""
 	if err != nil {
@@ -102,17 +106,17 @@ func (s *Service) check(ctx context.Context) {
 	}
 }
 
-func (s *Service) scan(ctx context.Context) error {
+func (s *Service) scan(ctx context.Context) (newArtists []int64, err error) {
 	index, err := s.source.index(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	known, err := s.store.ReleaseIndex(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if err := s.artists(ctx, index); err != nil {
-		return err
+	if newArtists, err = s.artists(ctx, index); err != nil {
+		return nil, err
 	}
 	stale := slices.DeleteFunc(slices.Clone(index), func(e entry) bool {
 		modified, ok := known[e.ID]
@@ -121,20 +125,20 @@ func (s *Service) scan(ctx context.Context) error {
 	for part := range slices.Chunk(stale, detailPage) {
 		posts, err := s.posts(ctx, part)
 		if err != nil {
-			return err
+			return newArtists, err
 		}
 		if err := s.store.SaveReleasePosts(ctx, posts); err != nil {
-			return err
+			return newArtists, err
 		}
 	}
 	present := make([]int64, len(index))
 	for i, e := range index {
 		present[i] = e.ID
 	}
-	return s.store.DropCancelledReleases(ctx, present, board.KoreanToday())
+	return newArtists, s.store.DropCancelledReleases(ctx, present, board.KoreanToday())
 }
 
-func (s *Service) artists(ctx context.Context, index []entry) error {
+func (s *Service) artists(ctx context.Context, index []entry) (added []int64, err error) {
 	var groups, soloists []int64
 	for _, e := range index {
 		groups, soloists = append(groups, e.Groups...), append(soloists, e.Soloists...)
@@ -147,30 +151,20 @@ func (s *Service) artists(ctx context.Context, index []entry) error {
 		slices.Sort(list.ids)
 		found, err := s.source.artists(ctx, list.name, slices.Compact(list.ids))
 		if err != nil {
-			return err
+			return nil, err
 		}
 		all = append(all, found...)
 	}
-	var existing map[int64]bool
-	if s.onNewArtist != nil {
-		if cur, err := s.store.ReleaseArtists(ctx); err == nil {
-			existing = make(map[int64]bool, len(cur))
-			for _, a := range cur {
-				existing[a.ID] = true
-			}
+	known, err := s.store.ReleaseArtists(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range all {
+		if !slices.ContainsFunc(known, func(k board.ReleaseArtist) bool { return k.ID == a.ID }) {
+			added = append(added, a.ID)
 		}
 	}
-	if err := s.store.SaveReleaseArtists(ctx, all, s.store.Settings().ReleaseNewArtists); err != nil {
-		return err
-	}
-	if s.onNewArtist != nil && existing != nil {
-		for _, a := range all {
-			if !existing[a.ID] {
-				s.onNewArtist(a.ID)
-			}
-		}
-	}
-	return nil
+	return added, s.store.SaveReleaseArtists(ctx, all, s.store.Settings().ReleaseNewArtists)
 }
 
 func (s *Service) posts(ctx context.Context, entries []entry) ([]board.ReleasePost, error) {

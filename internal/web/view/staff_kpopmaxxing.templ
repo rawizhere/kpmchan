@@ -175,6 +175,7 @@ templ StaffKpopSeason(p Page, se store.KpopSeason, f awards.SeasonForm, message 
 	@staffPage(p, "Kpopmaxxing seasons") {
 		@kpopStaffTabs("seasons", se.Slug)
 		<form class="narrow" method="post" action={ templ.SafeURL("/staff/kpopmaxxing/seasons/" + se.Slug) }>
+			<input type="hidden" name="rev" value={ fmt.Sprint(se.SchemaRev) }/>
 			<h2>Season { se.Slug } <span class="tag">{ se.Status }</span></h2>
 			<p class="error" role="alert" hidden?={ message == "" }>{ message }</p>
 			if se.PublicResults() {
@@ -231,12 +232,13 @@ templ StaffKpopSeasons(p Page, seasons []store.KpopSeason, slug, cloneFrom strin
 								</select>
 								<button type="submit">Set status</button>
 							</form>
-							<form method="post" action={ templ.SafeURL("/staff/kpopmaxxing/seasons/" + s.Slug + "/freeze") }>
-								<button type="submit" name="action" value="freeze">Freeze snapshot</button>
-								if !s.PublicResults() {
+							if s.Status == "closed" {
+								<form method="post" action={ templ.SafeURL("/staff/kpopmaxxing/seasons/" + s.Slug + "/freeze") }>
+									<input type="hidden" name="rev" value={ fmt.Sprint(s.SchemaRev) }/>
+									<button type="submit" name="action" value="freeze">Freeze snapshot</button>
 									<button type="submit" name="action" value="unfreeze">Unfreeze</button>
-								}
-							</form>
+								</form>
+							}
 							<a href={ templ.SafeURL("/staff/kpopmaxxing/seasons/" + s.Slug) }>[Edit]</a>
 							<a href={ templ.SafeURL("/staff/kpopmaxxing/builder?season=" + s.Slug) }>[Builder]</a>
 							<a href={ templ.SafeURL("/staff/kpopmaxxing/ballots?season=" + s.Slug) }>[Ballots]</a>
@@ -262,7 +264,7 @@ templ StaffKpopBuilder(p Page, season store.KpopSeason, schemaJSON, message stri
 				data-season={ season.Slug }
 				data-status={ season.Status }
 				data-preview-url="/staff/kpopmaxxing/builder/preview-layout"
-				data-slide-presets={ strings.Join(kpopmaxxing.PresetNames(), " ") }
+				data-slide-presets={ strings.Join(kpopmaxxing.NominationPresets(), " ") }
 			>
 				<p class="kpm-status" aria-live="polite"></p>
 				<div data-builder-categories="1"></div>
@@ -271,6 +273,7 @@ templ StaffKpopBuilder(p Page, season store.KpopSeason, schemaJSON, message stri
 					<button type="button" data-preview-layout="1">Refresh layout preview</button>
 				</p>
 				<form method="post" action={ templ.SafeURL("/staff/kpopmaxxing/builder?season=" + season.Slug) }>
+					<input type="hidden" name="rev" value={ fmt.Sprint(season.SchemaRev) }/>
 					<label>
 						Schema JSON (EN/RU/KO categories and nominations)
 						<textarea name="schema" data-schema-json="1" rows="20">{ schemaJSON }</textarea>
@@ -397,6 +400,7 @@ templ StaffKpopBallots(p Page, d KpopBallotsData) {
 			<h2>Curations</h2>
 			<p class="hint">Outfits map an answer as written to an idol and a caption. Events list the year's events.</p>
 			<form method="post" action={ templ.SafeURL("/staff/kpopmaxxing/ballots/curations" + query) }>
+				<input type="hidden" name="rev" value={ fmt.Sprint(d.Season.SchemaRev) }/>
 				<textarea name="curations" rows="8" aria-label="Curations JSON" placeholder="{&quot;outfits&quot;: {&quot;answer&quot;: {&quot;idol&quot;: &quot;&quot;, &quot;caption&quot;: &quot;&quot;}}, &quot;events&quot;: []}">{ d.Curations }</textarea>
 				<button type="submit">Save curations</button>
 			</form>
@@ -417,16 +421,22 @@ templ StaffKpopWrapped(p Page, d KpopWrappedData) {
 				<a href={ templ.SafeURL(public + "/wrapped?testdata=1") }>Preview with test data</a>
 				<a href={ templ.SafeURL(public + "/cues.json" + kpopVersionQuery(d.Season.SchemaRev, "en")) } download={ "cues-" + d.Season.Slug + ".json" }>Download cues.json</a>
 			</p>
-			if d.Frozen {
-				<p class="hint">The results are frozen.</p>
+			if d.Season.PublicResults() {
+				<p class="hint">The results are public.</p>
 			} else {
-				<p class="hint">The results are not frozen and follow the ballots.</p>
+				if d.Frozen {
+					<p class="hint">The results are frozen. Later changes to ballots, nominations and the catalog do not show until you unfreeze them in Seasons.</p>
+				} else {
+					<p class="hint">The results are not frozen and follow the ballots.</p>
+				}
+				<form method="post" action={ templ.SafeURL("/staff/kpopmaxxing/wrapped/publish" + query) }>
+					<input type="hidden" name="rev" value={ fmt.Sprint(d.Season.SchemaRev) }/>
+					<button type="submit">Publish</button>
+				</form>
 			}
-			<form method="post" action={ templ.SafeURL("/staff/kpopmaxxing/wrapped/publish" + query) }>
-				<button type="submit">Freeze and publish</button>
-			</form>
 		</section>
 		<form class="narrow" method="post" action={ templ.SafeURL("/staff/kpopmaxxing/wrapped" + query) }>
+			<input type="hidden" name="rev" value={ fmt.Sprint(d.Season.SchemaRev) }/>
 			<h2>Slides</h2>
 			<div class="scroll">
 				<table class="data">
@@ -444,7 +454,11 @@ templ StaffKpopWrapped(p Page, d KpopWrappedData) {
 										if !kpopmaxxing.IsBuiltinPreset(sp.Preset) {
 											<option value="" selected>{ sp.Preset } (custom)</option>
 										}
-										for _, name := range kpopmaxxing.PresetNames() {
+										{{ names := kpopmaxxing.PresetNames() }}
+										if sp.NomSlug != "" {
+											{{ names = kpopmaxxing.NominationPresets() }}
+										}
+										for _, name := range names {
 											@option(name, name, sp.Preset)
 										}
 									</select>
@@ -462,6 +476,7 @@ templ StaffKpopWrapped(p Page, d KpopWrappedData) {
 			<details open?={ d.Message != "" }>
 				<summary>Slides as JSON, for titles, moods and custom slides</summary>
 				<form method="post" action={ templ.SafeURL("/staff/kpopmaxxing/wrapped" + query) }>
+					<input type="hidden" name="rev" value={ fmt.Sprint(d.Season.SchemaRev) }/>
 					<textarea name="slides_config" rows="12" aria-label="Slides JSON">{ d.SlidesJSON }</textarea>
 					<button name="action" value="json">Save JSON</button>
 				</form>

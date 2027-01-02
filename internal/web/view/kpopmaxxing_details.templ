@@ -34,7 +34,7 @@ type kpopVoterPick struct {
 	Image    string
 }
 
-templ KpopDetailsPage(p Page, seasonSlug, seasonTitle string, rev int, data KpopDetailsData, filter KpopDetailsFilter) {
+templ KpopDetailsPage(p Page, seasonSlug, seasonTitle string, data KpopDetailsData, filter KpopDetailsFilter) {
 	@Layout(p) {
 		<div class="banner">
 			<h1>{ seasonTitle } — { tr(ctx, "Details") }</h1>
@@ -46,8 +46,6 @@ templ KpopDetailsPage(p Page, seasonSlug, seasonTitle string, rev int, data Kpop
 		<main
 			id="content"
 			class="kpm-details"
-			data-season={ seasonSlug }
-			data-details-url={ "/kpopmaxxing/" + seasonSlug + "/details.json" + kpopVersionQuery(rev, LangOf(ctx)) }
 			data-server-filtered?={ hasServerFilter(filter) }
 		>
 			<form method="get" action={ templ.SafeURL("/kpopmaxxing/" + seasonSlug + "/details") } class="panel kpm-details-bar kpm-filters">
@@ -333,12 +331,7 @@ templ KpopDetailsPage(p Page, seasonSlug, seasonTitle string, rev int, data Kpop
 									} else if nm.Kind == "free" {
 										<ul class="kpm-free-list">
 											for _, entry := range nm.Top {
-												<li
-													data-artist={ entry.Artist + " " + entry.Group }
-													data-idol={ entry.Stage }
-													data-gen={ fmtIntOrEmpty(entry.Gen) }
-													data-voters={ joinVoters(entry.Voters) }
-												>
+												<li { rowFilter(entry)... }>
 													<strong>{ entry.Name }</strong>
 													if entry.Artist != "" && entry.Artist != entry.Name {
 														<span class="kpm-rank-artist">— { entry.Artist }</span>
@@ -435,10 +428,7 @@ templ KpopDetailsPage(p Page, seasonSlug, seasonTitle string, rev int, data Kpop
 templ kpopRankRow(seasonSlug string, rank int, entry kpopmaxxing.RankedEntry, maxPts int) {
 	<div
 		class={ "kpm-rank-row", templ.KV("kpm-rank-1", rank == 1) }
-		data-artist={ entry.Artist + " " + entry.Group }
-		data-idol={ entry.Stage }
-		data-gen={ fmtIntOrEmpty(entry.Gen) }
-		data-voters={ joinVoters(entry.Voters) }
+		{ rowFilter(entry)... }
 	>
 		<span class="kpm-rank-num">#{ fmt.Sprintf("%d", rank) }</span>
 		<div class="kpm-rank-entry">
@@ -637,20 +627,20 @@ func voterTopPicks(groups []kpopmaxxing.DetailsGroup, nick string, limit int) []
 	return picks
 }
 
+// ArtistText and IdolText are what the artist and idol filters search. The page repeats them on its rows, so that details.js finds the same entries.
+func ArtistText(e kpopmaxxing.RankedEntry) string {
+	return strings.ToLower(e.Artist + " " + e.Group + " " + e.Name)
+}
+
+func IdolText(e kpopmaxxing.RankedEntry) string { return strings.ToLower(e.Stage + " " + e.Name) }
+
+func rowFilter(e kpopmaxxing.RankedEntry) templ.Attributes {
+	return templ.Attributes{"data-artist": ArtistText(e), "data-idol": IdolText(e), "data-gen": fmtIntOrEmpty(e.Gen)}
+}
+
 func fmtIntOrEmpty(n int) string {
 	if n <= 0 {
 		return ""
 	}
 	return fmt.Sprint(n)
-}
-
-func joinVoters(vs []kpopmaxxing.VoterRef) string {
-	if len(vs) == 0 {
-		return ""
-	}
-	nicks := make([]string, len(vs))
-	for i, v := range vs {
-		nicks[i] = v.Nick
-	}
-	return strings.Join(nicks, " ")
 }

@@ -43,6 +43,7 @@ type CatalogLookup interface {
 	AgencyHolding(name string) string
 	PhotoFor(name string) string
 	IdolPhoto(fullName string) string
+	ReleaseCover(artist, name string) string
 	IdolFacts(stage, group string) (IdolFacts, bool)
 	ArtistPopularity(name string) (int, bool)
 	AlbumTracks(songKey string) []AlbumTrack
@@ -508,10 +509,13 @@ func ComputeWrapped(s SeasonSchema, ballots []Ballot, cat CatalogLookup, curatio
 						entry.Image = a.Image
 					}
 				}
-				if entry.Image == "" && n.AnswerType != AnswerTypeRelease && cat != nil {
-					if n.AnswerType == AnswerTypeAgency {
+				if entry.Image == "" && cat != nil {
+					switch n.AnswerType {
+					case AnswerTypeRelease:
+						entry.Image = cat.ReleaseCover(entry.Artist, entry.Name)
+					case AnswerTypeAgency:
 						entry.Image = cat.AgencyLogo(entry.Name)
-					} else {
+					default:
 						entry.Image = cat.PhotoFor(entry.Name)
 					}
 				}

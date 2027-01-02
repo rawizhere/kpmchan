@@ -141,7 +141,14 @@ func serve(ctx context.Context, cfg config.Config, db *store.Store) error {
 	})
 	background.Go(func() { kpopSvc.Run(ctx) })
 	calendar := releases.New(db, library)
-	calendar.SetArtistHook(func(id int64) { kpopSvc.EnrichArtist(id) })
+	calendar.OnCheck(func(ctx context.Context, newArtists []int64) {
+		if err := kpopSvc.Reload(ctx); err != nil && ctx.Err() == nil {
+			slog.WarnContext(ctx, "kpop: reload the catalog after a calendar check", "err", err)
+		}
+		for _, id := range newArtists {
+			kpopSvc.EnrichArtist(id)
+		}
+	})
 	background.Go(func() { calendar.Run(ctx) })
 
 	var lookup rooms.Lookup
