@@ -11,7 +11,7 @@ export function setCaptcha(form, id) {
   form.elements.captcha.value = '';
 }
 
-const failed = tr('Картинка не загрузилась. Попробуйте ещё раз через минуту.', 'The picture did not load. Try again in a minute.');
+const failed = tr('Картинка не загрузилась. Попробуйте ещё раз через минуту.', 'The picture did not load. Try again in a minute.', '이미지를 불러오지 못했습니다. 1분 후 다시 시도하세요.');
 
 async function renew(box, reason) {
   if (box.ariaBusy) return;

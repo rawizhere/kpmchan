@@ -53,7 +53,7 @@ export function roomPlayer(screen, { problem, seek }) {
     });
     frame = document.createElement('iframe');
     frame.src = `${origin}/embed/${room.video}?${query}`;
-    frame.title = tr('Плеер YouTube', 'YouTube player');
+    frame.title = tr('Плеер YouTube', 'YouTube player', 'YouTube 플레이어');
     frame.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture';
     frame.referrerPolicy = 'strict-origin-when-cross-origin';
     // The player answers only after its own script is ready.
@@ -147,7 +147,7 @@ export function roomPlayer(screen, { problem, seek }) {
       if (startWhenReady) start();
     }
     if (data.event === 'onError') {
-      problem(tr('YouTube не показывает это видео здесь. Откройте его по ссылке «YouTube» под плеером.', 'YouTube does not play this video here. Use the YouTube link under the player.'));
+      problem(tr('YouTube не показывает это видео здесь. Откройте его по ссылке «YouTube» под плеером.', 'YouTube does not play this video here. Use the YouTube link under the player.', '이 영상은 여기에서 재생할 수 없습니다. 플레이어 아래의 YouTube 링크를 열어주세요.'));
       return;
     }
     if (!watching) return;

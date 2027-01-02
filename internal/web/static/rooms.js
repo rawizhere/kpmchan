@@ -12,8 +12,8 @@ export function setupYouTubeSearch() {
     const list = form.querySelector('[data-yt-results]');
     const err = form.querySelector('.error');
     if (!input || !searchBtn || (mode !== 'quick' && !list)) continue;
-    const label = tr('Ссылка или поиск на YouTube', 'YouTube link or search');
-    input.placeholder = matchMedia('(width < 36rem)').matches ? tr('Ссылка / поиск', 'Link / search') : label;
+    const label = tr('Ссылка или поиск на YouTube', 'YouTube link or search', 'YouTube 링크 또는 검색');
+    input.placeholder = matchMedia('(width < 36rem)').matches ? tr('Ссылка / поиск', 'Link / search', '링크 / 검색') : label;
     if (input.hasAttribute('aria-label')) input.setAttribute('aria-label', label);
     input.removeAttribute('inputmode');
     searchBtn.hidden = false;
@@ -52,11 +52,11 @@ export function setupYouTubeSearch() {
         const res = await fetch(`/rooms/search?q=${encodeURIComponent(text)}`, { headers: { Accept: 'application/json' } });
         const data = await res.json();
         if (!res.ok || data.error) {
-          showError(data.error || tr('Не удалось выполнить поиск.', 'Search failed.'));
+          showError(data.error || tr('Не удалось выполнить поиск.', 'Search failed.', '검색에 실패했습니다.'));
           return;
         }
         if (!data.items?.length) {
-          showError(tr('Ничего не найдено.', 'Nothing found.'));
+          showError(tr('Ничего не найдено.', 'Nothing found.', '검색 결과가 없습니다.'));
           return;
         }
         for (const item of data.items) {
@@ -99,7 +99,7 @@ export function setupYouTubeSearch() {
         }
         list.hidden = false;
       } catch {
-        showError(tr('Сервер не ответил.', 'The server did not respond.'));
+        showError(tr('Сервер не ответил.', 'The server did not respond.', '서버 응답이 없습니다.'));
       } finally {
         searchBtn.disabled = false;
       }
@@ -215,7 +215,7 @@ export function setupRoom(el) {
     const button = panel.querySelector('[data-watch]');
     if (button) {
       button.hidden = player.watching;
-      if (movedAway) button.textContent = `▶ ${tr('Смотреть здесь', 'Watch here')}`;
+      if (movedAway) button.textContent = `▶ ${tr('Смотреть здесь', 'Watch here', '여기서 보기')}`;
     }
     rotate.hidden = !player.watching;
   }
@@ -329,7 +329,7 @@ export function setupRoom(el) {
       if (answer.error) say(answer.error, target);
       else await refresh();
     } catch {
-      say(tr('Сервер не ответил.', 'The server did not respond.'), target);
+      say(tr('Сервер не ответил.', 'The server did not respond.', '서버 응답이 없습니다.'), target);
     } finally {
       button.removeAttribute('aria-disabled');
     }

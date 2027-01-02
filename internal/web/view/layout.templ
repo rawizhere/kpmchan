@@ -91,16 +91,20 @@ templ Layout(p Page) {
 				}
 				<details class="lang-switch">
 					<summary aria-label={ tr(ctx, "Language") }>
-						if LangOf(ctx) == "en" {
-							EN
-						} else {
-							RU
+						switch LangOf(ctx) {
+							case "ru":
+								RU
+							case "ko":
+								KO
+							default:
+								EN
 						}
 						<span>▾</span>
 					</summary>
 					<form method="post" action="/lang">
-						<button name="lang" value="ru" aria-current?={ LangOf(ctx) != "en" }>Русский</button>
 						<button name="lang" value="en" aria-current?={ LangOf(ctx) == "en" }>English</button>
+						<button name="lang" value="ru" aria-current?={ LangOf(ctx) == "ru" }>Русский</button>
+						<button name="lang" value="ko" aria-current?={ LangOf(ctx) == "ko" }>한국어</button>
 					</form>
 				</details>
 				<button type="button" class="work-mode" hidden title={ tr(ctx, "Work mode") } aria-label={ tr(ctx, "Work mode") }>@glyph("M3 3l18 18M9 5q8-2 13 7l-3 4M6 6l-4 6q6 10 15 6M9 9a4 4 0 0 0 6 6")</button>

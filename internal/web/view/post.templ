@@ -321,10 +321,13 @@ templ formAttach(f Form) {
 	if f.Files {
 		<label class="attach">
 			<span>
-				if LangOf(ctx) == "en" {
-					Files: up to { fmt.Sprint(f.Board.MaxFiles) }, max { fmt.Sprint(f.MaxFileMB) } MB each
-				} else {
-					Файлы: до { fmt.Sprint(f.Board.MaxFiles) }, каждый до { fmt.Sprint(f.MaxFileMB) } МБ
+				switch LangOf(ctx) {
+					case "ru":
+						Файлы: до { fmt.Sprint(f.Board.MaxFiles) }, каждый до { fmt.Sprint(f.MaxFileMB) } МБ
+					case "ko":
+						파일: 최대 { fmt.Sprint(f.Board.MaxFiles) }개, 개당 최대 { fmt.Sprint(f.MaxFileMB) } MB
+					default:
+						Files: up to { fmt.Sprint(f.Board.MaxFiles) }, max { fmt.Sprint(f.MaxFileMB) } MB each
 				}
 			</span>
 			@glyph("M12 5v14M5 12h14")

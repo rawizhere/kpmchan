@@ -19,7 +19,7 @@ export function openComposer(form, reply, anchor) {
     form.elements.body.focus();
     return;
   }
-  const heading = tr('Ответ в тред', 'Reply to thread');
+  const heading = tr('Ответ в тред', 'Reply to thread', '답글 작성');
   const dialog = openDialog(heading, heading, false);
   dialog.className = 'composer';
   dialog.append(form);

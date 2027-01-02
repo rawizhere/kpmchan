@@ -33,7 +33,7 @@ import (
 
 const randomChat = -100
 
-var langs = []string{"en", "ru"}
+var langs = []string{"en", "ru", "ko"}
 
 type cacheWorld struct {
 	db     *store.Store

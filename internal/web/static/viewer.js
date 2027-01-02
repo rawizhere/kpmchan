@@ -36,7 +36,7 @@ export function preview(target) {
   fit(Number(target.dataset.width) || thumb.naturalWidth || thumb.width, Number(target.dataset.height) || thumb.naturalHeight || thumb.height);
   const silent = document.createElement('p');
   silent.className = 'media-preview-silent';
-  silent.textContent = tr('Браузер выключил звук. Нажмите пробел или кликните по странице.', 'The browser muted the sound. Press Space or click the page.');
+  silent.textContent = tr('Браузер выключил звук. Нажмите пробел или кликните по странице.', 'The browser muted the sound. Press Space or click the page.', '브라우저가 소리를 음소거했습니다. 스페이스바를 누르거나 페이지를 클릭하세요.');
   const listeners = new AbortController();
   const { signal } = listeners;
   const close = closePreview = () => {
@@ -99,15 +99,15 @@ export function expand(link) {
   let angle = 0;
   const source = document.createElement('a');
   source.target = '_blank';
-  source.textContent = tr('Оригинал ↗', 'Original ↗');
-  const viewer = openDialog(tr('Просмотр файла', 'File viewer'), source);
+  source.textContent = tr('Оригинал ↗', 'Original ↗', '원본 ↗');
+  const viewer = openDialog(tr('Просмотр файла', 'File viewer', '파일 뷰어'), source);
   if ('closedBy' in viewer) viewer.closedBy = 'any';
   viewer.className = 'viewer';
   viewer.tabIndex = -1;
   const closeBtn = viewer.querySelector('.dismiss');
   closeBtn.textContent = '×';
-  closeBtn.title = tr('Закрыть', 'Close');
-  closeBtn.setAttribute('aria-label', tr('Закрыть', 'Close'));
+  closeBtn.title = tr('Закрыть', 'Close', '닫기');
+  closeBtn.setAttribute('aria-label', tr('Закрыть', 'Close', '닫기'));
   const pos = document.createElement('span');
   pos.className = 'viewer-count';
   pos.hidden = links.length < 2;
@@ -148,9 +148,9 @@ export function expand(link) {
     closeBtn.before(button);
     return button;
   }
-  const back = addButton('‹', tr('Назад', 'Previous'), () => show(index - 1));
-  const forward = addButton('›', tr('Дальше', 'Next'), () => show(index + 1));
-  addButton('↻', tr('Повернуть', 'Rotate'), () => {
+  const back = addButton('‹', tr('Назад', 'Previous', '이전'), () => show(index - 1));
+  const forward = addButton('›', tr('Дальше', 'Next', '다음'), () => show(index + 1));
+  addButton('↻', tr('Повернуть', 'Rotate', '회전'), () => {
     angle = (angle + 90) % 360;
     fit();
   });

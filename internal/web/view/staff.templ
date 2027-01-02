@@ -96,7 +96,7 @@ templ Reports(p Page, reports []board.Report) {
 					<p>
 						<a href={ templ.SafeURL("/posts/" + num(r.PostID)) }>/{ r.Board }/ #{ num(r.PostID) }</a>
 						@stamp(r.CreatedAt, p.Location)
-						<span class="tag">{ plural(ctx, len(r.Reasons), "report") }</span>
+						<span class="tag">{ plural(WithLang(ctx, "en"), len(r.Reasons), "report") }</span>
 					</p>
 					<p>{ strings.Join(r.Reasons, "; ") }</p>
 					<blockquote>{ Excerpt(r.Body, 300) }</blockquote>

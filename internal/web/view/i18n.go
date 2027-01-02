@@ -9,26 +9,36 @@ import (
 
 type langKey struct{}
 
-// WithLang attaches the visitor language ("ru" or "en") to ctx.
-func WithLang(ctx context.Context, lang string) context.Context {
-	if lang != "ru" {
-		lang = "en"
-	}
-	return context.WithValue(ctx, langKey{}, lang)
-}
-
-// LangOf returns "ru" or "en" (default).
-func LangOf(ctx context.Context) string {
-	if lang, ok := ctx.Value(langKey{}).(string); ok && lang == "ru" {
-		return "ru"
+// NormalizeLang returns lang if supported ("en", "ru", "ko"), otherwise "en".
+func NormalizeLang(lang string) string {
+	if lang == "ru" || lang == "ko" {
+		return lang
 	}
 	return "en"
 }
 
+// WithLang attaches the visitor language ("en", "ru" or "ko") to ctx.
+func WithLang(ctx context.Context, lang string) context.Context {
+	return context.WithValue(ctx, langKey{}, NormalizeLang(lang))
+}
+
+// LangOf returns "ru", "ko" or "en" (default).
+func LangOf(ctx context.Context) string {
+	if lang, ok := ctx.Value(langKey{}).(string); ok {
+		return NormalizeLang(lang)
+	}
+	return "en"
+}
+
+var translations = map[string]map[string]string{
+	"ru": ruStrings,
+	"ko": koStrings,
+}
+
 func tr(ctx context.Context, en string) string {
-	if LangOf(ctx) == "ru" {
-		if ru, ok := ruStrings[en]; ok {
-			return ru
+	if m := translations[LangOf(ctx)]; m != nil {
+		if s, ok := m[en]; ok {
+			return s
 		}
 	}
 	return en
@@ -38,61 +48,74 @@ func Format(lang, format string, args ...any) string {
 	return fmt.Sprintf(Translate(lang, format), args...)
 }
 
-// Translate turns an English text made in Go code into Russian when lang is "ru".
+// Translate turns an English text made in Go code into Russian or Korean when lang is "ru" or "ko".
 func Translate(lang, msg string) string {
-	if lang != "ru" {
-		return msg
-	}
-	if ru, ok := ruStrings[msg]; ok {
-		return ru
+	if m := translations[lang]; m != nil {
+		if s, ok := m[msg]; ok {
+			return s
+		}
 	}
 	if until, reason, ok := strings.Cut(msg, " UTC. Reason: "); ok {
-		return strings.Replace(until, "You are banned until ", "Вы забанены до ", 1) + " UTC. Причина: " + reason
+		switch lang {
+		case "ru":
+			return strings.Replace(until, "You are banned until ", "Вы забанены до ", 1) + " UTC. Причина: " + reason
+		case "ko":
+			return strings.TrimPrefix(until, "You are banned until ") + " UTC까지 이용이 제한되었습니다. 사유: " + reason
+		}
 	}
 	return msg
 }
 
 func plural(ctx context.Context, n int, one string) string {
 	forms := plurals[one]
-	if LangOf(ctx) == "en" {
+	switch LangOf(ctx) {
+	case "ru":
+		form := forms.ru[2]
+		switch {
+		case n%100 >= 11 && n%100 <= 14:
+		case n%10 == 1:
+			form = forms.ru[0]
+		case n%10 >= 2 && n%10 <= 4:
+			form = forms.ru[1]
+		}
+		return strconv.Itoa(n) + " " + form
+	case "ko":
+		return fmt.Sprintf(forms.ko, n)
+	default:
 		if n == 1 {
 			return "1 " + one
 		}
 		return strconv.Itoa(n) + " " + forms.many
 	}
-	form := forms.ru[2]
-	switch {
-	case n%100 >= 11 && n%100 <= 14:
-	case n%10 == 1:
-		form = forms.ru[0]
-	case n%10 >= 2 && n%10 <= 4:
-		form = forms.ru[1]
-	}
-	return strconv.Itoa(n) + " " + form
+}
+
+func omittedReplies(ctx context.Context, n int) string {
+	return Format(LangOf(ctx), "Omitted %s", plural(ctx, n, "reply"))
 }
 
 func fileSizeLang(ctx context.Context, n int64) string {
-	if LangOf(ctx) == "en" {
+	if LangOf(ctx) == "ru" {
 		if n >= 1<<20 {
-			return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
+			return strings.Replace(fmt.Sprintf("%.1f МБ", float64(n)/(1<<20)), ".", ",", 1)
 		}
-		return fmt.Sprintf("%d KB", max(1, n>>10))
+		return fmt.Sprintf("%d КБ", max(1, n>>10))
 	}
 	if n >= 1<<20 {
-		return strings.Replace(fmt.Sprintf("%.1f МБ", float64(n)/(1<<20)), ".", ",", 1)
+		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
 	}
-	return fmt.Sprintf("%d КБ", max(1, n>>10))
+	return fmt.Sprintf("%d KB", max(1, n>>10))
 }
 
 var plurals = map[string]struct {
 	many string
 	ru   [3]string
+	ko   string
 }{
-	"minute": {"minutes", [3]string{"минута", "минуты", "минут"}},
-	"hour":   {"hours", [3]string{"час", "часа", "часов"}},
-	"reply":  {"replies", [3]string{"ответ", "ответа", "ответов"}},
-	"report": {"reports", [3]string{"жалоба", "жалобы", "жалоб"}},
-	"vote":   {"votes", [3]string{"голос", "голоса", "голосов"}},
+	"minute": {"minutes", [3]string{"минута", "минуты", "минут"}, "%d분"},
+	"hour":   {"hours", [3]string{"час", "часа", "часов"}, "%d시간"},
+	"reply":  {"replies", [3]string{"ответ", "ответа", "ответов"}, "답글 %d개"},
+	"report": {"reports", [3]string{"жалоба", "жалобы", "жалоб"}, "신고 %d건"},
+	"vote":   {"votes", [3]string{"голос", "голоса", "голосов"}, "%d표"},
 }
 
 var ruStrings = map[string]string{
@@ -150,7 +173,7 @@ var ruStrings = map[string]string{
 	"Close":                           "Закрыть",
 	"Repeats":                         "Повтор видео",
 	"Allowed":                         "Разрешён",
-	"Only after":                      "Не раньше чем через",
+	"Only after %s":                   "Не раньше чем через %s",
 	"Choose how often a video may repeat from the list.": "Выберите повтор видео из списка.",
 	"Move to the top":    "Поставить первым",
 	"Move to the bottom": "Поставить последним",
@@ -223,6 +246,7 @@ var ruStrings = map[string]string{
 	"locked":          "закрыт",
 	"Open thread":     "Открыть тред",
 	"Omitted":         "Пропущено",
+	"Omitted %s":      "Пропущено %s",
 	"Back to board":   "Назад к ленте",
 	"Filter threads…": "Фильтр тредов…",
 	"Filter threads":  "Фильтр тредов",
@@ -401,4 +425,313 @@ var ruStrings = map[string]string{
 	"Moderator":   "Модератор",
 	"Board owner": "Владелец доски",
 	"Admin":       "Админ",
+}
+
+var koStrings = map[string]string{
+	"Added %d of %d videos.": "영상 %d/%d개 추가됨.",
+	"Rotate":                 "회전",
+	"YouTube is not responding. Try again later.":                 "YouTube가 응답하지 않습니다. 나중에 다시 시도하세요.",
+	"The author does not allow this video on other sites.":        "업로더가 다른 사이트에서의 재생을 허용하지 않습니다.",
+	"This video was not found or is private.":                     "영상을 찾을 수 없거나 비공개입니다.",
+	"Age-restricted videos do not open in the player.":            "연령 제한 영상은 플레이어에서 열 수 없습니다.",
+	"Live streams and premieres are not supported yet.":           "실시간 스트리밍과 최초 공개는 아직 지원하지 않습니다.",
+	"This playlist was not found or is private.":                  "재생목록을 찾을 수 없거나 비공개입니다.",
+	"None of the videos in this playlist can play here.":          "이 재생목록에 여기서 재생할 수 있는 영상이 없습니다.",
+	"Only the room host can load playlists.":                      "재생목록은 방장만 불러올 수 있습니다.",
+	"Playlist import is disabled.":                                "재생목록 가져오기가 꺼져 있습니다.",
+	"You already have the maximum number of videos in the queue.": "대기열에 넣을 수 있는 최대 영상 수에 도달했습니다.",
+	"No videos from the playlist could be added to the queue.":    "재생목록에서 대기열에 추가할 수 있는 영상이 없습니다.",
+	"Paste a link to a YouTube playlist.":                         "YouTube 재생목록 링크를 붙여넣으세요.",
+	"Load a whole YouTube playlist":                               "YouTube 재생목록 전체 불러오기",
+	"Up next":                                                     "다음 영상",
+	"Clear mine":                                                  "내 영상 비우기",
+	"Shuffle mine":                                                "내 영상 섞기",
+	"Shuffle my queued videos":                                    "대기열의 내 영상 섞기",
+	"Viewers now":                                                 "현재 시청자",
+	"Clear my queued videos":                                      "대기열의 내 영상 모두 삭제",
+	"Show more":                                                   "더 보기",
+	"Load":                                                        "불러오기",
+	"Enter at least 2 characters to search.":                      "검색어를 2자 이상 입력하세요.",
+	"You have reached the queue limit. Wait until one of your videos starts.":                      "대기열 한도에 도달했습니다. 내 영상 중 하나가 재생될 때까지 기다려 주세요.",
+	"Only the host adds videos in this room.":                                                      "이 방에서는 방장만 영상을 추가할 수 있습니다.",
+	"This video is longer than the room allows.":                                                   "이 방에서 허용하는 영상 길이를 초과했습니다.",
+	"Only people who have the room open can vote.":                                                 "방을 열어 둔 사람만 투표할 수 있습니다.",
+	"You cannot vote for your own video.":                                                          "자신이 올린 영상에는 투표할 수 없습니다.",
+	"This video is already in the queue or played recently. The host limits repeats in this room.": "이미 대기열에 있거나 최근에 재생된 영상입니다. 방장이 중복 재생을 제한했습니다.",
+	"This video is no longer playing.":                                                             "더 이상 재생 중이지 않은 영상입니다.",
+	"Could not send the post.":                                                                     "글을 올리지 못했습니다.",
+	"Pick a video length from the list.":                                                           "목록에서 영상 길이를 선택하세요.",
+	"Paste a link to a YouTube video.":                                                             "YouTube 영상 링크를 붙여넣으세요.",
+	"Rooms need a YouTube Data API key. Set YOUTUBE_API_KEY and restart the site.":                 "방 기능에는 YouTube Data API 키가 필요합니다. YOUTUBE_API_KEY를 설정하고 사이트를 다시 시작하세요.",
+	"Watch YouTube together and chat":                                                              "YouTube 같이 보기 및 채팅",
+	"In the shared room everyone takes turns adding videos, up to 15 minutes each.":                "공용 방에서는 모두가 번갈아 영상을 추가하며, 각 영상은 최대 15분까지 가능합니다.",
+	"All rooms":                       "모든 방",
+	"No room is playing a video now.": "지금 영상을 재생 중인 방이 없습니다.",
+	"Shared room":                     "공용 방",
+	"Message":                         "메시지",
+	"Name, formatting":                "이름, 서식",
+	"Rooms":                           "방",
+	"Rooms, people are watching now":  "방, 현재 시청 중",
+	"Watching now":                    "지금 시청 중",
+	"Back to the room":                "방으로 돌아가기",
+	"Only the host adds videos here.": "여기서는 방장만 영상을 추가할 수 있습니다.",
+	"Video not added":                 "영상을 추가하지 못함",
+	"Forward 15 seconds":              "15초 앞으로",
+	"Back 15 seconds":                 "15초 뒤로",
+	"Everyone takes turns":            "모두 번갈아 추가",
+	"Close":                           "닫기",
+	"Repeats":                         "중복 재생",
+	"Allowed":                         "허용",
+	"Only after %s":                   "%s 후 허용",
+	"Choose how often a video may repeat from the list.": "목록에서 중복 재생 허용 간격을 선택하세요.",
+	"Move to the top":    "맨 위로 이동",
+	"Move to the bottom": "맨 아래로 이동",
+	"Move up":            "위로 이동",
+	"Move down":          "아래로 이동",
+	"The video cannot move in that direction.": "그 방향으로 이동할 수 없습니다.",
+	"All":                              "전체",
+	"Mine":                             "내 영상",
+	"You have no videos in the queue.": "대기열에 내 영상이 없습니다.",
+	"Queue":                            "대기열",
+	"The queue is empty.":              "대기열이 비어 있습니다.",
+	"Longest video":                    "최대 영상 길이",
+	"For everyone":                     "모두 공개",
+	"Add":                              "추가",
+	"You":                              "나",
+	"Viewers":                          "시청자",
+	"No rooms yet.":                    "아직 방이 없습니다.",
+	"Room not created":                 "방을 만들지 못함",
+	"Who adds videos":                  "영상 추가 권한",
+	"Room name":                        "방 이름",
+	"Find a room":                      "방 찾기",
+	"Find a room…":                     "방 찾기…",
+	"Like":                             "좋아요",
+	"Nothing is playing":               "재생 중인 영상 없음",
+	"The queue is empty. Add a video and it starts right away.": "대기열이 비어 있습니다. 영상을 추가하면 바로 재생됩니다.",
+	"Pause":                          "일시정지",
+	"paused":                         "일시정지됨",
+	"First video":                    "첫 영상",
+	"First video or playlist":        "첫 영상 또는 재생목록",
+	"You cannot write in this room.": "이 방에는 글을 쓸 수 없습니다.",
+	"Player":                         "플레이어",
+	"Add a name":                     "이름 입력",
+	"added by":                       "추가:",
+	"Resume":                         "계속 재생",
+	"Skip":                           "건너뛰기",
+	"Watch together":                 "같이 보기",
+	"Create a room":                  "방 만들기",
+	"YouTube link":                   "YouTube 링크",
+	"Quiet rooms":                    "조용한 방",
+	"Only the host":                  "방장만",
+	"Remove from the queue":          "대기열에서 제거",
+	"Chat width":                     "채팅창 너비",
+	"Drag to resize the chat. Double-click to reset.": "드래그하여 채팅창 너비를 조절하세요. 더블 클릭하면 초기화됩니다.",
+	"Room chat":       "방 채팅",
+	"Skip to content": "본문으로 건너뛰기",
+	"Boards":          "게시판",
+	"All boards":      "전체 게시판",
+	"Search":          "검색",
+	"Language":        "언어",
+	"Work mode":       "업무 모드",
+	"Gallery":         "갤러리",
+	"Toggle theme":    "테마 전환",
+	"Anonymous imageboard about K-pop and everything else": "케이팝과 온갖 이야기를 다루는 익명 이미지보드",
+	"No boards yet. An admin creates them in the ":         "아직 게시판이 없습니다. 관리자가 다음에서 만듭니다: ",
+	"panel":           "관리 패널",
+	"Active threads":  "활발한 스레드",
+	"All boards feed": "전체 게시판 피드",
+	"Global catalog":  "전체 카탈로그",
+	"Home":            "홈",
+	"New thread":      "새 스레드",
+	"Board view":      "게시판 보기",
+	"Catalog":         "카탈로그",
+	"Bottom":          "맨 아래",
+	"Top":             "맨 위",
+	"Pages":           "페이지",
+	"No threads yet.": "아직 스레드가 없습니다.",
+	"Telegram chat":   "Telegram 채팅",
+	"sticky":          "고정",
+	"archived":        "보관됨",
+	"locked":          "잠김",
+	"Open thread":     "스레드 열기",
+	"Omitted":         "생략됨",
+	"Omitted %s":      "%s 생략됨",
+	"Back to board":   "게시판으로 돌아가기",
+	"Filter threads…": "스레드 필터…",
+	"Filter threads":  "스레드 필터",
+	"Replies":         "답글",
+	"Files":           "파일",
+	"R":               "답글",
+	"F":               "파일",
+	"Back":            "뒤로",
+	"Navigation":      "탐색",
+	"Thread pages":    "스레드 페이지",
+	"Latest":          "최신",
+	"Thread controls": "스레드 도구",
+	"Reply":           "답글",
+	"This thread is archived. It will be deleted a week after it was closed.": "보관된 스레드입니다. 닫힌 지 일주일 뒤 삭제됩니다.",
+	"You cannot reply in this thread.":                                        "이 스레드에는 답글을 달 수 없습니다.",
+	"Anonymous":                                                               "익명",
+	"hit":                                                                     "성공",
+	"miss":                                                                    "실패",
+	"OP":                                                                      "글쓴이",
+	"Web":                                                                     "웹",
+	"Reactions":                                                               "반응",
+	"Add reaction":                                                            "반응 추가",
+	"Click again to remove":                                                   "다시 누르면 취소됩니다",
+	"Click again to remove.":                                                  "다시 누르면 반응이 취소됩니다.",
+	"Audio":                                                                   "오디오",
+	"Spoiler":                                                                 "스포일러",
+	"Archive":                                                                 "보관",
+	"Save":                                                                    "저장",
+	"Settings":                                                                "설정",
+	"Rooms:":                                                                  "방:",
+	"Room settings":                                                           "방 설정",
+	"Archive room":                                                            "방 보관",
+	"Move to archive":                                                         "보관함으로 이동",
+	"The room stays in the list, and people can read it. Nobody can write or add videos. You cannot reopen it.": "방은 목록에 남아 계속 읽을 수 있지만, 글을 쓰거나 영상을 추가할 수 없습니다. 다시 열 수는 없습니다.",
+	"This room is archived. You can read it, but not write or add videos.":                                      "보관된 방입니다. 읽을 수는 있지만 글을 쓰거나 영상을 추가할 수 없습니다.",
+	"Room videos":        "방 영상",
+	"Enter a room name.": "방 이름을 입력하세요.",
+	"The name is longer than 100 characters.": "이름이 100자를 초과했습니다.",
+	"Video":                              "영상",
+	"Has sound":                          "소리 있음",
+	"Format":                             "형식",
+	"Open":                               "열기",
+	"Post actions":                       "글 메뉴",
+	"Name, with tripcode: name#password": "이름, 트립코드 사용 시: 이름#비밀번호",
+	"Icon":                               "아이콘",
+	"No icon":                            "아이콘 없음",
+	"Subject":                            "제목",
+	"Comment":                            "본문",
+	"Markup":                             "서식",
+	">quote":                             ">인용",
+	"**bold**":                           "**굵게**",
+	"*italic*":                           "*기울임*",
+	"~~strike~~":                         "~~취소선~~",
+	"||spoiler||":                        "||스포일러||",
+	"`code`":                             "`코드`",
+	"Hide under spoiler":                 "스포일러로 가리기",
+	"Don't bump the thread (sage)":       "스레드 끌어올리지 않기 (sage)",
+	"Show capcode":                       "권한 표시",
+	"Captcha":                            "자동입력방지",
+	"Digits from image":                  "이미지의 숫자",
+	"Listen":                             "음성 듣기",
+	"New picture":                        "새 이미지",
+	"Digits":                             "숫자",
+	"Post not sent":                      "글이 올라가지 않음",
+	"Choose your files again.":           "파일을 다시 선택해 주세요.",
+	"Back to thread":                     "스레드로 돌아가기",
+	"Report":                             "신고",
+	"Reason":                             "사유",
+	"Send report":                        "신고 보내기",
+	"Delete my post":                     "내 글 삭제",
+	"Works for 1 hour from the same browser.": "같은 브라우저에서 1시간 이내에만 가능합니다.",
+	"Delete":                      "삭제",
+	"Text or subject":             "본문 또는 제목",
+	"Post text or thread subject": "글 본문 또는 스레드 제목",
+	"Scope":                       "검색 범위",
+	"In this thread":              "이 스레드 안",
+	"All public boards":           "모든 공개 게시판",
+	"Nothing found.":              "검색 결과가 없습니다.",
+	"Older results ↓":             "이전 결과 ↓",
+	"Releases":                    "발매 일정",
+	"Upcoming releases":           "다가오는 발매",
+	"All releases":                "전체 발매 일정",
+	"Artist":                      "아티스트",
+	"Artist, album or track":      "아티스트, 앨범 또는 곡",
+	"Month":                       "월",
+	"Year":                        "연도",
+	"All artists":                 "모든 아티스트",
+	"All months":                  "모든 월",
+	"All years":                   "모든 연도",
+	"Show":                        "보기",
+	"Current month":               "이번 달",
+	"Filter":                      "필터",
+	"Earlier this month":          "이번 달 지난 발매",
+	"KST":                         "KST",
+	"today":                       "오늘",
+	"time not announced":          "시간 미정",
+	"Track:":                      "트랙:",
+	"Source":                      "출처",
+	"No releases found.":          "발매 일정을 찾을 수 없습니다.",
+	"Releases are still loading.": "발매 일정을 불러오는 중입니다.",
+	"All time":                    "전체 기간",
+	"Not all releases are shown. Narrow the filter.": "일부만 표시됩니다. 필터 조건을 좁혀 주세요.",
+	"Data and covers:": "데이터 및 앨범 커버:",
+	"updated":          "업데이트",
+	"K-pop releases by date: albums, singles and pre-releases.": "날짜별 K-pop 발매 일정: 앨범, 싱글, 선공개 곡.",
+	"Incorrect captcha.":                                          "자동입력방지 문자가 올바르지 않습니다.",
+	"Enter a subject.":                                            "스레드 제목을 입력하세요.",
+	"Subject is longer than 100 characters.":                      "제목이 100자를 초과했습니다.",
+	"Write a comment or attach a file.":                           "본문을 입력하거나 파일을 첨부하세요.",
+	"Comment is longer than 5000 characters.":                     "본문이 5000자를 초과했습니다.",
+	"Comment has more than 300 lines.":                            "본문이 300줄을 초과했습니다.",
+	"Unknown icon.":                                               "알 수 없는 아이콘입니다.",
+	"Posting is temporarily closed.":                              "글쓰기가 일시적으로 닫혀 있습니다.",
+	"File uploads are disabled.":                                  "파일 업로드가 꺼져 있습니다.",
+	"Too many files.":                                             "파일이 너무 많습니다.",
+	"This thread is archived. You cannot reply.":                  "보관된 스레드에는 답글을 달 수 없습니다.",
+	"This thread is locked.":                                      "잠긴 스레드입니다.",
+	"Too many requests. Wait a minute.":                           "요청이 너무 많습니다. 1분 후 다시 시도하세요.",
+	"Could not read the form. Reload the page.":                   "양식을 읽을 수 없습니다. 페이지를 새로고침하세요.",
+	"Only moderators can post on this board.":                     "이 게시판은 운영자만 글을 쓸 수 있습니다.",
+	"The server is busy. Try again in a minute.":                  "서버가 혼잡합니다. 1분 후 다시 시도하세요.",
+	"File processing is busy. Try again later.":                   "파일 처리가 지연되고 있습니다. 나중에 다시 시도하세요.",
+	"Report sent":                                                 "신고 접수됨",
+	"Reports dismissed":                                           "신고 기각됨",
+	"Moderators will review it.":                                  "운영자가 확인합니다.",
+	"The name is longer than %d characters.":                      "이름이 %d자를 초과했습니다.",
+	"The file is larger than %d MB.":                              "파일 크기가 %d MB를 초과했습니다.",
+	"The sticker is larger than 2 MB.":                            "스티커 크기가 2 MB를 초과했습니다.",
+	"You can attach up to %d files per post.":                     "글당 최대 %d개의 파일을 첨부할 수 있습니다.",
+	"Too fast. Wait %d s.":                                        "너무 빠릅니다. %d초 후 다시 시도하세요.",
+	"Animated WebP is not supported. Upload a GIF or WebM.":       "움직이는 WebP는 지원하지 않습니다. GIF나 WebM을 올려 주세요.",
+	"The file is damaged or cannot be read.":                      "파일이 손상되었거나 읽을 수 없습니다.",
+	"Video and audio are disabled. You can attach only pictures.": "영상과 오디오 첨부가 꺼져 있습니다. 이미지만 첨부할 수 있습니다.",
+	"The resolution is too high.":                                 "해상도가 너무 높습니다.",
+	"You can attach JPEG, PNG, GIF, WebP, MP4, WebM, MKV, AVI, WMV, FLV, MP3 and OGG.": "JPEG, PNG, GIF, WebP, MP4, WebM, MKV, AVI, WMV, FLV, MP3, OGG 파일만 첨부할 수 있습니다.",
+	"Stickers are disabled.":                                          "스티커가 꺼져 있습니다.",
+	"This sticker does not exist.":                                    "존재하지 않는 스티커입니다.",
+	"This file is banned.":                                            "차단된 파일입니다.",
+	"You can delete your post only within an hour.":                   "작성 후 1시간 이내에만 내 글을 삭제할 수 있습니다.",
+	"This is not your post, or your cookie has changed.":              "본인의 글이 아니거나 쿠키가 변경되었습니다.",
+	"The thread already has replies. Only a moderator can delete it.": "이미 답글이 달린 스레드는 운영자만 삭제할 수 있습니다.",
+	"Too many reports. Try again in an hour.":                         "신고가 너무 많습니다. 1시간 후 다시 시도하세요.",
+	"The reason must have 1 to 200 characters.":                       "사유는 1자 이상 200자 이하로 입력하세요.",
+	"This reaction does not exist.":                                   "존재하지 않는 반응입니다.",
+	"The search text is longer than 120 characters.":                  "검색어가 120자를 초과했습니다.",
+	"The search took too long. Use a more specific text.":             "검색 시간이 초과되었습니다. 더 구체적인 검색어를 입력하세요.",
+	"The files are too large.":                                        "파일 크기가 너무 큽니다.",
+	"This page does not exist. The thread may have been deleted.":     "존재하지 않는 페이지입니다. 스레드가 삭제되었을 수 있습니다.",
+	"You do not have access.":                                         "접근 권한이 없습니다.",
+	"Solve the captcha.":                                              "자동입력방지 문자를 입력하세요.",
+	"The request was cancelled.":                                      "요청이 취소되었습니다.",
+	"Server error. Try again.":                                        "서버 오류입니다. 다시 시도하세요.",
+	"Something went wrong":                                            "문제가 발생했습니다",
+	"Not found":                                                       "찾을 수 없음",
+	"Post #%d":                                                        "글 #%d",
+	"Poll":                                                            "투표",
+	"#poll Question | Option 1 | Option 2":                            "#poll 질문 | 항목 1 | 항목 2",
+	"Video from a link (TikTok, Shorts, X)":                           "링크로 영상 첨부 (TikTok, Shorts, X)",
+	"Rotation":                                                        "회전",
+	"A post can have only one poll.":                                  "글 하나에는 투표 하나만 넣을 수 있습니다.",
+	"Enter a poll question.":                                          "투표 질문을 입력하세요.",
+	"The poll question is longer than %d characters.":                 "투표 질문이 %d자를 초과했습니다.",
+	"A poll must have between %d and %d options.":                     "투표 항목은 %d개 이상 %d개 이하이어야 합니다.",
+	"A poll option cannot be empty.":                                  "투표 항목은 비워 둘 수 없습니다.",
+	"A poll option is longer than %d characters.":                     "투표 항목이 %d자를 초과했습니다.",
+	"Choose a poll option.":                                           "투표 항목을 선택하세요.",
+	"This poll option does not exist.":                                "존재하지 않는 투표 항목입니다.",
+	"Video uploads by link are disabled.":                             "링크 영상 업로드가 꺼져 있습니다.",
+	"Only TikTok, YouTube Shorts and X links are supported.":          "TikTok, YouTube Shorts, X 링크만 지원합니다.",
+	"The server does not download files from this address.":           "이 주소에서는 파일을 내려받을 수 없습니다.",
+	"The server is not set up to download from links.":                "서버에 링크 다운로드가 설정되어 있지 않습니다.",
+	"Could not download the video from the link.":                     "링크에서 영상을 내려받지 못했습니다.",
+	"The video took too long to download.":                            "영상 다운로드 시간이 초과되었습니다.",
+	"Video rotation must be 0, 90, 180 or 270 degrees.":               "영상 회전 각도는 0, 90, 180, 270도만 가능합니다.",
+	"Janitor":     "부운영자",
+	"Moderator":   "운영자",
+	"Board owner": "게시판 주인",
+	"Admin":       "관리자",
 }

@@ -68,14 +68,14 @@ export async function postMenu(link, { thread, removePost, hidePost }) {
   } else {
     const fallback = document.createElement('a');
     fallback.href = link.href;
-    fallback.textContent = tr('Открыть действия на отдельной странице', 'Open actions on a separate page');
+    fallback.textContent = tr('Открыть действия на отдельной странице', 'Open actions on a separate page', '별도 페이지에서 작업 열기');
     menu.replaceChildren(fallback);
   }
   const post = link.closest('.post[id]');
   if (post) {
     const hide = document.createElement('button');
     hide.className = 'link hide-post';
-    hide.textContent = tr('Скрыть пост', 'Hide post');
+    hide.textContent = tr('Скрыть пост', 'Hide post', '글 숨기기');
     hide.onclick = () => {
       menu.hidePopover();
       hidePost(post).focus({ preventScroll: true });
@@ -123,7 +123,7 @@ async function submitAction(event, thread, removePost) {
       location.reload();
     }
   } catch {
-    status.textContent = tr('Сервер не ответил.', 'The server did not respond.');
+    status.textContent = tr('Сервер не ответил.', 'The server did not respond.', '서버 응답이 없습니다.');
   } finally {
     button.disabled = false;
   }

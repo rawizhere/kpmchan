@@ -286,14 +286,20 @@ func fileFormat(f board.File) string {
 var (
 	weekdaysRU = [...]string{"Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"}
 	weekdaysEN = [...]string{"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"}
+	weekdaysKO = [...]string{"일", "월", "화", "수", "목", "금", "토"}
 )
 
 // stamp prints a time in the site zone. app.js switches it to the visitor's zone.
 func stamp(at time.Time, zone *time.Location) templ.Component {
 	return templ.ComponentFunc(func(ctx context.Context, w io.Writer) error {
 		local := at.In(zone)
-		day := weekdaysRU[local.Weekday()]
-		if LangOf(ctx) == "en" {
+		var day string
+		switch LangOf(ctx) {
+		case "ru":
+			day = weekdaysRU[local.Weekday()]
+		case "ko":
+			day = weekdaysKO[local.Weekday()]
+		default:
 			day = weekdaysEN[local.Weekday()]
 		}
 		_, err := fmt.Fprintf(w, `<time datetime="%s">%s %s %s</time>`, at.UTC().Format(time.RFC3339),

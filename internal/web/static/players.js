@@ -42,7 +42,7 @@ async function loadCover(card) {
       if (duration) by.textContent += ' · ' + formatDuration(duration);
       if (video) {
         card.dataset.video = video;
-        card.querySelector('button').title = tr('Открыть видео', 'Open video');
+        card.querySelector('button').title = tr('Открыть видео', 'Open video', '영상 열기');
       }
     }
     if (title) card.querySelector('strong').textContent = title;
@@ -86,28 +86,28 @@ export function addPlayers(container) {
     const toggle = document.createElement('button');
     toggle.type = 'button';
     toggle.setAttribute('aria-expanded', 'false');
-    toggle.title = tr('Открыть плеер', 'Open player');
+    toggle.title = tr('Открыть плеер', 'Open player', '플레이어 열기');
     const art = document.createElement('span');
     art.className = 'art';
     const label = document.createElement('span');
     const name = document.createElement('strong');
     name.textContent = {
-      x: tr('Пост в X', 'Post on X'),
+      x: tr('Пост в X', 'Post on X', 'X 게시물'),
       imgur: 'Imgur',
-      youtube: tr('Видео', 'Video'),
-      track: tr('Трек', 'Track'),
-      playlist: tr('Плейлист', 'Playlist'),
-      album: tr('Альбом', 'Album'),
+      youtube: tr('Видео', 'Video', '영상'),
+      track: tr('Трек', 'Track', '트랙'),
+      playlist: tr('Плейлист', 'Playlist', '재생목록'),
+      album: tr('Альбом', 'Album', '앨범'),
     }[media.kind];
     const by = document.createElement('small');
     by.textContent = media.provider;
-    if (media.kind === 'x') toggle.title = tr('Открыть пост в X', 'Open post on X');
-    if (media.kind === 'imgur') toggle.title = tr('Открыть Imgur', 'Open Imgur');
-    if (media.start) by.textContent += tr(' · с ', ' · from ') + Math.floor(media.start / 60) + ':' + pad(media.start % 60);
+    if (media.kind === 'x') toggle.title = tr('Открыть пост в X', 'Open post on X', 'X 게시물 열기');
+    if (media.kind === 'imgur') toggle.title = tr('Открыть Imgur', 'Open Imgur', 'Imgur 열기');
+    if (media.start) by.textContent += tr(' · с ', ' · from ', ' · 시작 ') + Math.floor(media.start / 60) + ':' + pad(media.start % 60);
     label.append(name, by);
     toggle.append(art, label);
     link.title = link.href;
-    link.setAttribute('aria-label', tr('Открыть в ', 'Open on ') + media.provider);
+    link.setAttribute('aria-label', tr('Открыть в ', 'Open on ', '다음에서 열기: ') + media.provider);
     link.textContent = '↗';
     link.replaceWith(card);
     card.append(toggle, link);
@@ -119,7 +119,7 @@ export function addPlayers(container) {
       }
       const current = card.querySelector('iframe, video');
       toggle.setAttribute('aria-expanded', String(!current));
-      toggle.title = current ? tr('Открыть плеер', 'Open player') : tr('Закрыть плеер', 'Close player');
+      toggle.title = current ? tr('Открыть плеер', 'Open player', '플레이어 열기') : tr('Закрыть плеер', 'Close player', '플레이어 닫기');
       if (current) {
         current.remove();
         return;

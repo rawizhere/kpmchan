@@ -158,7 +158,7 @@ templ roomOptions(maxSeconds, repeatSeconds int, hostOnly bool) {
 					if n == 0 {
 						{ tr(ctx, "Allowed") }
 					} else {
-						{ tr(ctx, "Only after") } { roomLength(ctx, n) }
+						{ Format(LangOf(ctx), "Only after %s", roomLength(ctx, n)) }
 					}
 				</option>
 			}

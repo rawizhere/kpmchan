@@ -83,7 +83,7 @@ templ threadPreview(t board.Thread, zone *time.Location, lcp bool) {
 			if i == 0 {
 				<p class="links">
 					if t.Omitted() > 0 {
-						{ tr(ctx, "Omitted") } { plural(ctx, t.Omitted(), "reply") }
+						{ omittedReplies(ctx, t.Omitted()) }
 					}
 					<a href={ templ.SafeURL(threadPath(t.Board, t.ID)) }>{ tr(ctx, "Open thread") }</a>
 				</p>

@@ -11,30 +11,42 @@ import (
 )
 
 var (
-	monthsRU     = [...]string{"Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"}
-	monthsOfRU   = [...]string{"января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"}
-	longWeekdays = [...]string{"воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота"}
+	monthsRU       = [...]string{"Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"}
+	monthsOfRU     = [...]string{"января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"}
+	longWeekdays   = [...]string{"воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота"}
+	longWeekdaysKO = [...]string{"일요일", "월요일", "화요일", "수요일", "목요일", "금요일", "토요일"}
 )
 
 func monthName(ctx context.Context, m time.Month) string {
-	if LangOf(ctx) == "en" {
+	switch LangOf(ctx) {
+	case "ru":
+		return monthsRU[m-1]
+	case "ko":
+		return fmt.Sprintf("%d월", m)
+	default:
 		return m.String()
 	}
-	return monthsRU[m-1]
 }
 
 func dayName(ctx context.Context, day time.Time, year bool) string {
-	if LangOf(ctx) == "en" {
+	switch LangOf(ctx) {
+	case "ru":
+		text := fmt.Sprintf("%d %s", day.Day(), monthsOfRU[day.Month()-1])
+		if year {
+			text += " " + strconv.Itoa(day.Year())
+		}
+		return text + ", " + longWeekdays[day.Weekday()]
+	case "ko":
+		if year {
+			return fmt.Sprintf("%d년 %d월 %d일 %s", day.Year(), day.Month(), day.Day(), longWeekdaysKO[day.Weekday()])
+		}
+		return fmt.Sprintf("%d월 %d일 %s", day.Month(), day.Day(), longWeekdaysKO[day.Weekday()])
+	default:
 		if year {
 			return day.Format("January 2, 2006, Monday")
 		}
 		return day.Format("January 2, Monday")
 	}
-	text := fmt.Sprintf("%d %s", day.Day(), monthsOfRU[day.Month()-1])
-	if year {
-		text += " " + strconv.Itoa(day.Year())
-	}
-	return text + ", " + longWeekdays[day.Weekday()]
 }
 
 // pastReleases counts what already came out in the month that is still going on.
