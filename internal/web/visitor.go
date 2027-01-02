@@ -7,11 +7,13 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/a-h/templ"
+	"golang.org/x/text/language"
 
 	"github.com/rawizhere/pabochan/internal/board"
 	"github.com/rawizhere/pabochan/internal/identity"
@@ -45,16 +47,71 @@ type handler func(w http.ResponseWriter, r *http.Request, v *visitor) error
 
 func detectLang(r *http.Request) string {
 	if c, err := r.Cookie(langCookie); err == nil {
-		if c.Value == "en" || c.Value == "ru" {
+		if c.Value == "en" || c.Value == "ru" || c.Value == "ko" {
 			return c.Value
 		}
 	}
-	accept := strings.ToLower(r.Header.Get("Accept-Language"))
-	enIdx, ruIdx := strings.Index(accept, "en"), strings.Index(accept, "ru")
-	if ruIdx >= 0 && (enIdx < 0 || ruIdx < enIdx) {
-		return "ru"
+	return matchAcceptLanguage(r.Header.Get("Accept-Language"))
+}
+
+var acceptLangQRe = regexp.MustCompile(`^(?:0(?:\.[0-9]{1,3})?|1(?:\.0{1,3})?)$`)
+
+// matchAcceptLanguage picks the highest-q supported base language (en/ru/ko), skipping malformed tags.
+func matchAcceptLanguage(header string) string {
+	bestLang := "en"
+	bestQ := 0.0
+	for item := range strings.SplitSeq(header, ",") {
+		tagPart, params, hasParams := strings.Cut(strings.TrimSpace(item), ";")
+		tagPart = strings.TrimSpace(tagPart)
+		if tagPart == "" || tagPart == "*" || strings.Contains(tagPart, "_") {
+			continue
+		}
+		q := 1.0
+		if hasParams {
+			validQ := true
+			for p := range strings.SplitSeq(params, ";") {
+				p = strings.TrimSpace(p)
+				if p == "" {
+					continue
+				}
+				k, v, ok := strings.Cut(p, "=")
+				if !strings.EqualFold(strings.TrimSpace(k), "q") {
+					continue
+				}
+				v = strings.TrimSpace(v)
+				if !ok || !acceptLangQRe.MatchString(v) {
+					validQ = false
+					break
+				}
+				parsed, err := strconv.ParseFloat(v, 64)
+				if err != nil {
+					validQ = false
+					break
+				}
+				q = parsed
+			}
+			if !validQ || q == 0 {
+				continue
+			}
+		}
+		tag, err := language.Parse(tagPart)
+		if err != nil {
+			continue
+		}
+		base, conf := tag.Base()
+		if conf != language.Exact {
+			continue
+		}
+		code := base.String()
+		if code != "en" && code != "ru" && code != "ko" {
+			continue
+		}
+		if q > bestQ {
+			bestQ = q
+			bestLang = code
+		}
 	}
-	return "en"
+	return bestLang
 }
 
 func detectTheme(r *http.Request) string {
@@ -106,10 +163,7 @@ func (s *Server) setLang(w http.ResponseWriter, r *http.Request, _ *visitor) err
 	if err := r.ParseForm(); err != nil {
 		return err
 	}
-	lang := r.PostForm.Get("lang")
-	if lang != "ru" {
-		lang = "en"
-	}
+	lang := view.NormalizeLang(r.PostForm.Get("lang"))
 	s.setCookie(w, langCookie, lang, 365*24*time.Hour)
 	back := r.PostForm.Get("back")
 	if back == "" {
@@ -138,6 +192,8 @@ func (s *Server) staffOnly(h handler) handler {
 			}
 			return board.ErrForbidden
 		}
+		v.lang = "en"
+		r = r.WithContext(view.WithLang(r.Context(), "en"))
 		return h(w, r, v)
 	}
 }

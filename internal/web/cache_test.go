@@ -128,7 +128,7 @@ func TestThreadInvalidation(t *testing.T) {
 	check := func(want ...int64) {
 		t.Helper()
 		for _, id := range []int64{0, a, b, c} {
-			for _, lang := range []string{"en", "ru"} {
+			for _, lang := range []string{"en", "ru", "ko"} {
 				built := false
 				_, err := s.fragment(view.WithLang(ctx, lang), fmt.Sprint(id), func(context.Context) (fragment, templ.Component, error) {
 					built = true

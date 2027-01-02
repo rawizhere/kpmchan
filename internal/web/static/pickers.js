@@ -9,12 +9,12 @@ function addEmojiPicker(form) {
   const markupBar = document.createElement('div');
   markupBar.className = 'markup-tools';
   for (const [label, title, before, after] of [
-    ['B', tr('Жирный', 'Bold'), '**', '**'],
-    ['I', tr('Курсив', 'Italic'), '*', '*'],
-    ['S', tr('Зачёркнутый', 'Strikethrough'), '~~', '~~'],
-    ['||', tr('Спойлер', 'Spoiler'), '||', '||'],
-    ['>', tr('Цитата', 'Quote'), '>', ''],
-    ['`', tr('Код', 'Code'), '`', '`'],
+    ['B', tr('Жирный', 'Bold', '굵게'), '**', '**'],
+    ['I', tr('Курсив', 'Italic', '기울임'), '*', '*'],
+    ['S', tr('Зачёркнутый', 'Strikethrough', '취소선'), '~~', '~~'],
+    ['||', tr('Спойлер', 'Spoiler', '스포일러'), '||', '||'],
+    ['>', tr('Цитата', 'Quote', '인용'), '>', ''],
+    ['`', tr('Код', 'Code', '코드'), '`', '`'],
   ]) {
     const button = document.createElement('button');
     button.type = 'button';
@@ -32,7 +32,7 @@ function addEmojiPicker(form) {
   }
   const picker = document.createElement('details');
   const summary = document.createElement('summary');
-  summary.textContent = tr('Эмодзи', 'Emoji');
+  summary.textContent = tr('Эмодзи', 'Emoji', '이모지');
   const choices = document.createElement('div');
   choices.className = 'emoji';
   picker.append(summary, choices);
@@ -78,7 +78,7 @@ function addStickerPicker(form) {
   if (!input || !tools) return;
   const picker = document.createElement('details');
   const summary = document.createElement('summary');
-  summary.textContent = tr('Стикеры', 'Stickers');
+  summary.textContent = tr('Стикеры', 'Stickers', '스티커');
   const grid = document.createElement('div');
   grid.className = 'sticker-grid';
   picker.append(summary, grid);
@@ -91,7 +91,7 @@ function addStickerPicker(form) {
   const clear = document.createElement('button');
   clear.type = 'button';
   clear.className = 'link';
-  clear.textContent = tr('Убрать стикер', 'Remove sticker');
+  clear.textContent = tr('Убрать стикер', 'Remove sticker', '스티커 제거');
   clear.onclick = () => { input.value = ''; sync(); };
   picked.append(pickedImg, clear);
   tools.after(picked);
@@ -107,7 +107,7 @@ function addStickerPicker(form) {
     if (!picker.open || built) return;
     const list = await loadStickers();
     if (!list.length) {
-      grid.textContent = tr('Стикеры ещё загружаются…', 'Stickers are still loading…');
+      grid.textContent = tr('Стикеры ещё загружаются…', 'Stickers are still loading…', '스티커 불러오는 중…');
       return;
     }
     built = true;
@@ -165,7 +165,7 @@ function attachments(form) {
   input.parentElement.after(list);
   const picker = document.createElement('span');
   picker.className = 'file-picker';
-  picker.textContent = tr('Добавить файлы', 'Add files');
+  picker.textContent = tr('Добавить файлы', 'Add files', '파일 추가');
   input.before(picker);
   picker.append(input);
   let files = [];
@@ -188,7 +188,7 @@ function attachments(form) {
       label.textContent = file.name;
       const remove = document.createElement('button');
       remove.type = 'button';
-      remove.textContent = tr('Убрать', 'Remove');
+      remove.textContent = tr('Убрать', 'Remove', '제거');
       remove.setAttribute('aria-label', remove.textContent + ' ' + file.name);
       remove.onclick = () => {
         update(files.filter((_, i) => i !== index));
@@ -205,7 +205,7 @@ function attachments(form) {
     let message = '';
     for (const file of incoming) {
       if (maxBytes && file.size > maxBytes) {
-        message = tr(`Файл «${file.name}» больше ${maxFileMB} МБ.`, `${file.name} is larger than ${maxFileMB} MB.`);
+        message = tr(`Файл «${file.name}» больше ${maxFileMB} МБ.`, `${file.name} is larger than ${maxFileMB} MB.`, `${file.name} 파일 크기가 ${maxFileMB} MB를 초과합니다.`);
         continue;
       }
       if (maxFiles && next.length >= maxFiles) {
@@ -257,7 +257,7 @@ function iconPicker(form) {
   const toggle = document.createElement('button');
   toggle.type = 'button';
   toggle.className = 'link';
-  toggle.textContent = tr('Сетка', 'Grid');
+  toggle.textContent = tr('Сетка', 'Grid', '격자');
   toggle.setAttribute('aria-expanded', 'false');
   toggle.onclick = () => {
     grid.hidden = !grid.hidden;

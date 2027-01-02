@@ -7,7 +7,7 @@ function showActiveRooms(n) {
   a.querySelector('path')?.setAttribute('d', `M3 5h18v12H3zM8 21h8M${n > 0 ? '9 6v10l8-5z' : '10 8.5v5l4-2.5z'}`);
   if (n > 0) {
     const b = a.querySelector('b') || a.appendChild(document.createElement('b'));
-    b.title = tr('Зрителей сейчас', 'Viewers now');
+    b.title = tr('Зрителей сейчас', 'Viewers now', '현재 시청자');
     b.textContent = n;
   } else {
     a.querySelector('b')?.remove();
@@ -157,7 +157,7 @@ export function setupLive(thread, { onPost, onReactions, onPoll, onRemoved, onRo
     const update = document.createElement('a');
     update.href = '#';
     update.className = 'live-update';
-    update.textContent = tr('Обновить', 'Update');
+    update.textContent = tr('Обновить', 'Update', '새로고침');
     update.setAttribute('aria-label', update.textContent);
     update.onclick = (event) => {
       event.preventDefault();
@@ -176,7 +176,7 @@ export function setupLive(thread, { onPost, onReactions, onPoll, onRemoved, onRo
     box.type = 'checkbox';
     box.checked = liveWanted;
     const text = document.createElement('span');
-    text.textContent = tr('Авто', 'Auto');
+    text.textContent = tr('Авто', 'Auto', '자동');
     timerEl = document.createElement('span');
     timerEl.className = 'live-timer';
     timerEl.hidden = !liveWanted;

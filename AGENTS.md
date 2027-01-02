@@ -30,7 +30,7 @@ A server-rendered imageboard. Go standard library HTTP, templ, pgx, plain CSS an
 - Every new feature that an admin may want to turn off gets a field in `board.Settings` or `store.BridgeOptions`, with a safe default. A `board.Settings` field needs an input named like its JSON key, and a number needs a line in `settingRanges`.
 - Pages must work without JavaScript. The CSP forbids inline scripts and styles.
 - Never log or store a raw visitor address, and never put the bot token into an error.
-- Return `board.Invalid` for mistakes the visitor can fix. Its text is shown as is, or in Russian from `ruStrings`.
-- The project is in English: code, comments, docs and new interface text, in Telegram too. Russian is an optional translation of the pages visitors see: wrap their text in `tr` or `Translate` and add the Russian to `ruStrings`. The staff panel and Telegram are only in English.
+- Return `board.Invalid` for mistakes the visitor can fix. Its text is shown as is, or translated via `ruStrings` / `koStrings`.
+- The project is in English: code, comments, docs and new interface text, in Telegram too. Russian (`ruStrings`) and Korean (`koStrings`) are optional translations of the pages visitors see: wrap their text in `tr` or `Translate` and add both translations. The staff panel and Telegram are only in English.
 - Labels use plain text or `[brackets]`, not emoji.
 - Comments take one line and explain why.

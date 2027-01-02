@@ -1,4 +1,4 @@
-import { en, tr, pad, fileLimit, fromServer, readStorage, writeStorage, openDialog } from './ui.js';
+import { lang, tr, pad, fileLimit, fromServer, readStorage, writeStorage, openDialog } from './ui.js';
 import { setupNavigation } from './navigation.js';
 import { showPoll, showReactions } from './reactions.js';
 
@@ -53,7 +53,7 @@ let replies = 0;
 let pageAbort;
 let closePreviews;
 
-const weekdays = en ? ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] : ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
+const weekdays = lang === 'ru' ? ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'] : lang === 'ko' ? ['일', '월', '화', '수', '목', '금', '토'] : ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 function localTimes(root) {
   for (const time of root.querySelectorAll('time[datetime]')) {
     const d = new Date(time.dateTime);
@@ -62,7 +62,7 @@ function localTimes(root) {
     if (koreanDay) {
       const day = `${pad(d.getDate())}/${pad(d.getMonth() + 1)}`;
       const sameDay = koreanDay.endsWith(`${pad(d.getMonth() + 1)}-${pad(d.getDate())}`);
-      time.textContent = `· ${tr('у вас', 'your time')} ${sameDay ? '' : day + ' '}${hour}`;
+      time.textContent = `· ${tr('у вас', 'your time', '내 시간')} ${sameDay ? '' : day + ' '}${hour}`;
       time.hidden = d.getTimezoneOffset() === -540;
       continue;
     }
@@ -250,7 +250,7 @@ function hidePost(post) {
 function collapsePost(post) {
   const show = document.createElement('button');
   show.className = 'link show-post';
-  show.textContent = tr('Показать пост №', 'Show post #') + post.id.slice(1);
+  show.textContent = tr('Показать пост №', 'Show post #', '글 보기 #') + post.id.slice(1);
   post.querySelector('.post-content').hidden = true;
   post.querySelectorAll('audio, video').forEach(media => media.pause());
   post.prepend(show);
@@ -411,12 +411,17 @@ function addReplyLinks(post, id) {
   }
 }
 
-const plurals = new Intl.PluralRules(en ? 'en' : 'ru');
+const plurals = new Intl.PluralRules(lang);
 function changeCount(by) {
   replies = Math.max(0, replies + by);
-  const unit = en ? { one: 'reply', other: 'replies' } : { one: 'ответ', few: 'ответа', many: 'ответов' };
   const count = document.querySelector('.links .count');
-  if (count) count.textContent = replies + ' ' + unit[plurals.select(replies)];
+  if (!count) return;
+  if (lang === 'ko') {
+    count.textContent = `답글 ${replies}개`;
+    return;
+  }
+  const unit = lang === 'ru' ? { one: 'ответ', few: 'ответа', many: 'ответов' } : { one: 'reply', other: 'replies' };
+  count.textContent = replies + ' ' + unit[plurals.select(replies)];
 }
 
 function insertPost(id, html) {
@@ -441,8 +446,9 @@ function insertPost(id, html) {
     unread += 1;
     counter.dataset.count = '+' + unread;
     counter.hidden = false;
-    counter.textContent = chatFeed ? '↓ ' + unread + (en ? ' new' : (plurals.select(unread) === 'one' ? ' новое' : ' новых')) : '+' + unread;
-    counter.setAttribute('aria-label', tr('Новых постов: ', 'New posts: ') + unread);
+    const newLabel = lang === 'ru' ? `↓ ${unread}${plurals.select(unread) === 'one' ? ' новое' : ' новых'}` : lang === 'ko' ? `↓ 새 글 ${unread}개` : `↓ ${unread} new`;
+    counter.textContent = chatFeed ? newLabel : '+' + unread;
+    counter.setAttribute('aria-label', tr('Новых постов: ', 'New posts: ', '새 글: ') + unread);
     document.title = `(${unread}) ${title}`;
   }
 }
@@ -460,7 +466,7 @@ function removePost(id) {
     document.querySelector('.respond')?.remove();
     document.querySelector('.composer')?.close();
     reply.hidden = false;
-    document.getElementById('reply').textContent = tr('Тред удалён.', 'Thread deleted.');
+    document.getElementById('reply').textContent = tr('Тред удалён.', 'Thread deleted.', '스레드가 삭제되었습니다.');
   }
 }
 
@@ -565,7 +571,7 @@ function bindForm(form, signal) {
       return;
     }
     if (form.elements.body?.value === '' && !filesInput?.files.length && !form.elements.sticker?.value && !form.elements.video_url?.value.trim()) {
-      error.textContent = tr('Напишите текст, выберите стикер или приложите файл.', 'Write a message, pick a sticker or attach a file.');
+      error.textContent = tr('Напишите текст, выберите стикер или приложите файл.', 'Write a message, pick a sticker or attach a file.', '내용을 입력하거나 스티커 또는 파일을 첨부하세요.');
       error.hidden = false;
       form.elements.body.focus();
       error.scrollIntoView({ block: 'nearest' });
@@ -610,7 +616,7 @@ function bindForm(form, signal) {
       else document.getElementById(`p${answer.id}`)?.scrollIntoView({ block: 'nearest' });
     } catch {
       if (signal.aborted) return;
-      error.textContent = tr('Сервер не ответил. Проверьте, появился ли пост в треде.', 'The server did not respond. Check whether your post appeared in the thread.');
+      error.textContent = tr('Сервер не ответил. Проверьте, появился ли пост в треде.', 'The server did not respond. Check whether your post appeared in the thread.', '서버 응답이 없습니다. 스레드에 글이 올라왔는지 확인하세요.');
       error.hidden = false;
     } finally {
       button.disabled = false;

@@ -83,18 +83,18 @@ function openRoom(url) {
     dialog.querySelector('header a').href = dialog.querySelector('iframe').src = url;
     return;
   }
-  const visit = control('a', 'M14 4h6v6M20 4l-9 9M18 14v6H4V6h6', tr('Перейти в комнату', 'Go to the room'));
+  const visit = control('a', 'M14 4h6v6M20 4l-9 9M18 14v6H4V6h6', tr('Перейти в комнату', 'Go to the room', '방으로 이동'));
   visit.href = url;
-  dialog = openDialog(tr('Комната', 'Room'), visit, false);
+  dialog = openDialog(tr('Комната', 'Room', '방'), visit, false);
   dialog.className = 'room-window';
   const close = dialog.querySelector('.dismiss');
-  close.replaceWith(control('button', 'M6 6l12 12M18 6L6 18', tr('Закрыть', 'Close'), () => dialog.close()));
+  close.replaceWith(control('button', 'M6 6l12 12M18 6L6 18', tr('Закрыть', 'Close', '닫기'), () => dialog.close()));
   const frame = document.createElement('iframe');
-  frame.title = tr('Комната', 'Room');
+  frame.title = tr('Комната', 'Room', '방');
   frame.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture';
   frame.src = url;
   let compact = readStorage('room-compact') === '1';
-  const rotate = control('button', 'M20 4v6h-6M20 10a8 8 0 1 0 0 5', tr('Повернуть', 'Rotate'), () => {
+  const rotate = control('button', 'M20 4v6h-6M20 10a8 8 0 1 0 0 5', tr('Повернуть', 'Rotate', '회전'), () => {
     frame.contentDocument.querySelector('[data-rotate]')?.click();
     fit();
   });
@@ -108,7 +108,7 @@ function openRoom(url) {
     dialog.classList.toggle('turned', Boolean(frame.contentDocument?.querySelector('.screen.turned')));
   }
   function apply() {
-    toggle.title = toggle.lastChild.textContent = compact ? tr('Показать чат', 'Show chat') : tr('Скрыть чат', 'Hide chat');
+    toggle.title = toggle.lastChild.textContent = compact ? tr('Показать чат', 'Show chat', '채팅 보이기') : tr('Скрыть чат', 'Hide chat', '채팅 숨기기');
     dialog.classList.toggle('compact', compact);
     frame.contentDocument?.body?.toggleAttribute('data-compact', compact);
     dialog.style.height = '';
@@ -121,7 +121,7 @@ function openRoom(url) {
   stage.className = 'stage';
   stage.append(frame);
   const grip = document.createElement('i');
-  grip.title = tr('Потяните, чтобы изменить размер. Двойной щелчок вернёт обычный.', 'Drag to resize. Double-click to reset.');
+  grip.title = tr('Потяните, чтобы изменить размер. Двойной щелчок вернёт обычный.', 'Drag to resize. Double-click to reset.', '드래그하여 크기 조정. 더블 클릭하면 초기화됩니다.');
   resizable(grip);
   dialog.append(stage, grip);
   apply();

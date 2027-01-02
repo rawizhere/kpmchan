@@ -381,11 +381,13 @@
     background-image: linear-gradient(color-mix(in srgb, var(--personal) 6%, transparent) 0 100%);
   }
   .post:is(.mine, .to-me).op > .post-content { padding: 0.4rem 0.7rem; }
-  .post.mine .number::after { content: " (Вы)"; }
-  :root[lang="en"] .post.mine .number::after { content: " (You)"; }
+  .post.mine .number::after { content: " (You)"; }
+  :root[lang="ru"] .post.mine .number::after { content: " (Вы)"; }
+  :root[lang="ko"] .post.mine .number::after { content: " (나)"; }
   .body .ref.mine-ref:not(.spoiler *) { color: light-dark(#915515, #e3ba79); }
-  .post.to-me .body .ref.mine-ref::after { content: " (Вам)"; }
-  :root[lang="en"] .post.to-me .body .ref.mine-ref::after { content: " (You)"; }
+  .post.to-me .body .ref.mine-ref::after { content: " (You)"; }
+  :root[lang="ru"] .post.to-me .body .ref.mine-ref::after { content: " (Вам)"; }
+  :root[lang="ko"] .post.to-me .body .ref.mine-ref::after { content: " (나에게)"; }
   .post .number:hover, .ref:hover { text-decoration: underline; }
 
   .files { display: flex; flex-wrap: wrap; gap: 0.6rem; margin-block: 0.25rem; }
@@ -419,8 +421,9 @@
   .dice { padding: 0 0.3em; background: var(--mark); }
   .replies { display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.5rem; margin-top: 0.3rem; padding-inline-end: 2rem; color: var(--muted); font-size: 0.8rem; }
   .replies:not(:has(a)) { display: none; }
-  .replies::before { content: "Ответы:"; }
-  :root[lang="en"] .replies::before { content: "Replies:"; }
+  .replies::before { content: "Replies:"; }
+  :root[lang="ru"] .replies::before { content: "Ответы:"; }
+  :root[lang="ko"] .replies::before { content: "답글:"; }
   .hp { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
   .preview { position: fixed; inset: auto; z-index: 1; max-width: min(40rem, 95vw); max-height: 80vh; margin: 0; padding: 0; overflow: auto; background: var(--raised); border: 1px solid var(--line); color: inherit; pointer-events: auto; }
   .preview .post { padding: 0; }

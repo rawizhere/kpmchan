@@ -1,8 +1,8 @@
-const en = document.documentElement.lang === 'en';
-const tr = (ru, enText) => (en ? enText : ru);
+const lang = document.documentElement.lang === 'ru' ? 'ru' : document.documentElement.lang === 'ko' ? 'ko' : 'en';
+const tr = (ru, enText, ko) => (lang === 'ru' ? ru : lang === 'ko' ? ko : enText);
 const pad = (n) => String(n).padStart(2, '0');
 const formatDuration = (n) => (n > 0 ? (n >= 3600 ? `${Math.floor(n / 3600)}:${pad(Math.floor((n % 3600) / 60))}` : Math.floor(n / 60)) + `:${pad(n % 60)}` : '');
-const fileLimit = (maxFiles) => tr(`Файлов в посте может быть не больше ${maxFiles}.`, `You can attach up to ${maxFiles} files per post.`);
+const fileLimit = (maxFiles) => tr(`Файлов в посте может быть не больше ${maxFiles}.`, `You can attach up to ${maxFiles} files per post.`, `글당 최대 ${maxFiles}개의 파일을 첨부할 수 있습니다.`);
 const youtubeOrigin = () => `https://www.youtube${'ytNocookie' in document.body.dataset ? '-nocookie' : ''}.com`;
 
 function readStorage(key) {
@@ -35,7 +35,7 @@ function openDialog(label, heading, modal = true) {
   const header = document.createElement('header');
   const close = document.createElement('button');
   close.className = 'dismiss';
-  close.textContent = tr('Закрыть', 'Close');
+  close.textContent = tr('Закрыть', 'Close', '닫기');
   close.onclick = () => dialog.close();
   header.append(heading, close);
   dialog.append(header);
@@ -50,4 +50,4 @@ function parseDocument(html) {
   return new DOMParser().parseFromString(policy ? policy.createHTML(html) : html, 'text/html');
 }
 
-export { en, tr, pad, formatDuration, fileLimit, youtubeOrigin, readStorage, writeStorage, fromServer, parseDocument, openDialog };
+export { lang, tr, pad, formatDuration, fileLimit, youtubeOrigin, readStorage, writeStorage, fromServer, parseDocument, openDialog };

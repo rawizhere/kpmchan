@@ -1,9 +1,10 @@
-import { en, tr } from './ui.js';
+import { lang, tr } from './ui.js';
 
-const votePlurals = new Intl.PluralRules(en ? 'en' : 'ru');
+const votePlurals = new Intl.PluralRules(lang);
 
 function voteCountText(total) {
-  const unit = en ? { one: 'vote', other: 'votes' } : { one: 'голос', few: 'голоса', many: 'голосов' };
+  if (lang === 'ko') return `${total}표`;
+  const unit = lang === 'ru' ? { one: 'голос', few: 'голоса', many: 'голосов' } : { one: 'vote', other: 'votes' };
   return total + ' ' + unit[votePlurals.select(total)];
 }
 
@@ -41,7 +42,7 @@ export function showReactions(post, counts) {
     count.name = 'emoji';
     count.value = Emoji;
     count.disabled = !reactionChoices.has(Emoji);
-    count.title = tr('Сайт ', 'Web ') + (Total - Telegram) + ' · Telegram ' + Telegram;
+    count.title = tr('Сайт ', 'Web ', '웹 ') + (Total - Telegram) + ' · Telegram ' + Telegram;
     count.textContent = Emoji + ' ' + Total;
     return count;
   }));
@@ -77,8 +78,8 @@ document.addEventListener('submit', async (event) => {
     }
   } catch {
     error.textContent = isPoll
-      ? tr('Не удалось сохранить голос.', 'Could not save your vote.')
-      : tr('Не удалось сохранить реакцию.', 'Could not save your reaction.');
+      ? tr('Не удалось сохранить голос.', 'Could not save your vote.', '투표를 저장하지 못했습니다.')
+      : tr('Не удалось сохранить реакцию.', 'Could not save your reaction.', '반응을 저장하지 못했습니다.');
     error.hidden = false;
   } finally {
     form.removeAttribute('aria-busy');
