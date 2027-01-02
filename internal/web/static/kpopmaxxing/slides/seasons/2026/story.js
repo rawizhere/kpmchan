@@ -81,21 +81,16 @@ function play(app, slides, music, home) {
   let autoplayBlocked = false,
     seekTimer = 0,
     fadeTimer = 0,
-    pendingSeek = null,
-    starts = [];
+    pendingSeek = null;
   const slideDur = (s) => (s.read || READ) + (s.intro || 0) + (s.extra || 0);
+  const starts = [0];
+  for (const s of slides) starts.push(starts.at(-1) + slideDur(s));
   const musicCoversTimeline = () => music && Number.isFinite(music.duration) && music.duration * 1000 >= starts[slides.length];
   // Keep slide start times fixed and let the last slide play the rest of the track.
   const playDur = () => (i === slides.length - 1 && !autoplayBlocked && musicCoversTimeline() ? music.duration * 1000 - starts[i] : slideDur(slides[i]));
   const syncLoop = () => {
     if (music && Number.isFinite(music.duration) && music.duration > 0) music.loop = !musicCoversTimeline();
   };
-  const rebuildTimeline = () => {
-    starts = [0];
-    for (const s of slides) starts.push(starts[starts.length - 1] + slideDur(s));
-    syncLoop();
-  };
-  rebuildTimeline();
   const cancelFade = () => {
     clearInterval(fadeTimer);
     fadeTimer = 0;
@@ -129,6 +124,7 @@ function play(app, slides, music, home) {
     }
     pendingSeek = null;
     music.currentTime = targetTime(idx, offsetMs);
+    if (music.paused && !halted()) syncPlayback(); // the track can end while a seek waits
     fadeIn();
   };
   const seekTo = (idx, offsetMs = 0, immediate = false) => {
@@ -180,14 +176,12 @@ function play(app, slides, music, home) {
       }
     };
     music.onended = () => {
-      if (!musicCoversTimeline() || halted()) return;
+      if (!musicCoversTimeline() || halted() || seekTimer || pendingSeek || i < slides.length - 1) return;
       elapsed = playDur();
-      if (i === slides.length - 1) {
-        running = false;
-        finished = true;
-        fills[i].style.transform = 'scaleX(1)';
-        syncPlayback();
-      }
+      running = false;
+      finished = true;
+      fills[i].style.transform = 'scaleX(1)';
+      syncPlayback();
     };
     for (const type of ['pointerup', 'touchend', 'keydown'])
       addEventListener(type, (e) => {
@@ -243,7 +237,7 @@ function play(app, slides, music, home) {
       }
     });
   if (!CSS.supports('animation-delay: calc(sibling-index() * 0.1s)'))
-    story.querySelectorAll('.rows, .gen-col, .box, .card').forEach((p) => [...p.children].forEach((c, k) => c.style.setProperty('--sibling-index', k + 1)));
+    story.querySelectorAll('.rows, .gen-col, .card').forEach((p) => [...p.children].forEach((c, k) => c.style.setProperty('--sibling-index', k + 1)));
   // Numbers count up from zero as their block rises. A newer run or leaving the slide ends the old run on the final text.
   const still = matchMedia('(prefers-reduced-motion: reduce)');
   const count = (s) =>
@@ -410,7 +404,7 @@ function play(app, slides, music, home) {
   const fit0 = (s) => {
     if (s.hidden) return;
     s.querySelectorAll('.board').forEach(fitBoard);
-    s.querySelectorAll('.rows, .gen-col, .box, .free .chips').forEach((ol) => {
+    s.querySelectorAll('.rows, .gen-col').forEach((ol) => {
       const li = [...ol.children];
       li.forEach((x) => {
         x.hidden = false;
@@ -498,7 +492,8 @@ function play(app, slides, music, home) {
   document.fonts?.load('800 20px Unbounded').then(() => {
     for (const s of els) if (!s.hidden) s.querySelectorAll(wordSelector).forEach(fitWords);
   });
-  const first = +new URLSearchParams(location.search).get('slide') || 0; // a link can open one slide
+  const asked = Number(new URLSearchParams(location.search).get('slide')), // a link can open one slide
+    first = Number.isInteger(asked) ? asked : 0;
   go(first, { seekMusic: first > 0 });
   story.focus();
 }

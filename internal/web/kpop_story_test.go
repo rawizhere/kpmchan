@@ -3,6 +3,9 @@ package web_test
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -53,5 +56,40 @@ func TestWrappedPages(t *testing.T) {
 	grid, others, _ := strings.Cut(season, "<details><summary>")
 	if strings.Contains(grid, "drafter") || !strings.Contains(others, "drafter") {
 		t.Error("a draft is not under the ballots that do not count")
+	}
+}
+
+// Names and nicks come from the ballots, so the story must not mix them up with each other or with built-in properties.
+func TestStoryNames(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatal("node is required to check the story")
+		}
+		t.Skip("node not found")
+	}
+	const script = `
+globalThis.document = { documentElement: { lang: 'en' }, createElement: () => ({}), body: { dataset: {} } };
+const { adapt, shortenNicks } = await import('file://' + process.argv[1]);
+const voters = [{ nick: 'Ann, Bob, Eve', place: 1 }];
+const w = shortenNicks(adapt({
+  people: { 'Ann, Bob, Eve': { answers: 1 }, Kim: { answers: 1 } },
+  artists: [{ name: 'IVE', by: { 'Ann, Bob, Eve': { points: 3 } }, voters: ['Ann, Bob, Eve'] }],
+  matches: [{ pair: ['Ann, Bob, Eve', 'Kim'] }],
+  nominations: [{ id: 'event', top: [{ name: 'Ann, Bob, Eve', voters }] }],
+}));
+const top = w.nominations[0].top[0];
+console.log(JSON.stringify([Object.keys(w.people), w.artists[0].by.Ann[0], w.artists[0].voters, w.matches[0].pair, top.voters, top.name, w.artists[0].by.constructor ?? null]));`
+	model, err := filepath.Abs("static/kpopmaxxing/slides/seasons/2026/model.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(node, "--input-type=module", "-e", script, model).CombinedOutput()
+	if err != nil {
+		t.Fatalf("node: %v: %s", err, out)
+	}
+	const want = `[["Ann","Kim"],3,["Ann"],["Ann","Kim"],[["Ann",1]],"Ann, Bob, Eve",null]`
+	if got := strings.TrimSpace(string(out)); got != want {
+		t.Errorf("story names = %s, want %s", got, want)
 	}
 }

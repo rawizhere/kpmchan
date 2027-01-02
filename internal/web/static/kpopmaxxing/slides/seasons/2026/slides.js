@@ -5,6 +5,8 @@ import {
   broadcastFrames,
   choreoPlan,
   clear,
+  cut,
+  dict,
   duelOrder,
   isLinkText,
   lead,
@@ -12,6 +14,7 @@ import {
   oneLine,
   pctOf,
   rankPlaces,
+  shuffle,
   topCouples,
   voterLines,
   votePages,
@@ -144,7 +147,6 @@ function flopNotebook(w, n) {
 
 // Rankings. Every list gets its own chart, so the four music slides do not look the same.
 const place = (items, i) => items[i].place ?? 1 + items.findIndex((x) => x.v === items[i].v); // a tie shares the place, like the details page
-const voteItem = (t, sub) => ({ name: t.name, sub, v: t.votes, say: votes(t.votes), img: t.img });
 const ranked = (items, from, to, { round, bar, sub = true, d } = {}) =>
   rows(
     items.slice(from, to),
@@ -227,7 +229,6 @@ const podium = (items) => [
   ),
   ranked(items, 3, 8, { round: true }),
 ];
-const cut = (x, n = 80) => (x.length > n ? x.slice(0, n - 1).trimEnd() + '…' : x);
 const isLink = isLinkText;
 
 // What the slides read: the results, the nominations with counted answers by id, the generation of an answer and the pictures of artists
@@ -248,8 +249,8 @@ function resultsData(w) {
     'group',
     'BABYMONSTER'
   ); // shows only Asa
-  const genOf = {},
-    artImg = {};
+  const genOf = dict(),
+    artImg = dict();
   for (const a of w.artists) {
     genOf[a.name.toLowerCase()] = a.gen;
     artImg[a.name] = a.img;
@@ -260,7 +261,6 @@ function resultsData(w) {
 // A slide is a list of elements. Its id is the switch in slides.js, props are its theme and timing
 const slide = (kids, props) => Object.assign(kids, props);
 
-// The year in numbers
 function numbersSlide({ w, nom, noms }) {
   // The opening collage leaves the winners for the reveals and shows each artist once.
   const sleeves = new Map();
@@ -317,15 +317,17 @@ function numbersSlide({ w, nom, noms }) {
 }
 
 // Music, building up to the album of the year
-function musicSlide({ w, nom }, { id, name }, view) {
+function musicSlide({ w, nom, calm }, { id, name }, view) {
   if (!nom[id]?.top.length) return null;
   const items = rankPlaces(nom[id].top, (t, i) => nominationTieKey(nom[id], t, i)).map((t) => ({
-    ...voteItem(t, t.artist),
+    name: t.name,
+    sub: t.artist,
+    img: t.img,
     v: t.points,
     place: t.place,
     say: points(t.points),
   }));
-  const { kids, ...timing } = REVEALS[id]?.(items, view, w) || { kids: view(items) };
+  const { kids, ...timing } = (!calm && REVEALS[id]?.(items, view, w)) || { kids: view(items) };
   return slide([...head(tr('Музыка', 'Music', '음악'), name), ...kids], timing);
 }
 
@@ -371,12 +373,7 @@ function passportSlide({ w, noms }) {
       .map((t) => `${t.stage}|${t.group}`)
   );
   const fits = (x) => x.img && !PASS_SKIP.has(`${x.name}|${x.group}`);
-  const rest = ids
-    .slice(8)
-    .filter((x) => fits(x) && !won.has(`${x.name}|${x.group}`))
-    .map((x) => [Math.random(), x])
-    .sort((a, b) => a[0] - b[0])
-    .map((x) => x[1]);
+  const rest = shuffle(ids.slice(8).filter((x) => fits(x) && !won.has(`${x.name}|${x.group}`)));
   const faces = [...rest, ...ids.filter((x) => fits(x) && !rest.includes(x)).reverse()].slice(0, 4); // too few left: the least named idols fill the rest
   const [f0, c0, code] = flag(lands[0][0]),
     field = (k, v) => h('div', '', h('small', '', k), h('b', '', v));
@@ -401,7 +398,7 @@ function passportSlide({ w, noms }) {
           )
         ),
         h('div', 'pass-mrz', `P<${code}MATURE<<WOMAN`.padEnd(44, '<')),
-        h('div', 'stamp', h('b', '', 'APPROVED'), 'KPOPMAXXING · 2026')
+        h('div', 'stamp', h('b', '', tr('ОДОБРЕНО', 'APPROVED', '승인')), 'KPOPMAXXING · 2026')
       ),
       2
     ), // the machine-readable line of a real passport, for the look
@@ -435,11 +432,8 @@ const FACES = {
 function boardSlide({ nom }) {
   const board = TITLES.map((id) => nom[id]).filter(won2);
   if (board.length < 4) return null;
-  const sure = (n) => {
-    const l = lead(n);
-    return l.length === 1 && l[0].votes >= 2 ? l[0] : null;
-  };
-  const won = {};
+  const sure = (n) => (clear(n) ? n.top[0] : null);
+  const won = dict();
   for (const n of board) {
     const t = sure(n);
     if (t) (won[t.name] ||= { t, k: [] }).k.push(`${one(n.title)} (${t.votes})`);
@@ -451,7 +445,7 @@ function boardSlide({ nom }) {
     duels = new Map(duelOrder(ties.map(lead)).map((l, i) => [ties[i], l]));
   const photo = (t) => {
     const src = t.photo || t.img,
-      [x, y, z] = FACES[t.key] || [50, 22, 1];
+      [x, y, z] = Object.hasOwn(FACES, t.key) ? FACES[t.key] : [50, 22, 1];
     const p = set(th(src, '', 'face'), { '--x': x + '%', '--y': y + '%', '--z': z });
     p.dataset.zoom = z;
     p.dataset.px = Math.round(150 * z);
@@ -497,11 +491,13 @@ function boardSlide({ nom }) {
               '',
               h('small', 'kicker', tr('Больше всех званий', 'Most titles', '최다 타이틀')),
               h('b', '', queens.map((x) => bare(x.t)).join(' · ')),
-              tr(
-                `${most} ${plural(most, 'звание', 'звания', 'званий')}: ${queen.k.join(' · ')}`,
-                `${most} titles: ${queen.k.join(' · ')}`,
-                `타이틀 ${most}개: ${queen.k.join(' · ')}`
-              )
+              queens.length > 1
+                ? tr(`по ${most} ${plural(most, 'званию', 'звания', 'званий')}`, `${most} titles each`, `각 타이틀 ${most}개`)
+                : tr(
+                    `${most} ${plural(most, 'звание', 'звания', 'званий')}: ${queen.k.join(' · ')}`,
+                    `${most} titles: ${queen.k.join(' · ')}`,
+                    `타이틀 ${most}개: ${queen.k.join(' · ')}`
+                  )
             )
           ),
           8
@@ -511,7 +507,6 @@ function boardSlide({ nom }) {
   );
 }
 
-// Favourite biases and the maknae of the year
 function biasSlide({ nom }) {
   const bias = nom.biases,
     mak = nom.maknae;
@@ -599,7 +594,6 @@ function idolSlide({ w, nom }) {
   ); // dark, so gold, silver and bronze stand out
 }
 
-// Rings of nomination winners, six on a slide
 function ringsSlides(kicker, title, list, awards = false) {
   const slides = [];
   for (let i = 0; i < list.length; i += 6) {
@@ -834,7 +828,7 @@ function flopSlide({ w, nom }) {
 
 // Love and hate: an artist some named among their favourites and others as the shame or the flop of the year. An idol counts for her group.
 function lovehateSlide({ w, nom }) {
-  const artBy = Object.fromEntries(w.artists.map((a) => [a.name.toLowerCase(), a])),
+  const artBy = dict(w.artists.map((a) => [a.name.toLowerCase(), a])),
     hate = new Map();
   for (const id of ['shame-year', 'flop'])
     for (const t of nom[id]?.top || []) {
@@ -887,7 +881,7 @@ function lovehateSlide({ w, nom }) {
 function agenciesSlide({ w, nom }) {
   if (!w.agencies.length) return null;
   const worst = nom['agency-worst'],
-    bad = worst?.top[0]?.votes >= 2 && won2(worst);
+    bad = wins(worst);
   const rep = new Map();
   for (const [id, side] of [
     ['agency-best', 'up'],
@@ -964,7 +958,6 @@ function agenciesSlide({ w, nom }) {
   );
 }
 
-// The artist of the year, summed over every nomination
 function artistSlide({ w }) {
   if (!w.artists.length) return null;
   const items = w.artists.map((a) => ({ name: a.name, img: a.img, v: a.points, sub: a.agency && short(a.agency) }));
@@ -975,7 +968,10 @@ function artistSlide({ w }) {
 function uniteSlide({ w }) {
   const a1 = w.artists[0];
   if (!a1 || a1.people * 2 < w.forms) return null;
-  const wide = w.artists.toSorted((a, b) => b.people - a.people).slice(0, 6);
+  const wide = w.artists
+    .slice(1)
+    .sort((a, b) => b.people - a.people)
+    .slice(0, 5);
   return slide([
     ...head(
       tr('Объединяет всех', 'Unites everyone', '모두의 선택'),
@@ -1007,7 +1003,7 @@ function uniteSlide({ w }) {
       h('p', 'sub', tr('Сколько анкет назвали артиста хотя бы раз', 'How many ballots named the artist at least once', '아티스트를 한 번 이상 언급한 설문 수')),
       2
     ),
-    rows(wide.slice(1), (a) => h('li', 'row', rowThumb(a.img, true), nm(a.name, null, meter(a.people, w.forms)), h('b', 'n', `${a.people}/${w.forms}`))),
+    rows(wide, (a) => h('li', 'row', rowThumb(a.img, true), nm(a.name, null, meter(a.people, w.forms)), h('b', 'n', `${a.people}/${w.forms}`))),
   ]);
 }
 
@@ -1058,7 +1054,7 @@ function outgenSlide({ w }) {
   const allG = Object.fromEntries(w.generations.map((x) => [x.gen, x.points])),
     sumG = w.generations.reduce((s, x) => s + x.points, 0);
   const topG = w.generations.toSorted((a, b) => b.points - a.points)[0]?.gen,
-    mineG = {};
+    mineG = dict();
   for (const a of w.artists)
     if (a.gen)
       for (const [nick, [p]] of Object.entries(a.by)) {
@@ -1314,7 +1310,7 @@ function eventSlide({ w }) {
             'div',
             'tgl',
             set(h('div', 'tgd', tr('31 декабря', 'December 31', '12월 31일')), { '--t': '200ms' }),
-            set(h('div', 'tgm out', h('div', 'tgb', h('p', '', Q + tr(' Пишите в ответ 👇', ' Reply below 👇', ' 답장해 주세요 👇'), time('23:40', true)))), {
+            set(h('div', 'tgm out', h('div', 'tgb', h('p', '', Q + tr(' Пишите в ответ', ' Reply below', ' 답장해 주세요'), time('23:40', true)))), {
               '--t': T0 + 'ms',
             }),
             ...said.flatMap((s, k) => [typing(s, k), msg(s, k)])
@@ -1498,7 +1494,7 @@ function matchesSlide({ artImg }, couples) {
           h(
             'div',
             'row',
-            h('b', 'n', String(couples.findIndex((c) => c.score === m.score) + 1)),
+            h('b', 'n', String(m.place)),
             h(
               'div',
               'nm',
@@ -1575,9 +1571,19 @@ function summarySlide({ w, nom }) {
 }
 
 function build(w) {
-  const data = { ...resultsData(w), couples: topCouples(w) };
-  const slides = buildSlides(data);
-  after(slides, data);
+  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const make = (calm) => {
+    const data = { ...resultsData(w), couples: topCouples(w), calm },
+      slides = buildSlides(data);
+    if (!calm) after(slides, data);
+    return slides;
+  };
+  const slides = make(calm);
+  // Without animations each slide still stays as long as with them, because the soundtrack is cut to those times.
+  if (calm)
+    make(false).forEach((timed, k) => {
+      slides[k].extra = (timed.intro || 0) + (timed.extra || 0) - (slides[k].intro || 0);
+    });
   // Keep the music and award colours independent of the enabled slide switches.
   const colours = {
     mvs: 1,

@@ -94,19 +94,24 @@ func (d DetailsView) Filter(f DetailsFilter) DetailsView {
 	return d
 }
 
+type nominationNames struct{ category, title, short string }
+
+func namesBySlug(loc LocalizedSchema) map[string]nominationNames {
+	out := make(map[string]nominationNames)
+	for _, cat := range loc.Categories {
+		for _, nom := range cat.Nominations {
+			out[nom.Slug] = nominationNames{cat.Name, nom.Title, nom.ShortTitle}
+		}
+	}
+	return out
+}
+
 func LocalizeDetails(s SeasonSchema, d DetailsView, lang string) DetailsView {
 	loc := ResolveLocale(s, lang)
 	catNames := make(map[string]string, len(loc.Categories))
-	nomTitles := make(map[string]string)
-	nomShorts := make(map[string]string)
+	bySlug := namesBySlug(loc)
 	for _, cat := range loc.Categories {
 		catNames[cat.Slug] = cat.Name
-		for _, nom := range cat.Nominations {
-			nomTitles[nom.Slug] = nom.Title
-			if nom.ShortTitle != "" {
-				nomShorts[nom.Slug] = nom.ShortTitle
-			}
-		}
 	}
 	groupLabels := map[string]LocalizedText{
 		"music":     {En: "Music", Ru: "Музыка", Ko: "음악"},
@@ -131,14 +136,9 @@ func LocalizeDetails(s SeasonSchema, d DetailsView, lang string) DetailsView {
 		}
 		ng.Nominations = make([]DetailsNomination, len(g.Nominations))
 		for j, nm := range g.Nominations {
-			nnm := nm
-			if t, ok := nomTitles[nm.Slug]; ok && t != "" {
-				nnm.Title = t
-			}
-			if st, ok := nomShorts[nm.Slug]; ok && st != "" {
-				nnm.ShortTitle = st
-			}
-			ng.Nominations[j] = nnm
+			n := bySlug[nm.Slug]
+			nm.Title, nm.ShortTitle = cmp.Or(n.title, nm.Title), cmp.Or(n.short, nm.ShortTitle)
+			ng.Nominations[j] = nm
 		}
 		out.Groups[i] = ng
 	}
@@ -147,13 +147,7 @@ func LocalizeDetails(s SeasonSchema, d DetailsView, lang string) DetailsView {
 
 // LocalizeWrapped puts the nomination titles of one language into results that were counted in another. Artists and idols hold titles too.
 func LocalizeWrapped(s SeasonSchema, w WrappedResult, lang string) WrappedResult {
-	type names struct{ category, title, short string }
-	bySlug := make(map[string]names)
-	for _, cat := range ResolveLocale(s, lang).Categories {
-		for _, nom := range cat.Nominations {
-			bySlug[nom.Slug] = names{cat.Name, nom.Title, nom.ShortTitle}
-		}
-	}
+	bySlug := namesBySlug(ResolveLocale(s, lang))
 	titles := make(map[string]string)
 	noms := make([]NominationResult, len(w.Nominations))
 	for i, nm := range w.Nominations {

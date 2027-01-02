@@ -85,7 +85,6 @@ const load = (m) => {
   const small = px && px * devicePixelRatio <= THUMB && !m.hasAttribute('data-original');
   m.src = small ? src.replace(/^\/media\/(\w+)\.\w+$/, '/thumb/$1.jpg') : src;
 };
-// Parts shared by the slides
 const head = (kicker, title) => [rise(h('p', 'kicker', kicker), 0), rise(h('h2', 'big', title), 1)];
 const th = (src, name, cls = 'th') => {
   const p = pic(src, name);

@@ -501,18 +501,6 @@ a {
   background: currentColor;
   border-radius: 8px;
 }
-.chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.chips span {
-  padding: 4px 10px;
-  border-radius: 99px;
-  background: rgba(0, 0, 0, 0.22);
-  font-size: 13px;
-  font-weight: 700;
-}
 .ph span {
   position: absolute;
   inset: 0;
@@ -783,14 +771,12 @@ a {
 /* Staggered children: JS sets --sibling-index where sibling-index() is missing */
 .rows > *,
 .gen-col > *,
-.box > *,
 .card > * {
   --si: var(--sibling-index, 1);
 }
 @supports (animation-delay: calc(sibling-index() * 0.1s)) {
   .rows > *,
   .gen-col > *,
-  .box > *,
   .card > * {
     --si: sibling-index();
   }
@@ -810,7 +796,7 @@ a {
   .slide.on > .rise:is(.kicker, .big) {
     animation: heading 0.32s ease calc(var(--d, 0) * 90ms) both;
   } /* the heading does not wait for an intro */
-  .slide.on :is(.rows, .gen-col, .box) > * {
+  .slide.on :is(.rows, .gen-col) > * {
     animation: enter 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) both;
     animation-delay: calc(var(--intro, 0ms) + var(--d, 0) * 120ms + var(--si) * 70ms);
   }
@@ -942,7 +928,6 @@ a {
   color: var(--pink2);
   font-weight: 700;
 }
-/* Charts and rows that fill the slide */
 .rows {
   list-style: none;
   margin: 0;
@@ -960,7 +945,6 @@ a {
 }
 .rows > [hidden],
 .gen-col > [hidden],
-.box > [hidden],
 .spot[hidden] {
   display: none !important;
 }
@@ -981,11 +965,6 @@ a {
   min-width: 4ch;
   text-align: right;
 } /* same column width in every row, so bar tracks line up */
-.row .big-n {
-  font-size: 26px;
-  min-width: 44px;
-  text-align: center;
-}
 .th {
   width: 42px;
   height: 42px;
@@ -1357,13 +1336,6 @@ img[src^='/logos/']:not(.logo) {
     800 20px/1.15 Unbounded,
     sans-serif;
 }
-.row .chips {
-  margin: 2px 0 0;
-}
-.row .chips span {
-  font-size: 11px;
-  padding: 2px 8px;
-}
 [data-slide='generations'] {
   --p1: #ff96bf;
   --p2: #68fff1;
@@ -1478,21 +1450,6 @@ img[src^='/logos/']:not(.logo) {
   font:
     900 5.7cqw Unbounded,
     sans-serif;
-}
-.box {
-  padding: 14px;
-  border-radius: 16px;
-  background: color-mix(in srgb, currentColor 14%, transparent);
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  flex: 1;
-  min-height: 0;
-  overflow: hidden;
-  justify-content: space-evenly;
-}
-.box > * {
-  flex-shrink: 0;
 }
 .couple {
   display: grid;
@@ -1910,7 +1867,6 @@ img[src^='/logos/']:not(.logo) {
   width: 22px;
   height: 22px;
 }
-/* Mainstreamer of the year */
 .hero8 {
   display: grid;
   grid-template-columns: auto 1fr;
@@ -1973,7 +1929,7 @@ img[src^='/logos/']:not(.logo) {
     --ava: 44px;
   }
 }
-/* An iPhone SE gets smaller bias faces, own-taste number and summary card, so the blocks under them stay on screen */
+/* An iPhone SE gets smaller bias faces and summary card, so the blocks under them stay on screen */
 @media (max-height: 600px) {
   .big {
     font-size: 26px;
@@ -2014,35 +1970,6 @@ img[src^='/logos/']:not(.logo) {
     font-size: 14px;
   }
 }
-.free {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-evenly;
-  gap: 10px;
-}
-.free > div {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-height: 0;
-  overflow: hidden;
-  padding: 12px 14px;
-  border-radius: 16px;
-  background: color-mix(in srgb, currentColor 14%, transparent);
-}
-.free .chips {
-  margin: 0;
-  min-height: 0;
-  overflow: hidden;
-} /* fit0 drops the last quotes that do not fit */
-@media (max-height: 700px) {
-  .chips.ex {
-    display: none;
-  }
-} /* a short phone has no own-taste examples */
-/* Choreography filmstrip */
 .slide[data-slide='choreo'] {
   padding-bottom: 0;
 }
@@ -2506,12 +2433,12 @@ img[src^='/logos/']:not(.logo) {
 .slide:is([data-slide='numbers'], [data-slide='event'], [data-slide='tracks'])::after {
   display: none;
 }
-.slide:is([data-slide='bias'], [data-slide='fans'], [data-slide='taste'], [data-slide='mvs'], [data-slide='summary'])::after {
+.slide:is([data-slide='bias'], [data-slide='fans'], [data-slide='mvs'], [data-slide='summary'])::after {
   background: radial-gradient(currentColor 1.1px, transparent 1.3px) 0 0 / 6px 6px;
   opacity: 0.17;
   mask-image: linear-gradient(135deg, #000, transparent 50%, #000);
 }
-.slide:is([data-slide='artist'], [data-slide='idol'], [data-slide='rings'], [data-slide='mainstream'], [data-slide='outfit'])::after {
+.slide:is([data-slide='artist'], [data-slide='idol'], [data-slide='rings'], [data-slide='outfit'])::after {
   background: repeating-conic-gradient(from 6deg at 50% 50%, currentColor 0deg 7deg, transparent 7deg 18deg);
   opacity: 0.065;
   mask-image: radial-gradient(transparent 8%, #000 56%);
@@ -2833,8 +2760,6 @@ img[src^='/logos/']:not(.logo) {
   display: block;
   overflow-wrap: anywhere;
 }
-
-/* Memorial */
 .obituary {
   margin: 4px 0 0;
   padding: 12px 12px 10px;
@@ -3681,7 +3606,6 @@ img[src^='/logos/']:not(.logo) {
 .both .kicker {
   opacity: 1;
 }
-/* Agency exchange */
 [data-slide='agencies'] {
   --mint: #62ffd3;
   --red: #ff9286;
@@ -4055,8 +3979,6 @@ img[src^='/logos/']:not(.logo) {
   }
 }
 
-/* Reveal intros, see reveals.js */
-
 .pi {
   --intro-top: calc(var(--title-top) + 58px);
   --intro-bottom: calc(var(--intro-top) - 2 * var(--focus-offset));
@@ -4221,13 +4143,6 @@ img[src^='/logos/']:not(.logo) {
     pi-pop 0.4s cubic-bezier(0.2, 0.8, 0.2, 1) var(--in) both,
     pi-win 1s cubic-bezier(0.2, 0.8, 0.2, 1) var(--at) forwards;
 }
-.slide.on .pa .c.med {
-  position: relative;
-  z-index: 2;
-  animation:
-    pi-pop 0.4s cubic-bezier(0.2, 0.8, 0.2, 1) var(--in) both,
-    pi-med 0.7s cubic-bezier(0.2, 0.8, 0.2, 1.4) var(--at) forwards;
-}
 @keyframes pi-near {
   30% {
     scale: 1.25;
@@ -4246,14 +4161,6 @@ img[src^='/logos/']:not(.logo) {
     box-shadow:
       0 0 0 1px #fff,
       0 10px 30px rgba(0, 0, 0, 0.5);
-  }
-}
-@keyframes pi-med {
-  to {
-    scale: var(--sc, 1.45);
-    box-shadow:
-      0 0 0 3px var(--m),
-      0 0 24px var(--m);
   }
 }
 
@@ -5098,50 +5005,6 @@ img[src^='/logos/']:not(.logo) {
   animation: pi-in 0.4s ease var(--stop) both;
 }
 
-/* Own taste: all the answers of the most unique person, the shared ones go out */
-.po {
-  display: flex;
-  flex-direction: column;
-  justify-content: safe center;
-  gap: 20px;
-}
-.po .dots {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 7px;
-  justify-content: center;
-}
-.po .dots i {
-  width: 26px;
-  height: 26px;
-  border-radius: 7px;
-  background: color-mix(in srgb, var(--fg) 45%, transparent);
-}
-.slide.on .po .dots i {
-  animation:
-    pi-pop 0.3s ease var(--in) both,
-    pi-dim 0.4s ease var(--at) forwards;
-}
-.slide.on .po .dots i.own {
-  animation:
-    pi-pop 0.3s ease var(--in) both,
-    pi-own 0.5s cubic-bezier(0.2, 0.8, 0.2, 1.5) var(--at) forwards;
-}
-@keyframes pi-own {
-  50% {
-    scale: 1.3;
-  }
-  to {
-    background: var(--fg);
-  }
-}
-.po .ucount {
-  text-align: center;
-}
-.po .ucount .cnt::after {
-  content: counter(n) '%';
-}
-
 @container (max-height: 500px) {
   .pu .nks {
     --ava: clamp(24px, (100cqh - 125px) / var(--rows) - 31px, 56px);
@@ -5158,18 +5021,10 @@ img[src^='/logos/']:not(.logo) {
   .pi .ucount .cnt {
     font-size: 68px;
   }
-  .po .dots i {
-    width: 21px;
-    height: 21px;
-  }
 }
 @container (max-height: 310px) {
   .pu .pcap.stay {
     font-size: 19px;
-  }
-  .po .dots i {
-    width: 16px;
-    height: 16px;
   }
   .pi .ucount {
     font-size: 13px;

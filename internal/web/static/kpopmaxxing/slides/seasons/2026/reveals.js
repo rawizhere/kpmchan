@@ -1,9 +1,7 @@
 import { tr } from '../../../../ui.js';
-import { oneLine as one, pctOf as pct, wins } from './model.js';
+import { dict, oneLine as one, pctOf as pct, shuffle, wins } from './model.js';
 import { avatar, h, pic, plural, set, svg, th } from './lib.js';
 
-// Reveal intros of the slides. slides.js calls REVEALS and after() while it builds them.
-const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const hash = (s) => {
   let a = [...s].reduce((a, c) => Math.imul(a ^ c.charCodeAt(0), 16777619), 2166136261);
   a ^= a >>> 15;
@@ -11,7 +9,7 @@ const hash = (s) => {
 }; // FNV-1a and a final mix, so close strings land far apart
 const mixBy = (list, key) => [...list].sort((a, b) => hash(key(a)) - hash(key(b))); // stable shuffle, the same order on each visit
 const mix = (list) => mixBy(list, (t) => t.name + t.sub);
-const cover = (t) => pic(t.img, t.name); // pic() is in wrapped.js, data-src so loadSlide() fetches it with the slide
+const cover = (t) => pic(t.img, t.name);
 // The CSP forbids <style>, so the keyframes go into a constructed sheet
 const sheet = new CSSStyleSheet();
 document.adoptedStyleSheets.push(sheet);
@@ -28,9 +26,7 @@ const cap = (text, at, stay, len) => set(h('p', 'pcap' + (stay ? ' stay' : ''), 
 const cnt = (frames, at, len, tf = 'linear') => set(h('b', 'cnt'), { '--anim': keys(frames), '--at': at + 'ms', '--len': len + 'ms', '--tf': tf });
 const pctAt = (t, total) => ((t / total) * 100).toFixed(2) + '%';
 
-// --- music, called from the music loop in wrapped.js ---
 const albums = (items, view) => {
-  // grid -> losers fade from the bottom of the ranking -> the winner grows -> the usual slide
   const n = items.length,
     cols = Math.max(5, Math.ceil(Math.sqrt(n / 1.2))),
     rows = Math.ceil(n / cols),
@@ -74,7 +70,6 @@ const albums = (items, view) => {
   };
 };
 const wall = (items, view) => {
-  // a wall of covers behind, the places come from the last one up, the winner drops in last
   const kids = view(items),
     ol = kids.find((k) => k.classList.contains('rows')),
     n = ol.children.length;
@@ -88,20 +83,19 @@ const wall = (items, view) => {
   return { kids: [h('div', 'pm', w), box], extra: hero - 400 };
 };
 const mvs = (items, view, data) => {
-  // a fast feed with motion blur that stops on the winner
   const sq = (s) => (s || '').toLowerCase().replace(/[^\p{L}\p{N}_]+/gu, ''),
-    face = new Map(); // sq is catalog.squash, so a typed 'ive' finds IVE
-  for (const a of data?.artists || []) if (a.img) [sq(a.name), a.key].forEach((k) => face.set(k, a.img));
+    face = new Map(); // sq drops case and spaces, so a typed 'ive' finds IVE
+  for (const a of data?.artists || []) if (a.img) face.set(sq(a.name), a.img);
   const avatar = (t) => {
     const img = face.get(sq((t.sub || '').split(',')[0]));
     return img ? pic(img, '') : (t.sub || t.name)[0];
   }; // the first artist of a collab
   const deal = mix(items.slice(1));
-  deal.splice(deal.length - 2, 0, items[0]);
-  const w = deal.length - 3,
+  const w = Math.max(0, deal.length - 2), // two more clips follow the winner when there are enough
     len = 5000,
     stop = len + 300,
     ms = stop + 1500;
+  deal.splice(w, 0, items[0]);
   const feed = set(
     h(
       'div',
@@ -128,12 +122,7 @@ const mvs = (items, view, data) => {
 const titles = (items, view) => {
   // covers of up to 16 other title tracks fly out of a crate, then the record leaves its sleeve, lands on the player, the arm drops
   const t = items[0],
-    pile = items
-      .slice(1)
-      .map((x) => [Math.random(), x])
-      .sort((a, b) => a[0] - b[0])
-      .map((x) => x[1])
-      .slice(0, 16); // 16 random of the other titles
+    pile = shuffle(items.slice(1)).slice(0, 16);
   const fly = (k) => 600 + k * 150,
     out = pile.length ? fly(pile.length - 1) + 380 : 200,
     d = out + 100,
@@ -172,7 +161,6 @@ const titles = (items, view) => {
   };
 };
 
-// --- the other slides, changed after build(). An intro gets its slide and the results ---
 const put = (s, overlay, ms) => {
   s.splice(2, 0, overlay);
   s.intro = ms;
@@ -447,7 +435,6 @@ const generations = (s) => {
   const step = tally / rounds.length;
   const titles = h('div', 'rlab', ...rounds.map(({ title }, i) => cap(title, i * step, false, i === rounds.length - 1 ? ms - i * step : step)));
   const fighters = set(h('div', 'fighters', girl(), granny()), { '--rounds': Math.ceil(tally / 560) });
-  // Same 175 × 265 Dvach bolt as bolt() in poster.js.
   const bolt = svg('svg', { class: 'bolt', viewBox: '0 0 175 265', 'aria-hidden': 'true' });
   const gradient = svg('linearGradient', { id: 'duel-bolt', x2: '0%', y2: '100%' });
   gradient.append(svg('stop', { 'stop-color': '#ffa915' }), svg('stop', { offset: 1, 'stop-color': '#ff6b1e' }));
@@ -487,7 +474,6 @@ const matches = (s, { w, couples }) => {
     );
   }
   nicks.push(...rest);
-  // Threads bend to the centre
   const mid = (a, b, k) => [0, 1].map((d) => 50 + ((a[d] + b[d]) / 2 - 50) * k),
     bend = (a, b, c = mid(a, b, 0.3)) => `M${a} Q${c} ${b}`,
     through = (a, c, b) =>
@@ -503,7 +489,7 @@ const matches = (s, { w, couples }) => {
         dx = 50 * Math.sqrt(1 - v * v);
       return [k < N / 2 ? 50 + dx : 50 - dx, 50 + 50 * v];
     });
-  const ix = Object.fromEntries(nicks.map((n, k) => [n, k])),
+  const ix = dict(nicks.map((n, k) => [n, k])),
     max = Math.max(...w.matches.map((m) => m.score)) || 1,
     links = w.matches.filter((m) => m.pair.every((p) => p in ix)).sort((a, b) => a.score - b.score);
   // Someone without a couple gets a percent and a thin thread to the closest match. In a tie it goes to the one whose own best match is the weakest
@@ -534,8 +520,8 @@ const matches = (s, { w, couples }) => {
       })
     );
   });
-  const col = {},
-    at = {};
+  const col = dict(),
+    at = dict();
   couples.forEach((m, k) =>
     m.pair.forEach((p) => {
       col[p] = COL[k];
@@ -634,13 +620,12 @@ const matches = (s, { w, couples }) => {
   };
   new ResizeObserver(lay).observe(sq);
   document.fonts?.addEventListener('loadingdone', lay); // a late font changes the widths
-  const place = (m) => couples.findIndex((c) => c.score === m.score) + 1; // a tie shares the place
   const caps = couples.map((m, k) =>
     cap(
       tr(
-        `${place(m)}. ${m.pair[0]} ♥ ${m.pair[1]} · ${m.score}% вкусов совпали`,
-        `${place(m)}. ${m.pair[0]} ♥ ${m.pair[1]} · ${m.score}% match`,
-        `${place(m)}. ${m.pair[0]} ♥ ${m.pair[1]} · 취향 일치 ${m.score}%`
+        `${m.place}. ${m.pair[0]} ♥ ${m.pair[1]} · ${m.score}% вкусов совпали`,
+        `${m.place}. ${m.pair[0]} ♥ ${m.pair[1]} · ${m.score}% match`,
+        `${m.place}. ${m.pair[0]} ♥ ${m.pair[1]} · 취향 일치 ${m.score}%`
       ),
       HOT + k * STEP,
       false,
@@ -660,7 +645,7 @@ const matches = (s, { w, couples }) => {
     'ol',
     'leg',
     ...couples.map((m, k) =>
-      set(h('li', place(m) === 1 ? 'best' : '', h('i'), h('span', '', `${m.pair[0]} ♥ ${m.pair[1]}`), h('b', '', m.score + '%')), {
+      set(h('li', m.place === 1 ? 'best' : '', h('i'), h('span', '', `${m.pair[0]} ♥ ${m.pair[1]}`), h('b', '', m.score + '%')), {
         '--c': COL[k],
         '--at': HOT + k * STEP + 350 + 'ms',
       })
@@ -791,10 +776,9 @@ const numbers = (s, { w }) => {
 
 const INTROS = { numbers, idol, bias, rings, artist, unite, generations, matches, summary }; // by the slide's id, so a renamed title keeps its intro
 const after = (slides, data) => {
-  if (calm) return;
   for (const s of slides) INTROS[s.id]?.(s, data);
 };
 
-const REVEALS = calm ? {} : { albums, mvs, titles, tracks: wall };
+const REVEALS = { albums, mvs, titles, tracks: wall };
 
 export { REVEALS, after };

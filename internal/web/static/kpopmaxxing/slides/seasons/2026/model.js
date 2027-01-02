@@ -3,6 +3,15 @@ import { tr } from '../../../../ui.js';
 const oneLine = (s) => String(s ?? '').replace(/\n/g, ' ');
 const pctOf = (a, b) => (b ? Math.round((a / b) * 100) : 0);
 
+const cut = (x, n = 80) => (x.length > n ? x.slice(0, n - 1).trimEnd() + '…' : x);
+const shuffle = (list) =>
+  list
+    .map((x) => [Math.random(), x])
+    .sort((a, b) => a[0] - b[0])
+    .map((x) => x[1]);
+// Names and nicks come from the ballots. Without a prototype, one like "constructor" is a plain key.
+const dict = (entries = []) => Object.assign(Object.create(null), Object.fromEntries(entries));
+
 const isLinkText = (s) => /^(https?:|www\.)|\.(com|ru|be|tv)\b/i.test(String(s ?? ''));
 
 function rankPlaces(items, keyFn) {
@@ -50,7 +59,7 @@ function topCouples(w, limit = 5) {
       used.add(m.pair[1]);
     }
   }
-  return couples;
+  return rankPlaces(couples, (m) => m.score);
 }
 
 const MUSIC_CHARTS = ['tracks', 'titles', 'albums', 'mvs'];
@@ -184,20 +193,22 @@ function shortenNicks(w) {
     const names = nick.split(',').map((s) => s.trim());
     if (names.length > 2 && names[0] && !(names[0] in w.people) && ![...short.values()].includes(names[0])) short.set(nick, names[0]);
   }
-  const walk = (x) =>
-    typeof x === 'string'
-      ? (short.get(x) ?? x)
-      : Array.isArray(x)
-        ? x.map(walk)
-        : x && typeof x === 'object'
-          ? Object.fromEntries(Object.entries(x).map(([k, v]) => [short.get(k) ?? k, walk(v)]))
-          : x;
-  return short.size ? walk(w) : w;
+  if (!short.size) return w;
+  const name = (nick) => short.get(nick) ?? nick;
+  const keys = (byNick) => dict(Object.entries(byNick).map(([nick, v]) => [name(nick), v]));
+  const firsts = (list) => list.map(([nick, ...rest]) => [name(nick), ...rest]);
+  return {
+    ...w,
+    people: keys(w.people),
+    artists: w.artists.map((a) => ({ ...a, by: keys(a.by), voters: a.voters.map(name) })),
+    idols: w.idols.map((x) => ({ ...x, by: keys(x.by) })),
+    matches: w.matches.map((m) => ({ ...m, pair: m.pair.map(name) })),
+    nominations: w.nominations.map((n) => ({ ...n, top: n.top.map((t) => ({ ...t, voters: firsts(t.voters), notes: firsts(t.notes) })) })),
+  };
 }
 
 function broadcastFrames(n) {
   if (!n?.top?.length) return { frames: [], read: 0 };
-  const trim = (s, max) => (s.length > max ? s.slice(0, max - 1).trimEnd() + '…' : s);
   const frames = [];
   let read = 0;
   // Every screen stays as long as its comments take to read, the first one longer because the slide is still appearing.
@@ -214,7 +225,7 @@ function broadcastFrames(n) {
           cards.push([]);
           room = 12;
         }
-        cards.at(-1).push({ nick: trim(nick, 24), text, note });
+        cards.at(-1).push({ nick: cut(nick, 24), text, note });
         room -= lines;
       }
       for (const replies of cards) {
@@ -226,7 +237,7 @@ function broadcastFrames(n) {
     .filter((t) => t.votes === 1)
     .map((t) => {
       const [nick, text, img] = t.notes?.[0] || t.voters[0].slice(0, 1);
-      return { who: t.stage || t.name, img: img || t.img || null, nick: trim(nick, 24), text };
+      return { who: t.stage || t.name, img: img || t.img || null, nick: cut(nick, 24), text };
     });
   if (single.length) {
     frames.push({ single, start: read });
@@ -237,7 +248,6 @@ function broadcastFrames(n) {
 }
 
 const bare = (t) => t.stage || t.name;
-// The winners, more than one on a tie. Ranked nominations go by points, like the results
 const clear = (n) => n?.top[0]?.votes >= 2 && lead(n).length === 1;
 // One or two winners, ahead of everyone else
 const won2 = (n) => {
@@ -246,24 +256,24 @@ const won2 = (n) => {
 };
 // A clear winner or a tie of two, with two votes or more
 const wins = (n) => n?.top[0]?.votes >= 2 && won2(n);
-// A tie shows both faces, half and half
 
 // The slides came from the first service, which sent lists of pairs. This turns the named fields of wrapped.json into those pairs.
 function adapt(w) {
   const voter = (v) => [v.nick, v.place];
   const count = (c) => [c.title, c.count];
+  const sums = (list) => (list || []).map((x) => [x.name, x.points]);
   const named = (x) => ({
     ...x,
     cats: (x.cats || []).map(count),
-    by: Object.fromEntries(Object.entries(x.by || {}).map(([nick, b]) => [nick, [b.points, (b.cats || []).map(count)]])),
+    by: dict(Object.entries(x.by || {}).map(([nick, b]) => [nick, [b.points, (b.cats || []).map(count)]])),
   });
   return {
     ...w,
     artists: (w.artists || []).map((a) => ({ ...named(a), pts: a.pts || {}, voters: a.voters || [] })),
     idols: (w.idols || []).map(named),
-    people: Object.fromEntries(Object.entries(w.people || {}).map(([nick, p]) => [nick, { ...p, fav: p.fav && [p.fav, p.fav_count] }])),
-    agencies: (w.agencies || []).map((a) => ({ ...a, list: (a.list || []).map((x) => [x.name, x.points]) })),
-    generations: (w.generations || []).map((g) => ({ ...g, list: (g.list || []).map((x) => [x.name, x.points]) })),
+    people: dict(Object.entries(w.people || {}).map(([nick, p]) => [nick, { ...p, fav: p.fav && [p.fav, p.fav_count] }])),
+    agencies: (w.agencies || []).map((a) => ({ ...a, list: sums(a.list) })),
+    generations: (w.generations || []).map((g) => ({ ...g, list: sums(g.list) })),
     matches: w.matches || [],
     nominations: (w.nominations || []).map((n) => ({
       ...n,
@@ -284,6 +294,8 @@ export {
   broadcastFrames,
   choreoPlan,
   clear,
+  cut,
+  dict,
   duelOrder,
   isLinkText,
   lead,
@@ -291,6 +303,7 @@ export {
   pctOf,
   rankPlaces,
   shortenNicks,
+  shuffle,
   spotlightLayout,
   topCouples,
   voterLines,
