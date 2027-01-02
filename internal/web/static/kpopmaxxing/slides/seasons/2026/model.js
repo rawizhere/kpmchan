@@ -72,9 +72,7 @@ function duelOrder(ties) {
   return ties.map((l, i) => [...l].sort((a, b) => again(a, i) - again(b, i)));
 }
 
-// The spotlight of the titles board: [x, y, width, height] of each card. Every photo is 4:5, a tie holds two of them side by side.
-// The first card is the biggest: across the whole width, or with the next two stacked beside it. The rest fill rows in their order.
-// It tries every split into rows and takes the one that fills the space best without getting narrow. Cards too small to read are left out from the end.
+// Returns [x, y, width, height] of each titles card. It tries every split into rows, because the best fit depends on the ties and the screen.
 function spotlightLayout(units, W, H, gap) {
   const rowHeight = (u, w) => ((w - (u - 1) * gap) / u) * 1.25;
   const splits = (k) =>
@@ -128,8 +126,7 @@ function spotlightLayout(units, W, H, gap) {
   return units.length > 3 && boxes.some((b, i) => b[2] < (54 * (units[i] + 1)) / 2) ? spotlightLayout(units.slice(0, -1), W, H, gap) : boxes;
 }
 
-// The leaders of the choreography slide get a full frame each, the others share one screen.
-// A tie of more than six, such as one vote for every dance, would run too long, so it goes to the shared screen as well.
+// Leaders get a full frame each, but a tie of more than six would run too long, so it goes to the shared screen with the others.
 function choreoPlan(n) {
   const leaders = lead(n),
     full = leaders.length > 6 ? [] : leaders,
@@ -150,8 +147,7 @@ function voterLines(t) {
     .sort((a, b) => !a.note - !b.note);
 }
 
-// Answers with two votes or more, the leaders apart from the others, in pages of ten lines. A heading and a short note take one line each, a long note two.
-// Single votes share one screen.
+// Pages of ten lines for answers with two votes or more. Single votes share one screen.
 function votePages(n) {
   const pack = (items) => {
     const pages = [];

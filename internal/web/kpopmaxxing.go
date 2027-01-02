@@ -265,8 +265,8 @@ func (s *Server) kpopWrapped(w http.ResponseWriter, r *http.Request, v *visitor)
 		return board.ErrNotFound
 	}
 	p := s.kpopPage(v, resolveSeasonTitle(se, v.lang))
-	if css := kpopStoryCSS(se.Slug); css != "" {
-		return s.show(w, r, http.StatusOK, view.KpopStoryPage(p, seasonSummary(se, v.lang), css, wantsTestData(r, v)))
+	if hasKpopStory(se.Slug) {
+		return s.show(w, r, http.StatusOK, view.KpopStoryPage(p, seasonSummary(se, v.lang), wantsTestData(r, v)))
 	}
 	return s.show(w, r, http.StatusOK, view.KpopWrappedPage(p, se.Slug, resolveSeasonTitle(se, v.lang), se.SchemaRev, wantsTestData(r, v)))
 }

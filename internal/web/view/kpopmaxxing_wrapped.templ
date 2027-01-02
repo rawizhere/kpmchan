@@ -36,7 +36,7 @@ templ KpopWrappedPage(p Page, seasonSlug, seasonTitle string, rev int, testData 
 }
 
 // KpopStoryPage has no site layout, because a story brings its own styles for the whole screen.
-templ KpopStoryPage(p Page, s KpopSeasonSummary, css string, testData bool) {
+templ KpopStoryPage(p Page, s KpopSeasonSummary, testData bool) {
 	{{ base := "/kpopmaxxing/" + s.Slug }}
 	{{ query := kpopPreviewQuery(s.Rev, LangOf(ctx), testData) }}
 	<!DOCTYPE html>
@@ -47,7 +47,7 @@ templ KpopStoryPage(p Page, s KpopSeasonSummary, css string, testData bool) {
 			<meta name="color-scheme" content="dark"/>
 			<title>{ p.fullTitle() }</title>
 			<link rel="icon" href={ p.Icon } type="image/svg+xml"/>
-			<link rel="stylesheet" href={ css }/>
+			<link rel="stylesheet" href={ p.KpopScript("slides/seasons/" + s.Slug + "/story.css") }/>
 			<script type="module" src={ p.KpopScript("slides/seasons/" + s.Slug + "/story.js") }></script>
 		</head>
 		<body>

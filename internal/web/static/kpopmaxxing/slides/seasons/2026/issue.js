@@ -1,8 +1,7 @@
 import { tr } from '../../../../ui.js';
 import { h, pic, plural, votes } from './lib.js';
 
-// An idol named in two answers or more gets a page of her own, and every other look goes to the back page.
-// When all the idols differ, the first looks fill the pages instead.
+// An idol named twice or more gets a page, the other looks share the back page. When all the idols differ, the first looks fill the pages.
 function outfitResults(entries) {
   const limit = 8,
     byIdol = new Map();
