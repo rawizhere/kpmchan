@@ -175,22 +175,22 @@ func (s *Store) ReleaseCovers(ctx context.Context) ([]string, error) {
 }
 
 func (s *Store) CalendarStatus(ctx context.Context) (board.CalendarStatus, error) {
-	return one[board.CalendarStatus](ctx, s.pool, `SELECT EXISTS (SELECT FROM release_posts) AS ready, finished_at FROM release_checks`)
+	return one[board.CalendarStatus](ctx, s.pool, `SELECT EXISTS (SELECT FROM release_posts) AS ready, finished_at FROM sync_runs WHERE job = 'releases'`)
 }
 
 func (s *Store) ReleaseStatus(ctx context.Context) (board.ReleaseStatus, error) {
 	return one[board.ReleaseStatus](ctx, s.pool, `SELECT started_at, finished_at, error,
-		(SELECT count(*) FROM release_posts) AS posts, (SELECT count(*) FROM release_posts WHERE cover <> '') AS covers FROM release_checks`)
+		(SELECT count(*) FROM release_posts) AS posts, (SELECT count(*) FROM release_posts WHERE cover <> '') AS covers FROM sync_runs WHERE job = 'releases'`)
 }
 
 // StartReleaseCheck leaves an error until the check ends, so a check cut off by a restart is repeated soon.
 func (s *Store) StartReleaseCheck(ctx context.Context) error {
-	_, err := s.pool.Exec(ctx, `UPDATE release_checks SET started_at = now(), error = 'interrupted'`)
+	_, err := s.pool.Exec(ctx, `UPDATE sync_runs SET started_at = now(), error = 'interrupted' WHERE job = 'releases'`)
 	return err
 }
 
 // Skips Store.tx because pages read release status uncached; finished_at updates only on success.
 func (s *Store) FinishReleaseCheck(ctx context.Context, failure string) error {
-	_, err := s.pool.Exec(ctx, `UPDATE release_checks SET error = $1, finished_at = CASE WHEN $1 = '' THEN now() ELSE finished_at END`, failure)
+	_, err := s.pool.Exec(ctx, `UPDATE sync_runs SET error = $1, finished_at = CASE WHEN $1 = '' THEN now() ELSE finished_at END WHERE job = 'releases'`, failure)
 	return err
 }

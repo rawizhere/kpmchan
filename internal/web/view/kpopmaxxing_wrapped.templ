@@ -1,0 +1,27 @@
+package view
+
+templ KpopWrappedPage(p Page, seasonSlug, seasonTitle string) {
+	@Layout(p) {
+		<main
+			id="content"
+			class="kpm-wrapped"
+			data-season={ seasonSlug }
+			data-deck-url={ "/kpopmaxxing/" + seasonSlug + "/deck.json" }
+			data-wrapped-url={ "/kpopmaxxing/" + seasonSlug + "/wrapped.json" }
+			data-cues-url={ "/kpopmaxxing/" + seasonSlug + "/cues.json" }
+			data-details-url={ "/kpopmaxxing/" + seasonSlug + "/details" }
+		>
+			<div id="kpop-wrapped-root" class="kpm-stage">
+				<section class="panel">
+					<h1>{ seasonTitle } · { tr(ctx, "Wrapped") }</h1>
+					<p>{ tr(ctx, "Enable JavaScript to play the animated Wrapped presentation, or open the static details page.") }</p>
+					<p class="links">
+						<a href={ templ.SafeURL("/kpopmaxxing/" + seasonSlug + "/details") }>{ tr(ctx, "Details") }</a>
+						<a href={ templ.SafeURL("/kpopmaxxing/" + seasonSlug) }>{ tr(ctx, "Back to season") }</a>
+					</p>
+				</section>
+			</div>
+			<script type="module" src="/static/kpopmaxxing/wrapped.js"></script>
+		</main>
+	}
+}

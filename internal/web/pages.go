@@ -26,7 +26,12 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request, v *visitor) error 
 	if err != nil {
 		return err
 	}
+	kpopCard, err := s.kpopHomeCard(r.Context())
+	if err != nil {
+		return err
+	}
 	p := s.page(v, "")
+	p.KpopHome = kpopCard
 	p.Description = view.Translate(view.LangOf(r.Context()), "Anonymous imageboard about K-pop and everything else")
 	return s.show(w, r, http.StatusOK, view.Home(p, latest.html, upcoming))
 }

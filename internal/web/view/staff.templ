@@ -71,6 +71,12 @@ templ staffPage(p Page, heading string) {
 						}
 					>Releases</a>
 					<a
+						href="/staff/kpopmaxxing"
+						if strings.HasPrefix(heading, "Kpopmaxxing") {
+							aria-current="page"
+						}
+					>Kpopmaxxing</a>
+					<a
 						href="/staff/settings"
 						if heading == "Site settings" {
 							aria-current="page"

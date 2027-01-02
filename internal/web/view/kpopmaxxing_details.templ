@@ -1,0 +1,119 @@
+package view
+
+import (
+	"fmt"
+	"github.com/rawizhere/pabochan/internal/kpopmaxxing"
+)
+
+type KpopDetailsFilter struct {
+	Voter  string
+	Artist string
+	Idol   string
+	Gen    int
+	Query  string
+}
+
+templ KpopDetailsPage(p Page, seasonSlug, seasonTitle string, data kpopmaxxing.DetailsView, filter KpopDetailsFilter) {
+	@Layout(p) {
+		<div class="banner">
+			<h1>{ seasonTitle } — { tr(ctx, "Details") }</h1>
+			<p>
+				<a href={ templ.SafeURL("/kpopmaxxing/" + seasonSlug) }>← { tr(ctx, "Back to season") }</a>
+				<a href={ templ.SafeURL("/kpopmaxxing/" + seasonSlug + "/wrapped") }>[{ tr(ctx, "Wrapped") }]</a>
+			</p>
+		</div>
+		<main
+			id="content"
+			class="kpm-details"
+			data-season={ seasonSlug }
+			data-details-url={ "/kpopmaxxing/" + seasonSlug + "/details.json" }
+		>
+			<form method="get" action={ templ.SafeURL("/kpopmaxxing/" + seasonSlug + "/details") } class="panel kpm-filters">
+				<label>
+					{ tr(ctx, "Search") }
+					<input type="search" name="q" value={ filter.Query } placeholder={ tr(ctx, "Filter results") }/>
+				</label>
+				<label>
+					{ tr(ctx, "Voter") }
+					<input name="voter" value={ filter.Voter }/>
+				</label>
+				<label>
+					{ tr(ctx, "Artist") }
+					<input name="artist" value={ filter.Artist }/>
+				</label>
+				<label>
+					{ tr(ctx, "Idol") }
+					<input name="idol" value={ filter.Idol }/>
+				</label>
+				<label>
+					{ tr(ctx, "Generation") }
+					<input
+						type="number"
+						name="gen"
+						min="0"
+						max="6"
+						value={ fmtIntOrEmpty(filter.Gen) }
+					/>
+				</label>
+				<button type="submit">{ tr(ctx, "Apply") }</button>
+			</form>
+			<p class="hint">{ fmt.Sprintf("%d", data.Forms) } { tr(ctx, "counted ballots") }</p>
+			<div id="kpop-details-root">
+				for _, g := range data.Groups {
+					<section class="panel" data-details-section="1">
+						<h2>{ g.Title }</h2>
+						for _, nm := range g.Nominations {
+							<article>
+								<h3>{ nm.Title } <small>({ fmt.Sprintf("%d", nm.Respondents) })</small></h3>
+								if len(nm.Top) == 0 {
+									<p class="empty">{ tr(ctx, "No matching entries.") }</p>
+								} else {
+									<ol>
+										for _, entry := range nm.Top {
+											<li
+												class="kpm-rank-row"
+												data-artist={ entry.Artist + " " + entry.Group }
+												data-idol={ entry.Stage }
+												data-gen={ fmtIntOrEmpty(entry.Gen) }
+											>
+												<strong>{ entry.Name }</strong>
+												if entry.Artist != "" && entry.Artist != entry.Name {
+													<span>— { entry.Artist }</span>
+												}
+												<small>({ fmt.Sprintf("%d", entry.Points) } pts, { fmt.Sprintf("%d", entry.Votes) } votes)</small>
+											</li>
+										}
+									</ol>
+								}
+							</article>
+						}
+					</section>
+				}
+				if len(data.People) > 0 {
+					<section class="panel">
+						<h2>{ tr(ctx, "Participants") }</h2>
+						<ul class="rows">
+							for _, person := range data.People {
+								<li>
+									<a href={ templ.SafeURL("/kpopmaxxing/" + seasonSlug + "/details?voter=" + person.Nick) }><b>{ person.Nick }</b></a>
+									<small>{ fmt.Sprintf("%d", person.Answers) }</small>
+									if person.ClosestPeer != "" {
+										<small>{ tr(ctx, "Closest match") }: { person.ClosestPeer } ({ fmt.Sprintf("%d%%", person.ClosestScore) })</small>
+									}
+								</li>
+							}
+						</ul>
+					</section>
+				}
+			</div>
+			<script type="module" src="/static/kpopmaxxing/details.js"></script>
+		</main>
+	}
+}
+
+func fmtIntOrEmpty(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return fmt.Sprint(n)
+}

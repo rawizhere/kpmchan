@@ -12,7 +12,16 @@ import (
 var uiEnImportRE = regexp.MustCompile(`import\s*\{[^}]*\ben\b[^}]*\}\s*from\s*['"]\./ui\.js['"]`)
 
 func TestStaticI18n(t *testing.T) {
-	files, err := filepath.Glob("static/*.js")
+	var files []string
+	err := filepath.WalkDir("static", func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		if strings.HasSuffix(path, ".js") {
+			files = append(files, path)
+		}
+		return nil
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

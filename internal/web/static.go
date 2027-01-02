@@ -43,6 +43,15 @@ func static(w http.ResponseWriter, r *http.Request) {
 	serveStatic(w, r, "static/"+r.PathValue("name"))
 }
 
+func staticKpopmaxxing(w http.ResponseWriter, r *http.Request) {
+	rel := r.PathValue("name")
+	if !fs.ValidPath(rel) {
+		http.NotFound(w, r)
+		return
+	}
+	serveStatic(w, r, "static/kpopmaxxing/"+rel)
+}
+
 var iconETags = loadIconETags()
 
 func loadIconETags() map[string]string {

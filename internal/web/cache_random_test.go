@@ -778,6 +778,11 @@ func (w *cacheWriter) kinds() map[string]func(context.Context) error {
 			return db.ReplaceStickers(ctx, "pack", []board.Sticker{{ID: fmt.Sprintf("%032x", w.IntN(5)), Pack: "pack", Emoji: "x", TelegramFileID: "f", Width: 1, Height: 1}})
 		},
 		"releases": w.releases,
+		"kpop settings": func(ctx context.Context) error {
+			ks := db.Settings().KpopSettings
+			ks.KpopmaxxingHome = !ks.KpopmaxxingHome
+			return db.SaveKpopSettings(ctx, admin, ks)
+		},
 	}
 }
 
@@ -926,6 +931,9 @@ func TestEverySettingLeavesNoStalePages(t *testing.T) {
 		err := world.db.SaveSettings(ctx, storetest.Admin, settings)
 		if err == nil {
 			_, err = world.db.SaveReleaseSettings(ctx, storetest.Admin, settings.ReleaseSettings)
+		}
+		if err == nil {
+			err = world.db.SaveKpopSettings(ctx, storetest.Admin, settings.KpopSettings)
 		}
 		if err == nil {
 			err = world.check(ctx)

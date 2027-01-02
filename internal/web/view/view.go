@@ -23,6 +23,7 @@ type Site struct {
 	BaseURL  string
 	Location *time.Location
 	CSS      string
+	KpopCSS  string
 	JS       string
 	Icon     string
 }
@@ -34,6 +35,8 @@ type Page struct {
 	SearchEnabled   bool
 	ChatFeed        bool
 	Releases        bool
+	Kpopmaxxing     bool
+	KpopHome        templ.Component
 	Live            bool
 	Reactions       bool
 	Rooms           bool
@@ -312,6 +315,17 @@ type originKey struct{}
 
 func WithOrigin(ctx context.Context, origin string) context.Context {
 	return context.WithValue(ctx, originKey{}, origin)
+}
+
+type kpopKey struct{}
+
+func WithKpopmaxxing(ctx context.Context, enabled bool) context.Context {
+	return context.WithValue(ctx, kpopKey{}, enabled)
+}
+
+func KpopmaxxingOf(ctx context.Context) bool {
+	v, _ := ctx.Value(kpopKey{}).(bool)
+	return v
 }
 
 // RenderPost makes the fragment that live updates and replay use.

@@ -1,0 +1,285 @@
+package kpopmaxxing
+
+import (
+	"fmt"
+	"slices"
+)
+
+// Built-in slide preset identifiers supported by the Wrapped player.
+const (
+	PresetGrid6       = "grid6"
+	PresetVinyl       = "vinyl"
+	PresetSideHero    = "sideHero"
+	PresetHeroBars    = "heroBars"
+	PresetPodium      = "podium"
+	PresetRings       = "rings"
+	PresetBoard       = "board"
+	PresetBias        = "bias"
+	PresetHeroIdol    = "heroIdol"
+	PresetAgencies    = "agencies"
+	PresetGenerations = "generations"
+	PresetVersus      = "versus"
+	PresetNumbers     = "numbers"
+	PresetFans        = "fans"
+	PresetCarry       = "carry"
+	PresetMainstream  = "mainstream"
+	PresetTaste       = "taste"
+	PresetMatches     = "matches"
+	PresetSummary     = "summary"
+)
+
+var builtinPresets = map[string]bool{
+	PresetGrid6:       true,
+	PresetVinyl:       true,
+	PresetSideHero:    true,
+	PresetHeroBars:    true,
+	PresetPodium:      true,
+	PresetRings:       true,
+	PresetBoard:       true,
+	PresetBias:        true,
+	PresetHeroIdol:    true,
+	PresetAgencies:    true,
+	PresetGenerations: true,
+	PresetVersus:      true,
+	PresetNumbers:     true,
+	PresetFans:        true,
+	PresetCarry:       true,
+	PresetMainstream:  true,
+	PresetTaste:       true,
+	PresetMatches:     true,
+	PresetSummary:     true,
+}
+
+// Slide is one rendered card inside a Wrapped SlideDeck.
+type Slide struct {
+	ID          string         `json:"id"`
+	Preset      string         `json:"preset"`
+	Adapter     string         `json:"adapter,omitempty"`
+	Title       string         `json:"title"`
+	Kicker      string         `json:"kicker,omitempty"`
+	Mood        string         `json:"mood"`
+	DurationMS  int            `json:"duration_ms"`
+	SubCuesMS   []int          `json:"sub_cues_ms,omitempty"`
+	SpoilerKeys []string       `json:"spoiler_keys,omitempty"`
+	Payload     map[string]any `json:"payload,omitempty"`
+}
+
+// SlideDeck is the ordered deck emitted for a season's Wrapped presentation.
+type SlideDeck struct {
+	SeasonSlug string  `json:"season_slug"`
+	TailSec    float64 `json:"tail_sec"`
+	Slides     []Slide `json:"slides"`
+}
+
+// IsBuiltinPreset reports whether preset is a built-in player preset.
+func IsBuiltinPreset(preset string) bool {
+	return builtinPresets[preset]
+}
+
+// CustomAdapterPath returns the canonical JS adapter path for a custom slide.
+func CustomAdapterPath(seasonSlug, slideID string) string {
+	return fmt.Sprintf("seasons/%s/%s.js", seasonSlug, slideID)
+}
+
+// BuildDeck constructs an ordered SlideDeck from a schema, wrapped result, and slide config.
+func BuildDeck(s SeasonSchema, w WrappedResult, cfg SlidesConfig) (SlideDeck, error) {
+	if err := ValidateSchema(s); err != nil {
+		return SlideDeck{}, err
+	}
+	lang := s.DefaultLan
+	if lang == "" {
+		lang = "en"
+	}
+	tail := cfg.TailSec
+	if tail <= 0 {
+		tail = 3.0
+	}
+	nomBySlug := make(map[string]NominationResult, len(w.Nominations))
+	for _, nm := range w.Nominations {
+		nomBySlug[nm.Slug] = nm
+	}
+
+	specs := cfg.Order
+	if len(specs) == 0 {
+		specs = defaultSlideSpecs(s)
+	}
+
+	slides := make([]Slide, 0, len(specs))
+	for _, spec := range specs {
+		enabled := spec.Enabled
+		if override, ok := cfg.Enabled[spec.ID]; ok {
+			enabled = override
+		}
+		if !enabled {
+			continue
+		}
+		preset := spec.Preset
+		if preset == "" {
+			preset = PresetPodium
+		}
+		adapter := spec.Adapter
+		if adapter == "" && !IsBuiltinPreset(preset) {
+			adapter = CustomAdapterPath(s.Slug, spec.ID)
+		}
+		mood := normalizeMood(spec.Mood, preset)
+		dur := spec.DurationMS
+		if dur <= 0 {
+			dur = defaultDurationMS(preset)
+		}
+		subCues := defaultSubCues(dur, preset)
+		payload, spoilers := slidePayloadAndSpoilers(spec, preset, w, nomBySlug)
+		slides = append(slides, Slide{
+			ID:          spec.ID,
+			Preset:      preset,
+			Adapter:     adapter,
+			Title:       spec.Title.Resolve(lang),
+			Kicker:      spec.Kicker.Resolve(lang),
+			Mood:        mood,
+			DurationMS:  dur,
+			SubCuesMS:   subCues,
+			SpoilerKeys: spoilers,
+			Payload:     payload,
+		})
+	}
+	return SlideDeck{
+		SeasonSlug: s.Slug,
+		TailSec:    tail,
+		Slides:     slides,
+	}, nil
+}
+
+func defaultSlideSpecs(s SeasonSchema) []SlideSpec {
+	specs := []SlideSpec{
+		{ID: "overview", Preset: PresetNumbers, Title: LocalizedText{En: "Year in Numbers"}, Mood: MoodWarm, Enabled: true},
+	}
+	for _, cat := range s.Categories {
+		for _, n := range cat.Nominations {
+			if !n.Enabled || n.SlidePreset == "" {
+				continue
+			}
+			mood := MoodHype
+			if n.Sentiment == SentimentNegative {
+				mood = MoodSomber
+			}
+			specs = append(specs, SlideSpec{
+				ID:      n.Slug,
+				Preset:  n.SlidePreset,
+				NomSlug: n.Slug,
+				Title:   n.Title,
+				Kicker:  cat.Name,
+				Mood:    mood,
+				Enabled: true,
+				Options: n.SlideOptions,
+			})
+		}
+	}
+	specs = append(specs,
+		SlideSpec{ID: "agency-board", Preset: PresetAgencies, Title: LocalizedText{En: "Agencies"}, Mood: MoodHype, Enabled: true},
+		SlideSpec{ID: "gen-battle", Preset: PresetGenerations, Title: LocalizedText{En: "Generations"}, Mood: MoodHype, Enabled: true},
+		SlideSpec{ID: "top-fans", Preset: PresetFans, Title: LocalizedText{En: "Biggest Fans"}, Mood: MoodWarm, Enabled: true},
+		SlideSpec{ID: "top-carry", Preset: PresetCarry, Title: LocalizedText{En: "Solo Carry"}, Mood: MoodWarm, Enabled: true},
+		SlideSpec{ID: "taste-matches", Preset: PresetMatches, Title: LocalizedText{En: "Matches"}, Mood: MoodWarm, Enabled: true},
+		SlideSpec{ID: "finale", Preset: PresetSummary, Title: LocalizedText{En: "Summary"}, Mood: MoodClimax, Enabled: true},
+	)
+	return specs
+}
+
+func normalizeMood(mood, preset string) string {
+	switch mood {
+	case MoodHype, MoodWarm, MoodSomber, MoodClimax:
+		return mood
+	}
+	switch preset {
+	case PresetSummary, PresetHeroIdol:
+		return MoodClimax
+	case PresetNumbers, PresetBias, PresetFans, PresetCarry, PresetMainstream, PresetTaste, PresetMatches:
+		return MoodWarm
+	default:
+		return MoodHype
+	}
+}
+
+func defaultDurationMS(preset string) int {
+	switch preset {
+	case PresetSummary, PresetHeroIdol:
+		return 10000
+	case PresetNumbers, PresetGrid6, PresetVinyl, PresetSideHero, PresetHeroBars:
+		return 8000
+	case PresetMatches, PresetBoard, PresetRings:
+		return 7500
+	default:
+		return 6500
+	}
+}
+
+func defaultSubCues(durMS int, preset string) []int {
+	if durMS < 2000 {
+		return nil
+	}
+	if preset == PresetSummary {
+		return []int{durMS / 4, durMS / 2}
+	}
+	return []int{durMS / 3, (durMS * 2) / 3}
+}
+
+func slidePayloadAndSpoilers(spec SlideSpec, preset string, w WrappedResult, nomBySlug map[string]NominationResult) (map[string]any, []string) {
+	payload := map[string]any{}
+	if len(spec.Options) > 0 {
+		for k, v := range spec.Options {
+			payload[k] = v
+		}
+	}
+	var spoilers []string
+	addSpoiler := func(k string) {
+		if k != "" && !slices.Contains(spoilers, k) {
+			spoilers = append(spoilers, k)
+		}
+	}
+
+	if spec.NomSlug != "" {
+		if nm, ok := nomBySlug[spec.NomSlug]; ok {
+			limit := min(6, len(nm.Top))
+			payload["nomination"] = nm.Slug
+			payload["top"] = nm.Top[:limit]
+			if len(nm.Top) > 0 {
+				addSpoiler(nm.Top[0].Name)
+				if nm.Top[0].Artist != "" {
+					addSpoiler(nm.Top[0].Artist + " - " + nm.Top[0].Name)
+				}
+			}
+			return payload, spoilers
+		}
+	}
+
+	switch preset {
+	case PresetNumbers:
+		payload["forms"] = w.Forms
+		payload["artists"] = len(w.Artists)
+		payload["songs"] = len(w.Songs)
+	case PresetAgencies:
+		limit := min(6, len(w.Agencies))
+		payload["items"] = w.Agencies[:limit]
+		if len(w.Agencies) > 0 {
+			addSpoiler(w.Agencies[0].Name)
+		}
+	case PresetGenerations:
+		payload["items"] = w.Generations
+	case PresetMatches:
+		limit := min(6, len(w.Matches))
+		payload["items"] = w.Matches[:limit]
+	case PresetHeroIdol:
+		if len(w.Idols) > 0 {
+			payload["winner"] = w.Idols[0]
+			addSpoiler(w.Idols[0].Name)
+		}
+	case PresetSummary:
+		if len(w.Artists) > 0 {
+			payload["artist_winner"] = w.Artists[0]
+			addSpoiler(w.Artists[0].Name)
+		}
+		if len(w.Songs) > 0 {
+			payload["song_winner"] = w.Songs[0]
+		}
+	}
+	return payload, spoilers
+}

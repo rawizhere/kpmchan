@@ -60,6 +60,7 @@ type Settings struct {
 	RoomHours         int          `json:"room_hours"`
 	Telegram          TelegramMode `json:"telegram"`
 	ReleaseSettings
+	KpopSettings
 }
 
 type ReleaseSettings struct {
@@ -70,6 +71,14 @@ type ReleaseSettings struct {
 	ReleaseHours      int  `json:"release_hours"`
 }
 
+type KpopSettings struct {
+	Kpopmaxxing     bool `json:"kpopmaxxing"`
+	KpopmaxxingHome bool `json:"kpopmaxxing_home"`
+	KpopSyncEnabled bool `json:"kpop_sync_enabled"`
+	KpopSyncHours   int  `json:"kpop_sync_hours"`
+	KpopPlaysHours  int  `json:"kpop_plays_hours"`
+}
+
 func DefaultSettings() Settings {
 	return Settings{
 		TelegramPreviews: true, Players: true, Search: true, ChatFeed: true, Reactions: true, ChatReactions: true, Posting: true, Names: true, MaskMentions: true, Icons: true, Stickers: true, StickerPack: "pawsoff", Captcha: true, AdaptiveCaptcha: true, PassCredits: 100, PassHours: 24, ThreadInterval: 60, ReplyLimit: true,
@@ -77,6 +86,7 @@ func DefaultSettings() Settings {
 		MaxImageSide: 2560, ImageQuality: 85, MaxVideoSide: 1280,
 		Live: true, ThreadTail: 100, RoomQueueLimit: 3, RoomHours: 7 * 24, Telegram: TelegramOn,
 		ReleaseSettings: ReleaseSettings{ReleasesHome: true, ReleaseCovers: true, ReleaseNewArtists: true, ReleaseHours: 6},
+		KpopSettings:    KpopSettings{KpopSyncHours: 24, KpopPlaysHours: 24},
 	}
 }
 
@@ -101,6 +111,8 @@ var settingRanges = map[string]Range{
 	"image_quality":        {"JPEG quality", 50, 95},
 	"max_video_side":       {"Video side", 480, 3840},
 	"release_hours":        {"Hours between release checks", 1, 168},
+	"kpop_sync_hours":      {"Hours between kpop catalog syncs", 1, 168},
+	"kpop_plays_hours":     {"Hours between track play checks", 1, 168},
 }
 
 // SettingRange looks a number up by its JSON name.

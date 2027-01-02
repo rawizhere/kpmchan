@@ -27,6 +27,8 @@ const (
 
 	// All is the slug of the page that merges every public board.
 	All = "all"
+
+	KpopmaxxingSlug = "kpopmaxxing"
 )
 
 // Accents lists the values of boards.accent. Each has a class in app.css.
@@ -34,7 +36,7 @@ var Accents = []string{"rose", "coral", "amber", "lime", "mint", "sky", "violet"
 
 var (
 	slugPattern   = regexp.MustCompile(`^[a-z0-9]{1,10}$`)
-	reservedSlugs = []string{All, "static", "media", "thumb", "sticker", "stickers", "posts", "threads", "staff", "events", "captcha", "healthz", "rules", "releases", RoomsSlug}
+	reservedSlugs = []string{All, "static", "media", "thumb", "sticker", "stickers", "posts", "threads", "staff", "events", "captcha", "healthz", "rules", "releases", RoomsSlug, KpopmaxxingSlug}
 )
 
 type Board struct {

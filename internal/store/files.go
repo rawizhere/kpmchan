@@ -79,7 +79,15 @@ func recordFile(ctx context.Context, tx pgx.Tx, ticket int64, f board.File) (fil
 
 func (s *Store) queueUnusedFiles(ctx context.Context) error {
 	const unused = ` f.touched_at < now() - interval '1 hour'
-		AND NOT EXISTS (SELECT FROM post_files pf WHERE pf.file_id = f.id)`
+		AND NOT EXISTS (SELECT FROM post_files pf WHERE pf.file_id = f.id)
+		AND NOT EXISTS (SELECT FROM kpop_ballot_files bf WHERE bf.file_id = f.id)
+		AND NOT EXISTS (SELECT FROM kpop_ballots b WHERE b.poster_file_id = f.id)
+		AND NOT EXISTS (SELECT FROM release_artists a WHERE a.photo_file_id = f.id)
+		AND NOT EXISTS (SELECT FROM releases r WHERE r.mv_cover_file_id = f.id)
+		AND NOT EXISTS (SELECT FROM kpop_agencies ag WHERE ag.logo_file_id = f.id)
+		AND NOT EXISTS (SELECT FROM kpop_idols i WHERE i.photo_file_id = f.id)
+		AND NOT EXISTS (SELECT FROM kpop_tracks t WHERE t.img_file_id = f.id)
+		AND NOT EXISTS (SELECT FROM kpop_seasons ks WHERE jsonb_path_exists(ks.music_config, '$.**.file_id ? (@ == $id || @ == $id_str)', jsonb_build_object('id', f.id, 'id_str', f.id::text)))`
 	return s.runTx(ctx, func(tx pgx.Tx) error {
 		ids, err := column[int64](ctx, tx, `SELECT f.id FROM files f WHERE`+unused+` LIMIT 1000 FOR UPDATE SKIP LOCKED`)
 		if err != nil || len(ids) == 0 {

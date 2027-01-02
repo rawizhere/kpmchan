@@ -4,6 +4,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -19,6 +20,8 @@ import (
 	"github.com/rawizhere/pabochan/internal/captcha"
 	"github.com/rawizhere/pabochan/internal/config"
 	"github.com/rawizhere/pabochan/internal/identity"
+	"github.com/rawizhere/pabochan/internal/kpop"
+	"github.com/rawizhere/pabochan/internal/kpopmaxxing"
 	"github.com/rawizhere/pabochan/internal/live"
 	"github.com/rawizhere/pabochan/internal/media"
 	"github.com/rawizhere/pabochan/internal/posting"
@@ -66,8 +69,10 @@ func run(ctx context.Context, args []string) error {
 		})
 	case len(args) == 2 && args[0] == "password":
 		return withPassword(func(password string) error { return db.SetPassword(ctx, args[1], password) })
+	case len(args) == 2 && args[0] == "kpop-import-2026":
+		return importKpop2026(ctx, db, args[1])
 	}
-	return errors.New("usage: chan [admin NAME | password NAME]")
+	return errors.New("usage: chan [admin NAME | password NAME | kpop-import-2026 JSON]")
 }
 
 func withPassword(fn func(string) error) error {
@@ -112,7 +117,10 @@ func serve(ctx context.Context, cfg config.Config, db *store.Store) error {
 		background.Go(func() { bot.Run(ctx) })
 	}
 	background.Go(func() { upkeep(ctx, db, library) })
+	kpopSvc := kpop.NewService(kpop.NewStoreAdapter(db), library, kpop.ServiceOptions{})
+	background.Go(func() { kpopSvc.Run(ctx) })
 	calendar := releases.New(db, library)
+	calendar.SetArtistHook(func(id int64) { kpopSvc.EnrichArtist(id) })
 	background.Go(func() { calendar.Run(ctx) })
 
 	var lookup rooms.Lookup
@@ -123,7 +131,7 @@ func serve(ctx context.Context, cfg config.Config, db *store.Store) error {
 	background.Go(func() { watch.Run(ctx) })
 
 	handler, err := web.New(web.Deps{
-		Topics: topicBot, Config: cfg, Store: db, Library: library, Posting: posts, Hub: hub, Captcha: captcha.New(), Rooms: watch, Releases: calendar, BotName: botName, SyncStickers: syncStickers,
+		Topics: topicBot, Config: cfg, Store: db, Library: library, Posting: posts, Hub: hub, Captcha: captcha.New(), Rooms: watch, Releases: calendar, Kpop: kpopSvc, KpopLayouts: kpopmaxxing.NewLayoutCache(), BotName: botName, SyncStickers: syncStickers,
 	})
 	if err != nil {
 		return err
@@ -161,4 +169,98 @@ func upkeep(ctx context.Context, db *store.Store, library *media.Library) {
 		case <-time.After(upkeepInterval):
 		}
 	}
+}
+
+func importKpop2026(ctx context.Context, db *store.Store, path string) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", path, err)
+	}
+	var legacy []kpopmaxxing.LegacyForm
+	if err := json.Unmarshal(raw, &legacy); err != nil {
+		return fmt.Errorf("parse %s: %w", path, err)
+	}
+	schema := kpopmaxxing.Build2026Schema()
+	schemaRaw, err := json.Marshal(schema)
+	if err != nil {
+		return err
+	}
+	titleRaw, _ := json.Marshal(schema.Title)
+	se, err := db.SeasonBySlug(ctx, schema.Slug)
+	if err != nil {
+		id, err := db.CreateSeason(ctx, store.KpopSeason{
+			Slug: schema.Slug, Title: titleRaw, Status: "closed",
+			Timezone: "UTC", MinFill: schema.MinFill, Schema: schemaRaw, SchemaRev: schema.Rev,
+		})
+		if err != nil {
+			return err
+		}
+		se, err = db.SeasonByID(ctx, id)
+		if err != nil {
+			return err
+		}
+	}
+	converted, err := kpopmaxxing.ConvertLegacyBallots(schema.Slug, legacy)
+	if err != nil {
+		return err
+	}
+	ballots := make([]kpopmaxxing.Ballot, 0, len(converted))
+	imported := 0
+	for _, mb := range converted {
+		ballots = append(ballots, mb.Ballot)
+		if mb.LegacyID != "" {
+			if _, err := db.BallotByLegacyID(ctx, mb.LegacyID); err == nil {
+				continue
+			}
+		}
+		stateRaw, err := json.Marshal(mb.Ballot.State)
+		if err != nil {
+			return err
+		}
+		_, secretHash, err := kpopmaxxing.GenerateEditSecret()
+		if err != nil {
+			return err
+		}
+		nick := kpopmaxxing.Author(mb.Ballot.State)
+		if nick == "" {
+			nick = "Anonymous"
+		}
+		legacyID := mb.LegacyID
+		_, err = db.CreateBallot(ctx, store.KpopBallot{
+			SeasonID: se.ID, PublicID: mb.PublicID, EditSecretHash: secretHash,
+			LegacyID: &legacyID, AuthorNick: nick, Version: 1,
+			State: stateRaw, StateHash: kpopmaxxing.StateHash(mb.Ballot.State), Excluded: mb.Ballot.Excluded,
+		})
+		if err != nil {
+			return err
+		}
+		imported++
+	}
+	wrapped, err := kpopmaxxing.ComputeWrapped(schema, ballots, nil, kpopmaxxing.CurationConfig{})
+	if err != nil {
+		return err
+	}
+	details := kpopmaxxing.BuildDetails(schema, wrapped)
+	layout, err := kpopmaxxing.BuildLayout(kpopmaxxing.ResolveLocale(schema, "en"), kpopmaxxing.LayoutOptions{Strategy: schema.Layout.Strategy})
+	if err != nil {
+		return err
+	}
+	deck, err := kpopmaxxing.BuildDeck(schema, wrapped, kpopmaxxing.SlidesConfig{})
+	if err != nil {
+		return err
+	}
+	cues := kpopmaxxing.BuildCues(deck)
+	snap, err := kpopmaxxing.BuildFrozenSnapshot(schema, layout, wrapped, details, deck, cues)
+	if err != nil {
+		return err
+	}
+	if err := db.FreezeSeasonSnapshot(ctx, store.KpopSeasonSnapshot{
+		SeasonID: se.ID, RulesVersion: "2026-import",
+		SchemaJSON: snap.Schema.Raw, LayoutJSON: snap.Layout.Raw,
+		WrappedJSON: snap.Wrapped.Raw, DetailsJSON: snap.Details.Raw, CuesJSON: snap.Cues.Raw,
+	}); err != nil {
+		return err
+	}
+	slog.InfoContext(ctx, "kpop 2026 import complete", "total", len(converted), "imported", imported)
+	return nil
 }

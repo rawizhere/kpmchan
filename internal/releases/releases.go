@@ -22,16 +22,20 @@ const (
 )
 
 type Service struct {
-	store   *store.Store
-	library *media.Library
-	source  *source
-	wake    chan struct{}
-	running atomic.Bool
+	store       *store.Store
+	library     *media.Library
+	source      *source
+	wake        chan struct{}
+	running     atomic.Bool
+	onNewArtist func(int64)
 }
 
 func New(s *store.Store, l *media.Library) *Service {
 	return &Service{store: s, library: l, source: newSource(), wake: make(chan struct{}, 1)}
 }
+
+// SetArtistHook registers a callback invoked when new artists are saved by a calendar sync.
+func (s *Service) SetArtistHook(fn func(int64)) { s.onNewArtist = fn }
 
 func (s *Service) Refresh() {
 	select {
@@ -147,7 +151,26 @@ func (s *Service) artists(ctx context.Context, index []entry) error {
 		}
 		all = append(all, found...)
 	}
-	return s.store.SaveReleaseArtists(ctx, all, s.store.Settings().ReleaseNewArtists)
+	var existing map[int64]bool
+	if s.onNewArtist != nil {
+		if cur, err := s.store.ReleaseArtists(ctx); err == nil {
+			existing = make(map[int64]bool, len(cur))
+			for _, a := range cur {
+				existing[a.ID] = true
+			}
+		}
+	}
+	if err := s.store.SaveReleaseArtists(ctx, all, s.store.Settings().ReleaseNewArtists); err != nil {
+		return err
+	}
+	if s.onNewArtist != nil && existing != nil {
+		for _, a := range all {
+			if !existing[a.ID] {
+				s.onNewArtist(a.ID)
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Service) posts(ctx context.Context, entries []entry) ([]board.ReleasePost, error) {

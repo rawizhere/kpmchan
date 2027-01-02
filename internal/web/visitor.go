@@ -145,7 +145,7 @@ func (s *Server) wrap(h handler, bodyLimit int64) http.Handler {
 		r.Body = http.MaxBytesReader(w, r.Body, bodyLimit)
 		v, err := s.identify(r)
 		if v != nil {
-			r = r.WithContext(view.WithLang(view.WithOrigin(r.Context(), s.site.BaseURL), v.lang))
+			r = r.WithContext(view.WithKpopmaxxing(view.WithLang(view.WithOrigin(r.Context(), s.site.BaseURL), v.lang), s.Store.Settings().Kpopmaxxing))
 		}
 		if err == nil && r.Method == http.MethodPost && (!s.posts.allow(v.actor) || !s.globalPosts.allow(nil)) {
 			err = tooManyRequests
@@ -268,7 +268,7 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, v *visitor, err er
 
 func (s *Server) page(v *visitor, title string) view.Page {
 	settings := s.Store.Settings()
-	p := view.Page{Players: settings.Players, YouTubeNoCookie: settings.YouTubeNoCookie, SearchEnabled: settings.Search, ChatFeed: settings.ChatFeed, Releases: settings.Releases, Site: s.site, Title: title, Theme: v.theme, Framed: v.framed, Boards: s.Store.Boards(), Staff: v.staff}
+	p := view.Page{Players: settings.Players, YouTubeNoCookie: settings.YouTubeNoCookie, SearchEnabled: settings.Search, ChatFeed: settings.ChatFeed, Releases: settings.Releases, Kpopmaxxing: settings.Kpopmaxxing, Site: s.site, Title: title, Theme: v.theme, Framed: v.framed, Boards: s.Store.Boards(), Staff: v.staff}
 	if settings.Rooms {
 		p.Rooms, p.Watched = true, view.Watched(s.Rooms.All())
 	}
