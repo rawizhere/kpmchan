@@ -20,14 +20,24 @@ func assetURL(name string) string {
 	return "/static/" + name + "?v=" + hex.EncodeToString(sum[:6])
 }
 
-// All relative module imports share the entry point's version directory.
+// hasKpopStory tells whether a season plays its own story. Other seasons use the shared slides.
+func hasKpopStory(slug string) bool {
+	for _, name := range []string{"story.js", "story.css"} {
+		if _, err := fs.Stat(assets, "static/kpopmaxxing/slides/seasons/"+slug+"/"+name); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// Relative imports, fonts and pictures share the entry point's version directory, so its hash covers every kpopmaxxing file.
 func scriptURL() string {
 	names, err := fs.Glob(assets, "static/*.js")
 	if err != nil {
 		panic(err)
 	}
 	err = fs.WalkDir(assets, "static/kpopmaxxing", func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || len(path) <= 3 || path[len(path)-3:] != ".js" {
+		if err != nil || d.IsDir() {
 			return err
 		}
 		names = append(names, path)

@@ -34,6 +34,7 @@ type KpopWrappedData struct {
 	Slides     []kpopmaxxing.SlideSpec
 	SlidesJSON string
 	Frozen     bool
+	OwnStory   bool
 	Message    string
 }
 
@@ -455,6 +456,9 @@ templ StaffKpopWrapped(p Page, d KpopWrappedData) {
 		<form class="narrow" method="post" action={ templ.SafeURL("/staff/kpopmaxxing/wrapped" + query) }>
 			<input type="hidden" name="rev" value={ fmt.Sprint(d.Season.SchemaRev) }/>
 			<h2>Slides</h2>
+			if d.OwnStory {
+				<p class="hint">This season plays its own story from the code. Only the soundtrack below changes it, not this table or cues.json.</p>
+			}
 			<div class="scroll">
 				<table class="data">
 					<thead>

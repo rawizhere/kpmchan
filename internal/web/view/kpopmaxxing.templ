@@ -36,7 +36,19 @@ type KpopBallotSummary struct {
 	PosterPath  string
 	PosterThumb string
 	Excluded    bool
-	Uncounted   bool
+	Counted     bool
+}
+
+// splitKpopBallots keeps the drafts that only the staff sees out of the gallery.
+func splitKpopBallots(list []KpopBallotSummary) (counted, others []KpopBallotSummary) {
+	for _, b := range list {
+		if b.Counted {
+			counted = append(counted, b)
+		} else {
+			others = append(others, b)
+		}
+	}
+	return counted, others
 }
 
 // KpopBookmark is a release that the visitor picked in the calendar for a ballot.
@@ -248,15 +260,16 @@ templ KpopSeasonPage(p Page, s KpopSeasonSummary, ballots []KpopBallotSummary, q
 				</section>
 			}
 			<section class="panel">
-				<h2>{ tr(ctx, "Ballots") } <span class="tag">{ fmt.Sprintf("%d", len(ballots)) }</span></h2>
+				{{ counted, others := splitKpopBallots(ballots) }}
+				<h2>{ tr(ctx, "Ballots") } <span class="tag">{ fmt.Sprintf("%d", len(counted)) }</span></h2>
 				if s.Status == "open" && s.MinFill > 0 {
 					<p class="hint">{ fmt.Sprintf(tr(ctx, "A ballot appears here and counts when %d%% of it is filled."), s.MinFill) }</p>
 				}
-				if len(ballots) == 0 {
+				if len(counted) == 0 {
 					<p class="empty">{ tr(ctx, "No ballots yet.") }</p>
 				} else {
 					<ul class="kpm-grid">
-						for _, b := range ballots {
+						for _, b := range counted {
 							<li id={ "b-" + b.PublicID }>
 								if b.PosterPath != "" {
 									<a href={ templ.SafeURL(b.PosterPath) }><img src={ b.PosterThumb } width="250" height="125" alt={ b.AuthorNick } loading="lazy" decoding="async"/></a>
@@ -264,16 +277,30 @@ templ KpopSeasonPage(p Page, s KpopSeasonSummary, ballots []KpopBallotSummary, q
 								<div>
 									<strong>{ b.AuthorNick }</strong>
 									<small>{ fmt.Sprintf("%d%%", b.FillPercent) }</small>
-									if b.Excluded {
-										<span class="tag">{ tr(ctx, "excluded") }</span>
-									}
-									if b.Uncounted {
-										<span class="tag">{ tr(ctx, "not counted") }</span>
-									}
 								</div>
 							</li>
 						}
 					</ul>
+				}
+				if len(others) > 0 {
+					<details>
+						<summary>{ tr(ctx, "Ballots that do not count") } <span class="tag">{ fmt.Sprintf("%d", len(others)) }</span></summary>
+						<ul>
+							for _, b := range others {
+								<li id={ "b-" + b.PublicID }>
+									if b.PosterPath != "" {
+										<a href={ templ.SafeURL(b.PosterPath) }>{ b.AuthorNick }</a>
+									} else {
+										{ b.AuthorNick }
+									}
+									<small>{ fmt.Sprintf("%d%%", b.FillPercent) }</small>
+									if b.Excluded {
+										<span class="tag">{ tr(ctx, "excluded") }</span>
+									}
+								</li>
+							}
+						</ul>
+					</details>
 				}
 			</section>
 		</main>

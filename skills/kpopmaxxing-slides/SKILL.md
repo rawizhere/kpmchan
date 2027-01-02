@@ -87,6 +87,15 @@ Contract details:
 
 Keep any custom slide styles in an external `.css` file loaded by the page, never inside the JS module.
 
+### A whole story of its own
+
+A season plays its own story when `slides/seasons/{slug}/story.js` and `story.css` exist. The page then has no site layout and ignores the slides table, and `cues.json` does not describe it. `story.js` reads the addresses of `wrapped.json` and `deck.json` from the `data-` attributes of `#app`, and takes only the music from the deck. Follow `slides/seasons/2026` and the rules below, with these differences:
+
+- It may set styles through CSSOM (`el.style`, `CSSStyleSheet.insertRule`). The CSP allows that, and only `<style>` tags and `style` attributes are blocked.
+- It may load `/thumb/` pictures and files that lie beside `story.css`.
+- It is played live and never captured, so it may animate other properties than `transform` and `opacity`. Check that it stays smooth on a phone.
+- With reduced motion each slide must last as long as with animations, or the slides drift from the soundtrack.
+
 ## 3. Strict CSP and Trusted Types Contract
 
 Pabochan sends this header from `internal/web/server.go`:

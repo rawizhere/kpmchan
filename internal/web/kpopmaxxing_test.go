@@ -156,6 +156,9 @@ func TestSeasonPublication(t *testing.T) {
 		if cold.Rev != 8 || !bytes.Contains(cold.Schema.Raw, []byte("Проверка схемы")) {
 			t.Fatal("stored schema ignored")
 		}
+		if got := bytes.Contains(cold.Wrapped.Raw, []byte("Проверка схемы")); got != (lang == "ru") {
+			t.Errorf("%s results: Russian title shown = %v", lang, got)
+		}
 		for _, kind := range []string{"layout", "deck", "details", "wrapped", "cues"} {
 			if !bytes.Equal(pickArtifact(live[lang], kind).Raw, pickArtifact(cold, kind).Raw) {
 				t.Errorf("%s %s changed after snapshot round trip", lang, kind)

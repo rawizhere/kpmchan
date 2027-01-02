@@ -61,7 +61,7 @@ func (p Page) moduleURL(name string) string {
 	return strings.TrimSuffix(p.JS, "app.js") + name
 }
 
-// KpopScript resolves a kpopmaxxing module under the shared JS version path so ui.js is loaded once.
+// KpopScript resolves a kpopmaxxing file under the shared JS version path so ui.js is loaded once.
 func (p Page) KpopScript(name string) string {
 	return p.moduleURL("kpopmaxxing/" + name)
 }

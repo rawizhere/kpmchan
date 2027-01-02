@@ -145,7 +145,7 @@ make test lint
 
 `make run` needs `DATABASE_URL` in `.env`. The code layout and rules are in [AGENTS.md](AGENTS.md).
 
-The interface font is [Google Sans](https://github.com/googlefonts/googlesans) under the [SIL Open Font License](internal/web/static/google-sans-license.txt).
+The interface font is [Google Sans](https://github.com/googlefonts/googlesans) under the [SIL Open Font License](internal/web/static/google-sans-license.txt). The 2026 Wrapped uses Unbounded, Manrope and Playfair Display under the [same license](internal/web/static/kpopmaxxing/slides/seasons/2026/fonts/license.txt).
 
 ## License
 

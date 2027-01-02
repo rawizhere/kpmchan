@@ -94,19 +94,24 @@ func (d DetailsView) Filter(f DetailsFilter) DetailsView {
 	return d
 }
 
+type nominationNames struct{ category, title, short string }
+
+func namesBySlug(loc LocalizedSchema) map[string]nominationNames {
+	out := make(map[string]nominationNames)
+	for _, cat := range loc.Categories {
+		for _, nom := range cat.Nominations {
+			out[nom.Slug] = nominationNames{cat.Name, nom.Title, nom.ShortTitle}
+		}
+	}
+	return out
+}
+
 func LocalizeDetails(s SeasonSchema, d DetailsView, lang string) DetailsView {
 	loc := ResolveLocale(s, lang)
 	catNames := make(map[string]string, len(loc.Categories))
-	nomTitles := make(map[string]string)
-	nomShorts := make(map[string]string)
+	bySlug := namesBySlug(loc)
 	for _, cat := range loc.Categories {
 		catNames[cat.Slug] = cat.Name
-		for _, nom := range cat.Nominations {
-			nomTitles[nom.Slug] = nom.Title
-			if nom.ShortTitle != "" {
-				nomShorts[nom.Slug] = nom.ShortTitle
-			}
-		}
 	}
 	groupLabels := map[string]LocalizedText{
 		"music":     {En: "Music", Ru: "Музыка", Ko: "음악"},
@@ -131,18 +136,54 @@ func LocalizeDetails(s SeasonSchema, d DetailsView, lang string) DetailsView {
 		}
 		ng.Nominations = make([]DetailsNomination, len(g.Nominations))
 		for j, nm := range g.Nominations {
-			nnm := nm
-			if t, ok := nomTitles[nm.Slug]; ok && t != "" {
-				nnm.Title = t
-			}
-			if st, ok := nomShorts[nm.Slug]; ok && st != "" {
-				nnm.ShortTitle = st
-			}
-			ng.Nominations[j] = nnm
+			n := bySlug[nm.Slug]
+			nm.Title, nm.ShortTitle = cmp.Or(n.title, nm.Title), cmp.Or(n.short, nm.ShortTitle)
+			ng.Nominations[j] = nm
 		}
 		out.Groups[i] = ng
 	}
 	return out
+}
+
+// LocalizeWrapped puts the nomination titles of one language into results that were counted in another. Artists and idols hold titles too.
+func LocalizeWrapped(s SeasonSchema, w WrappedResult, lang string) WrappedResult {
+	bySlug := namesBySlug(ResolveLocale(s, lang))
+	titles := make(map[string]string)
+	noms := make([]NominationResult, len(w.Nominations))
+	for i, nm := range w.Nominations {
+		if n, ok := bySlug[nm.Slug]; ok {
+			titles[nm.Title] = cmp.Or(n.title, nm.Title)
+			nm.Category, nm.Title, nm.ShortTitle = cmp.Or(n.category, nm.Category), cmp.Or(n.title, nm.Title), cmp.Or(n.short, nm.ShortTitle)
+		}
+		noms[i] = nm
+	}
+	cats := func(list []CatCount) []CatCount {
+		out := make([]CatCount, len(list))
+		for i, c := range list {
+			out[i] = CatCount{Title: cmp.Or(titles[c.Title], c.Title), Count: c.Count}
+		}
+		return out
+	}
+	by := func(shares map[string]Share) map[string]Share {
+		out := make(map[string]Share, len(shares))
+		for nick, sh := range shares {
+			out[nick] = Share{Points: sh.Points, Cats: cats(sh.Cats)}
+		}
+		return out
+	}
+	w.Nominations = noms
+	w.Artists, w.Idols = slices.Clone(w.Artists), slices.Clone(w.Idols)
+	for i, a := range w.Artists {
+		pts := make(map[string]int, len(a.Pts))
+		for title, n := range a.Pts {
+			pts[cmp.Or(titles[title], title)] += n
+		}
+		w.Artists[i].Cats, w.Artists[i].By, w.Artists[i].Pts = cats(a.Cats), by(a.By), pts
+	}
+	for i, x := range w.Idols {
+		w.Idols[i].Cats, w.Idols[i].By = cats(x.Cats), by(x.By)
+	}
+	return w
 }
 
 func BuildDetails(s SeasonSchema, w WrappedResult) DetailsView {
