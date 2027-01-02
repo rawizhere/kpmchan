@@ -35,11 +35,13 @@ func (s *Store) SaveSettings(ctx context.Context, by *board.Staff, settings boar
 	return s.saveSettings(ctx, by, settings)
 }
 
-// SaveSiteSettings preserves calendar changes submitted through the other form.
+// SaveSiteSettings preserves calendar and kpop changes submitted through the other forms.
 func (s *Store) SaveSiteSettings(ctx context.Context, by *board.Staff, settings board.Settings) error {
 	s.saving.Lock()
 	defer s.saving.Unlock()
-	settings.ReleaseSettings = s.Settings().ReleaseSettings
+	cur := s.Settings()
+	settings.ReleaseSettings = cur.ReleaseSettings
+	settings.KpopSettings = cur.KpopSettings
 	return s.saveSettings(ctx, by, settings)
 }
 
@@ -52,6 +54,15 @@ func (s *Store) SaveReleaseSettings(ctx context.Context, by *board.Staff, releas
 	next.ReleaseSettings = release
 	err := s.saveSettings(ctx, by, next)
 	return started && err == nil, err
+}
+
+// SaveKpopSettings updates only the kpop and kpopmaxxing switches.
+func (s *Store) SaveKpopSettings(ctx context.Context, by *board.Staff, kpop board.KpopSettings) error {
+	s.saving.Lock()
+	defer s.saving.Unlock()
+	next := s.Settings()
+	next.KpopSettings = kpop
+	return s.saveSettings(ctx, by, next)
 }
 
 func (s *Store) saveSettings(ctx context.Context, by *board.Staff, settings board.Settings) error {

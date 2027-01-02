@@ -302,7 +302,7 @@ func (s *Server) searchYouTube(w http.ResponseWriter, r *http.Request, v *visito
 
 func (s *Server) cover(w http.ResponseWriter, r *http.Request, v *visitor) error {
 	id := r.PathValue("mediaID")
-	if !s.Store.Settings().Rooms || !board.ValidPlayerID("youtube", id) {
+	if st := s.Store.Settings(); !st.Rooms && !st.Kpopmaxxing || !board.ValidPlayerID("youtube", id) {
 		return board.ErrNotFound
 	}
 	info, cached := s.players.find("youtube", id)

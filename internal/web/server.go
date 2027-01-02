@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime/debug"
+	"strings"
 	"time"
 
 	"github.com/klauspost/compress/gzhttp"
@@ -15,6 +16,7 @@ import (
 	"github.com/rawizhere/pabochan/internal/board"
 	"github.com/rawizhere/pabochan/internal/config"
 	"github.com/rawizhere/pabochan/internal/identity"
+	"github.com/rawizhere/pabochan/internal/kpop"
 	"github.com/rawizhere/pabochan/internal/live"
 	"github.com/rawizhere/pabochan/internal/media"
 	"github.com/rawizhere/pabochan/internal/posting"
@@ -48,6 +50,7 @@ type Deps struct {
 	Releases     *releases.Service
 	Captcha      Captcha
 	Rooms        *rooms.Service
+	Kpop         *kpop.Service
 	BotName      func() string
 	SyncStickers func(context.Context, string) (int, error)
 }
@@ -70,6 +73,7 @@ type Server struct {
 	yandexLimits *limiter
 	admission    *admission
 	cache        fragments
+	kpopCache    *kpopSnapshots
 	builds       *gate
 	players      previewCache
 	yandex       yandexClient
@@ -77,6 +81,9 @@ type Server struct {
 
 // New builds the HTTP handler.
 func New(d Deps) (http.Handler, error) {
+	if d.Kpop == nil {
+		d.Kpop = kpop.NewService(kpop.NewStoreAdapter(d.Store, d.Library), kpop.ServiceOptions{})
+	}
 	builds := newGate(parallelBuilds, buildQueue)
 	hasher := identity.NewHasher(d.Config.Secret)
 	s := &Server{
@@ -96,6 +103,7 @@ func New(d Deps) (http.Handler, error) {
 		yandexLimits: newLimiter(10*time.Second, 10),
 		admission:    &admission{store: d.Store, captcha: d.Captcha, hasher: hasher, risk: newRisk()},
 		cache:        fragments{builds: builds, pageChanges: d.Store.PageChanges},
+		kpopCache:    newKpopSnapshots(),
 		builds:       builds,
 		players:      previewCache{fetcher: defaultPreviewFetcher(d.Config.PreviewUserAgent)},
 		site: view.Site{
@@ -103,6 +111,7 @@ func New(d Deps) (http.Handler, error) {
 			BaseURL:  d.Config.Origin(),
 			Location: d.Config.Location,
 			CSS:      assetURL("app.css"),
+			KpopCSS:  assetURL("kpopmaxxing/kpopmaxxing.css"),
 			JS:       scriptURL(),
 			Icon:     assetURL("icon.svg"),
 		},
@@ -182,11 +191,30 @@ func (s *Server) register(add func(string, http.Handler)) {
 	handle("GET /releases", s.releasesOnly(s.releasesSlash))
 	handle("GET /releases/{$}", s.releasesOnly(s.releases))
 
+	handle("GET /kpopmaxxing", s.kpopOnly(s.kpopSeasons))
+	handle("GET /kpopmaxxing/api/search", s.kpopOnly(s.kpopSearch))
+	handle("GET /kpopmaxxing/{season}", s.kpopOnly(s.kpopSeason))
+	handle("POST /kpopmaxxing/{season}/ballots", s.kpopOnly(s.kpopCreateBallot))
+	handle("GET /kpopmaxxing/{season}/edit/s/{secret}", s.kpopOnly(s.kpopRecoverBallot))
+	handle("GET /kpopmaxxing/{season}/edit/{public_id}", s.kpopOnly(s.kpopEditBallot))
+	upload("POST /kpopmaxxing/{season}/edit/{public_id}", s.kpopOnly(s.kpopSaveBallot))
+	handle("GET /kpopmaxxing/{season}/wrapped", s.kpopOnly(s.kpopWrapped))
+	handle("GET /kpopmaxxing/{season}/wrapped.json", s.kpopOnly(s.kpopArtifact("wrapped")))
+	handle("GET /kpopmaxxing/{season}/deck.json", s.kpopOnly(s.kpopArtifact("deck")))
+	handle("GET /kpopmaxxing/{season}/details.json", s.kpopOnly(s.kpopArtifact("details")))
+	handle("GET /kpopmaxxing/{season}/layout.json", s.kpopOnly(s.kpopArtifact("layout")))
+	handle("GET /kpopmaxxing/{season}/cues.json", s.kpopOnly(s.kpopArtifact("cues")))
+	handle("GET /kpopmaxxing/{season}/details", s.kpopOnly(s.kpopDetails))
+	handle("POST /kpopmaxxing/{season}/queue-mvs", s.kpopOnly(s.kpopQueueMVs))
+	handle("GET /f/{thread}", s.kpopLegacyRedirect)
+
 	handle("GET /events/{thread}", s.events)
 	handle("GET /events/{thread}/state", s.threadState)
 	handle("GET /stickers.json", s.stickersJSON)
 	handle("GET /captcha/{file}", s.captchaFile)
 	add("GET /static/{name}", http.HandlerFunc(static))
+	add("GET /static/kpopmaxxing/{name...}", http.HandlerFunc(staticKpopmaxxing))
+	add("GET /static/js/{version}/kpopmaxxing/{name...}", http.HandlerFunc(staticKpopmaxxing))
 	add("GET /static/js/{version}/{name}", http.HandlerFunc(static))
 	add("GET /static/icons/{name}", http.HandlerFunc(staticIcon))
 	add("GET /robots.txt", http.HandlerFunc(robots))
@@ -216,6 +244,34 @@ func (s *Server) register(add func(string, http.Handler)) {
 	admin("POST /staff/releases", s.saveReleaseSettings)
 	admin("POST /staff/releases/artists", s.saveReleaseArtists)
 	admin("POST /staff/releases/check", s.checkReleases)
+	admin("GET /staff/kpopmaxxing", s.staffKpopSettings)
+	admin("POST /staff/kpopmaxxing", s.staffSaveKpopSettings)
+	admin("POST /staff/kpopmaxxing/sync", s.staffKpopSync)
+	admin("GET /staff/kpopmaxxing/posters", s.staffKpopPosters)
+	admin("GET /staff/kpopmaxxing/seasons", s.staffKpopSeasons)
+	admin("POST /staff/kpopmaxxing/seasons", s.staffKpopCreateSeason)
+	admin("GET /staff/kpopmaxxing/seasons/{slug}", s.staffKpopSeason)
+	admin("POST /staff/kpopmaxxing/seasons/{slug}", s.staffKpopEditSeason)
+	admin("POST /staff/kpopmaxxing/seasons/{slug}/status", s.staffKpopSeasonStatus)
+	admin("POST /staff/kpopmaxxing/seasons/{slug}/freeze", s.staffKpopFreezeSeason)
+	admin("GET /staff/kpopmaxxing/builder", s.staffKpopBuilder)
+	add("POST /staff/kpopmaxxing/builder", s.wrap(s.adminOnly(s.staffKpopSaveBuilder), schemaLimit))
+	add("POST /staff/kpopmaxxing/builder/form", s.wrap(s.adminOnly(s.staffKpopPreviewForm), schemaLimit))
+	add("POST /staff/kpopmaxxing/builder/preview-layout", s.wrap(s.adminOnly(s.staffKpopPreviewLayout), schemaLimit))
+	admin("GET /staff/kpopmaxxing/ballots", s.staffKpopBallots)
+	admin("POST /staff/kpopmaxxing/ballots/curations", s.staffKpopSaveCurations)
+	admin("POST /staff/kpopmaxxing/ballots/matches", s.staffKpopMatchSongs)
+	admin("POST /staff/kpopmaxxing/ballots/match", s.staffKpopSetMatch)
+	admin("POST /staff/kpopmaxxing/ballots/playlist", s.staffKpopPlaylist)
+	admin("POST /staff/kpopmaxxing/ballots/{id}", s.staffKpopBallotAction)
+	admin("GET /staff/kpopmaxxing/wrapped", s.staffKpopWrapped)
+	admin("POST /staff/kpopmaxxing/wrapped", s.staffKpopSaveWrapped)
+	admin("POST /staff/kpopmaxxing/wrapped/publish", s.staffKpopPublishWrapped)
+	upload("POST /staff/kpopmaxxing/wrapped/audio", s.adminOnly(s.staffKpopUploadAudio))
+	admin("GET /staff/kpopmaxxing/catalog", s.staffKpopCatalog)
+	admin("POST /staff/kpopmaxxing/catalog/enrich", s.staffKpopEnrichArtist)
+	admin("GET /staff/kpopmaxxing/catalog/{kind}/{id}", s.staffKpopCatalogEntry)
+	upload("POST /staff/kpopmaxxing/catalog/{kind}/{id}", s.adminOnly(s.staffKpopSaveCatalogEntry))
 	admin("GET /staff/accounts", s.accounts)
 	admin("POST /staff/accounts", s.createAccount)
 	admin("POST /staff/accounts/{id}/role", s.setRole)
@@ -253,6 +309,14 @@ func secure(next http.Handler) http.Handler {
 	})
 }
 
+// logPath hides the secret of a recovery link, which opens the ballot to anyone.
+func logPath(r *http.Request) string {
+	if before, _, found := strings.Cut(r.URL.Path, "/edit/s/"); found {
+		return before + "/edit/s/..."
+	}
+	return r.URL.Path
+}
+
 // observe recovers from panics. Request logs stay without addresses.
 func (s *Server) observe(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -262,10 +326,10 @@ func (s *Server) observe(next http.Handler) http.Handler {
 				if err, ok := p.(error); ok && errors.Is(err, http.ErrAbortHandler) {
 					panic(p)
 				}
-				slog.ErrorContext(r.Context(), "panic", "method", r.Method, "path", r.URL.Path, "panic", p, "stack", string(debug.Stack()))
+				slog.ErrorContext(r.Context(), "panic", "method", r.Method, "path", logPath(r), "panic", p, "stack", string(debug.Stack()))
 				http.Error(w, "Server error", http.StatusInternalServerError)
 			}
-			slog.DebugContext(r.Context(), "request", "method", r.Method, "path", r.URL.Path, "took", time.Since(start))
+			slog.DebugContext(r.Context(), "request", "method", r.Method, "path", logPath(r), "took", time.Since(start))
 		}()
 		next.ServeHTTP(w, r)
 	})

@@ -1,0 +1,36 @@
+package view
+
+func kpopPreviewQuery(rev int, lang string, testData bool) string {
+	if testData {
+		return "?testdata=1&lang=" + lang
+	}
+	return kpopVersionQuery(rev, lang)
+}
+
+templ KpopWrappedPage(p Page, seasonSlug, seasonTitle string, rev int, testData bool) {
+	@Layout(p) {
+		<main
+			id="content"
+			class="kpm-wrapped"
+			data-season={ seasonSlug }
+			data-deck-url={ "/kpopmaxxing/" + seasonSlug + "/deck.json" + kpopPreviewQuery(rev, LangOf(ctx), testData) }
+		>
+			<div id="kpop-wrapped-root" class="kpm-stage">
+				<section class="panel">
+					<h1>{ seasonTitle } · { tr(ctx, "Wrapped") }</h1>
+					<p>{ tr(ctx, "Enable JavaScript to play the animated Wrapped presentation, or open the static details page.") }</p>
+					<p class="links">
+						<a href={ templ.SafeURL("/kpopmaxxing/" + seasonSlug + "/details") }>{ tr(ctx, "Details") }</a>
+						<a href={ templ.SafeURL("/kpopmaxxing/" + seasonSlug) }>{ tr(ctx, "Back to season") }</a>
+					</p>
+				</section>
+			</div>
+			<div class="kpm-controls" aria-label={ tr(ctx, "Wrapped") }>
+				<button type="button" data-kpm-prev="1">{ tr(ctx, "Previous") }</button>
+				<button type="button" data-kpm-toggle="1">{ tr(ctx, "Play") }</button>
+				<button type="button" data-kpm-next="1">{ tr(ctx, "Next") }</button>
+			</div>
+			<script type="module" src={ p.KpopScript("wrapped.js") }></script>
+		</main>
+	}
+}

@@ -5,7 +5,7 @@ A server-rendered imageboard. Go standard library HTTP, templ, pgx, plain CSS an
 ## Commands
 
 - `make generate` after any change in `*.templ`. Generated `*_templ.go` files are not committed.
-- `make test` needs `TEST_DATABASE_URL` (README uses `5439`; check `docker ps` if your container uses another port). Each test creates its own database.
+- `make test` needs `TEST_DATABASE_URL` (README uses `5439`; check `docker ps` if your container uses another port). Each test creates its own database. `TestSlidePresetContract` also needs `node`.
 - `make lint` before every commit.
 
 ## Layout
@@ -17,8 +17,12 @@ A server-rendered imageboard. Go standard library HTTP, templ, pgx, plain CSS an
 - `internal/telegram`: the bot. Reads `telegram_inbox`, writes from `telegram_outbox`.
 - `internal/rooms`: the clock and commands of the video rooms, and the YouTube Data API.
 - `internal/releases`: copies the K-pop release calendar from its source on a schedule.
+- `internal/kpop`: K-pop catalog, search indexes, and background enrichment sync.
+- `internal/kpopmaxxing`: award season schemas, ballots, scoring, layout, Wrapped deck, and snapshots.
+- `internal/awards`: joins the store, the catalog and the scoring: season edits, song matches, results and the 2026 import.
 - `internal/live`: server-sent events.
 - `internal/web`: handlers, `view` templates, `static` assets.
+- `internal/web/static/kpopmaxxing/*`: ballot editor, poster renderer, Wrapped player, details filter, and schema builder.
 - `internal/web/static/*.js`: `app.js` (posts, forms, menus), `navigation.js` (page changes while a room stays open), `live.js` (live updates), `previews.js` (post previews), `viewer.js` (file viewer), `lens.js` (picture upload to Google Lens), `ui.js` (i18n, storage, dialog and server HTML helpers), `players.js` (embeds), `pickers.js` (icons/stickers/uploads), `reactions.js` (reaction buttons), `rooms.js` (room panel and queue), `roomplayer.js` (the YouTube frame of a room), `roomwindow.js` (a room over the page), `composer.js` (reply window and phone bar), `captcha.js` (the captcha box: show, hide, renew, sound), `menu.js` (popover menus), `movable.js` (dragging a dialog).
 
 ## Rules

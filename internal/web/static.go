@@ -26,6 +26,16 @@ func scriptURL() string {
 	if err != nil {
 		panic(err)
 	}
+	err = fs.WalkDir(assets, "static/kpopmaxxing", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || len(path) <= 3 || path[len(path)-3:] != ".js" {
+			return err
+		}
+		names = append(names, path)
+		return nil
+	})
+	if err != nil {
+		panic(err)
+	}
 	h := sha256.New()
 	for _, name := range names {
 		data, err := assets.ReadFile(name)
@@ -41,6 +51,15 @@ func scriptURL() string {
 // static caches forever, because assetURL changes with the content.
 func static(w http.ResponseWriter, r *http.Request) {
 	serveStatic(w, r, "static/"+r.PathValue("name"))
+}
+
+func staticKpopmaxxing(w http.ResponseWriter, r *http.Request) {
+	rel := r.PathValue("name")
+	if !fs.ValidPath(rel) {
+		http.NotFound(w, r)
+		return
+	}
+	serveStatic(w, r, "static/kpopmaxxing/"+rel)
 }
 
 var iconETags = loadIconETags()

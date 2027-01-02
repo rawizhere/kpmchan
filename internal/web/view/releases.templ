@@ -2,8 +2,10 @@ package view
 
 import (
 	"fmt"
-	"github.com/rawizhere/pabochan/internal/board"
+	"net/url"
 	"time"
+
+	"github.com/rawizhere/pabochan/internal/board"
 )
 
 templ Releases(p Page, status board.CalendarStatus, list templ.Component) {
@@ -161,6 +163,9 @@ templ release(r board.Release) {
 					<a href={ templ.URL(r.Spotify) } rel="nofollow noopener">Spotify</a>
 				}
 				<a href={ templ.URL(r.SourceURL) } rel="nofollow noopener">{ tr(ctx, "Source") }</a>
+				if KpopmaxxingOf(ctx) {
+					<a href={ templ.SafeURL("/kpopmaxxing?artist=" + url.QueryEscape(r.Artist) + "&title=" + url.QueryEscape(r.Title)) }>[{ tr(ctx, "Add to Kpopmaxxing") }]</a>
+				}
 			</span>
 		</div>
 	</li>

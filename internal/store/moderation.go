@@ -149,6 +149,9 @@ func detachFiles(ctx context.Context, tx *pageTx, ids []int64) error {
 		return err
 	}
 	tx.threads(threads...)
+	if err := detachKpopFiles(ctx, tx, ids); err != nil {
+		return err
+	}
 	return recount(ctx, tx, threads)
 }
 

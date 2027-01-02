@@ -288,6 +288,18 @@ func (s *Store) CheckBan(ctx context.Context, actor []byte, slug string) error {
 	return checkBan(ctx, s.pool, actor, slug)
 }
 
+// lockFiles keeps the files as they are until the end of the transaction and refuses the banned ones.
+func lockFiles(ctx context.Context, tx pgx.Tx, ids []int64, similar bool) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	// Lock in ID order, then check bans in a fresh snapshot after any concurrent moderator commits.
+	if _, err := tx.Exec(ctx, `SELECT id FROM files WHERE id=ANY($1) ORDER BY id FOR UPDATE`, ids); err != nil {
+		return err
+	}
+	return checkFileBan(ctx, tx, ids, "", similar)
+}
+
 func attachFiles(ctx context.Context, tx pgx.Tx, id int64, files []Attachment, similar bool) error {
 	if len(files) == 0 {
 		return nil
@@ -298,15 +310,10 @@ func attachFiles(ctx context.Context, tx pgx.Tx, id int64, files []Attachment, s
 	for i, f := range files {
 		ids[i], names[i], spoilers[i] = f.FileID, f.Name, f.Spoiler
 	}
-	// Lock in ID order, then check bans in a fresh snapshot after any concurrent moderator commits.
-	_, err := tx.Exec(ctx, `SELECT id FROM files WHERE id=ANY($1) ORDER BY id FOR UPDATE`, ids)
-	if err != nil {
+	if err := lockFiles(ctx, tx, ids, similar); err != nil {
 		return err
 	}
-	if err := checkFileBan(ctx, tx, ids, "", similar); err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx, `INSERT INTO post_files (post_id,position,file_id,name,spoiler)
+	_, err := tx.Exec(ctx, `INSERT INTO post_files (post_id,position,file_id,name,spoiler)
 		SELECT $1,ord-1,file_id,name,spoiler
 		FROM unnest($2::bigint[], $3::text[], $4::boolean[]) WITH ORDINALITY AS f(file_id,name,spoiler,ord)`, id, ids, names, spoilers)
 	return err

@@ -9,13 +9,15 @@ export function setupNavigation(mountPage, unmountPage) {
   const roomWindowOpen = () => Boolean(document.querySelector('dialog.room-window[open]'));
   const nonPagePath = /^\/(?:staff(?:\/|$)|rooms\/\d+(?:\/|$)|media\/|captcha\/|events\/|posts\/(?!search(?:\/|$))|lang(?:\/|$))/;
 
+  const ownModulesPath = /^\/kpopmaxxing(?:\/|$)/; // these pages load their own scripts, which soft navigation neither starts nor stops
+
   function canSoftNavigate(rawUrl, el) {
     if (!rawUrl || el?.closest('dialog.room-window, .rooms-menu .cards')) return false;
     if (el && (el.hasAttribute('download') || (el.target && el.target !== '_self'))) return false;
     const url = new URL(rawUrl, location.href);
     if (url.origin !== location.origin) return false;
     if (url.pathname === location.pathname && url.search === location.search && url.hash) return false;
-    return !nonPagePath.test(url.pathname);
+    return !nonPagePath.test(url.pathname) && !ownModulesPath.test(url.pathname) && !ownModulesPath.test(location.pathname);
   }
 
   function sameAssets(nextDoc) {

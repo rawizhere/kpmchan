@@ -43,13 +43,14 @@ type PageChanges struct {
 }
 
 type Store struct {
-	pool     *pgxpool.Pool
-	settings atomic.Pointer[board.Settings]
-	boards   atomic.Pointer[[]board.Board]
-	saving   sync.Mutex
-	changes  atomic.Uint64
-	changeMu sync.Mutex
-	history  [changeHistorySize]pageChange
+	pool        *pgxpool.Pool
+	settings    atomic.Pointer[board.Settings]
+	boards      atomic.Pointer[[]board.Board]
+	saving      sync.Mutex
+	seasonEpoch atomic.Uint64
+	changes     atomic.Uint64
+	changeMu    sync.Mutex
+	history     [changeHistorySize]pageChange
 }
 
 // Open connects, applies pending migrations and loads settings and boards.
@@ -119,6 +120,9 @@ func (s *Store) pagesTx(ctx context.Context, fn func(*pageTx) error) error {
 	if tx.publish != nil {
 		tx.publish()
 	}
+	if tx.seasons {
+		s.seasonEpoch.Add(1)
+	}
 	switch {
 	case !tx.named:
 		s.invalidate(pageChange{allPages: true})
@@ -134,6 +138,7 @@ type pageTx struct {
 	change  pageChange
 	shared  bool
 	publish func()
+	seasons bool // the write changed season metadata or frozen results
 	// A write that forgot to name its pages refreshes all of them.
 	named bool
 }

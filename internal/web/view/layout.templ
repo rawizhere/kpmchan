@@ -29,6 +29,9 @@ templ Layout(p Page) {
 			}
 			<link rel="icon" href={ p.Icon } type="image/svg+xml"/>
 			<link rel="stylesheet" href={ p.CSS }/>
+			if p.KpopCSS != "" && (p.Current == board.KpopmaxxingSlug || p.Kpopmaxxing || p.Staff != nil && p.Staff.IsAdmin) {
+				<link rel="stylesheet" href={ p.KpopCSS }/>
+			}
 			if p.Live {
 				if liveJS := p.moduleURL("live.js"); liveJS != "" {
 					<link rel="modulepreload" href={ liveJS }/>
@@ -81,6 +84,19 @@ templ Layout(p Page) {
 						}
 					>
 						@glyph("M4 5h16v16H4zM4 10h16M8 2.5V7m8-4.5V7M11 18.500v-5l3-.8v4.500M11 18.500a1 1 0 1 1-2 0 1 1 0 0 1 2 0")
+					</a>
+				}
+				if p.Kpopmaxxing {
+					<a
+						class="kpop-link"
+						href="/kpopmaxxing"
+						title={ tr(ctx, "Kpopmaxxing") }
+						aria-label={ tr(ctx, "Kpopmaxxing") }
+						if p.Current == "kpopmaxxing" {
+							aria-current="page"
+						}
+					>
+						@glyph("M12 3l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.8 6.2 20.9l1.1-6.5L2.6 9.8l6.5-.9z")
 					</a>
 				}
 				if p.SearchEnabled {
@@ -180,6 +196,13 @@ templ Home(p Page, latest, upcoming templ.Component) {
 					<h2>{ tr(ctx, "Upcoming releases") }</h2>
 					@upcoming
 					<p class="links"><a href="/releases/">{ tr(ctx, "All releases") }</a></p>
+				</section>
+			}
+			if p.KpopHome != nil {
+				<section class="panel">
+					<h2>{ tr(ctx, "Kpopmaxxing") }</h2>
+					@p.KpopHome
+					<p class="links"><a href="/kpopmaxxing">{ tr(ctx, "Open Kpopmaxxing") }</a></p>
 				</section>
 			}
 			<section class="panel">

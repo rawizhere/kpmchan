@@ -778,6 +778,59 @@ func (w *cacheWriter) kinds() map[string]func(context.Context) error {
 			return db.ReplaceStickers(ctx, "pack", []board.Sticker{{ID: fmt.Sprintf("%032x", w.IntN(5)), Pack: "pack", Emoji: "x", TelegramFileID: "f", Width: 1, Height: 1}})
 		},
 		"releases": w.releases,
+		"kpop settings": func(ctx context.Context) error {
+			ks := db.Settings().KpopSettings
+			ks.KpopmaxxingHome = !ks.KpopmaxxingHome
+			return db.SaveKpopSettings(ctx, admin, ks)
+		},
+		"kpop charts": func(ctx context.Context) error {
+			id, err := db.UpsertKpopArtist(ctx, store.KpopArtist{Name: fmt.Sprintf("artist-%d", w.IntN(1<<30))})
+			if err != nil {
+				return err
+			}
+			return db.SaveKpopArtistPlays(ctx, []store.KpopArtistPlay{{ArtistID: id, Source: "test", Monthly: 123}})
+		},
+		"kpop seasons": func(ctx context.Context) error {
+			slug := fmt.Sprintf("k%d", w.IntN(1<<30))
+			id, err := db.CreateSeason(ctx, store.KpopSeason{
+				Slug:     slug,
+				Title:    json.RawMessage(`{"en":"Test"}`),
+				Status:   "draft",
+				Timezone: "UTC",
+				MinFill:  85,
+				Schema:   json.RawMessage(`{}`),
+			})
+			if err != nil {
+				return err
+			}
+			se, err := db.SeasonByID(ctx, id)
+			if err != nil {
+				return err
+			}
+			se.MinFill = 70
+			if err := db.UpdateSeason(ctx, se); err != nil {
+				return err
+			}
+			se.SchemaRev++
+			if err := db.SetSeasonStatus(ctx, id, se.SchemaRev, "closed"); err != nil {
+				return err
+			}
+			se.SchemaRev++
+			if _, err := db.SaveSeasonSnapshot(ctx, se, false, func(store.SeasonInputs) (store.KpopSeasonSnapshot, error) {
+				return store.KpopSeasonSnapshot{
+					SeasonID:     id,
+					RulesVersion: "rev-1",
+					SchemaJSON:   json.RawMessage(`{}`),
+					LayoutJSON:   json.RawMessage(`{}`),
+					WrappedJSON:  json.RawMessage(`{}`),
+					DetailsJSON:  json.RawMessage(`{}`),
+					CuesJSON:     json.RawMessage(`{}`),
+				}, nil
+			}); err != nil {
+				return err
+			}
+			return db.DeleteSeasonSnapshot(ctx, id, se.SchemaRev+1)
+		},
 	}
 }
 
@@ -926,6 +979,9 @@ func TestEverySettingLeavesNoStalePages(t *testing.T) {
 		err := world.db.SaveSettings(ctx, storetest.Admin, settings)
 		if err == nil {
 			_, err = world.db.SaveReleaseSettings(ctx, storetest.Admin, settings.ReleaseSettings)
+		}
+		if err == nil {
+			err = world.db.SaveKpopSettings(ctx, storetest.Admin, settings.KpopSettings)
 		}
 		if err == nil {
 			err = world.check(ctx)

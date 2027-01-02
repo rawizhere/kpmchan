@@ -45,10 +45,10 @@ jobs:
         with: {go-version-file: go.mod}
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - run: go tool templ generate
-      - run: go test -race ./...
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: {node-version: 24}
-      - run: for f in internal/web/static/*.js; do node --check "$f"; done
+      - run: go test -race ./...
+      - run: git ls-files -z 'internal/web/static/*.js' | xargs -0 -n 1 node --check
 
   image:
     if: github.event_name == 'push'

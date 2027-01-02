@@ -4,6 +4,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -16,9 +17,12 @@ import (
 	"time"
 	_ "time/tzdata"
 
+	"github.com/rawizhere/pabochan/internal/awards"
 	"github.com/rawizhere/pabochan/internal/captcha"
 	"github.com/rawizhere/pabochan/internal/config"
 	"github.com/rawizhere/pabochan/internal/identity"
+	"github.com/rawizhere/pabochan/internal/kpop"
+	"github.com/rawizhere/pabochan/internal/kpopmaxxing"
 	"github.com/rawizhere/pabochan/internal/live"
 	"github.com/rawizhere/pabochan/internal/media"
 	"github.com/rawizhere/pabochan/internal/posting"
@@ -66,8 +70,14 @@ func run(ctx context.Context, args []string) error {
 		})
 	case len(args) == 2 && args[0] == "password":
 		return withPassword(func(password string) error { return db.SetPassword(ctx, args[1], password) })
+	case (len(args) == 2 || len(args) == 3) && args[0] == "kpop-import-2026":
+		filesDir := ""
+		if len(args) == 3 {
+			filesDir = args[2]
+		}
+		return importKpop2026(ctx, cfg, db, args[1], filesDir)
 	}
-	return errors.New("usage: chan [admin NAME | password NAME]")
+	return errors.New("usage: chan [admin NAME | password NAME | kpop-import-2026 JSON [FILES_DIR]]")
 }
 
 func withPassword(fn func(string) error) error {
@@ -112,7 +122,33 @@ func serve(ctx context.Context, cfg config.Config, db *store.Store) error {
 		background.Go(func() { bot.Run(ctx) })
 	}
 	background.Go(func() { upkeep(ctx, db, library) })
+	var spotifyClient *kpop.SpotifyClient
+	if cfg.SpotifyClientID != "" {
+		spotifyClient = kpop.NewSpotifyClient(kpop.SpotifyConfig{
+			ClientID:     cfg.SpotifyClientID,
+			ClientSecret: cfg.SpotifyClientSecret,
+			RefreshToken: cfg.SpotifyRefreshToken,
+		})
+	}
+	kworb := kpop.NewKworbProvider("", nil)
+	kpopSvc := kpop.NewService(kpop.NewStoreAdapter(db, library), kpop.ServiceOptions{
+		Spotify:    spotifyClient,
+		Plays:      []kpop.PlaysProvider{kworb, kpop.NewStreamCloutProvider("", nil)},
+		SongPlays:  kworb,
+		Enabled:    func() bool { return db.Settings().KpopSyncEnabled },
+		SyncHours:  func() int { return db.Settings().KpopSyncHours },
+		PlaysHours: func() int { return db.Settings().KpopPlaysHours },
+	})
+	background.Go(func() { kpopSvc.Run(ctx) })
 	calendar := releases.New(db, library)
+	calendar.OnCheck(func(ctx context.Context, newArtists []int64) {
+		if err := kpopSvc.Reload(ctx); err != nil && ctx.Err() == nil {
+			slog.WarnContext(ctx, "kpop: reload the catalog after a calendar check", "err", err)
+		}
+		for _, id := range newArtists {
+			kpopSvc.EnrichArtist(id)
+		}
+	})
 	background.Go(func() { calendar.Run(ctx) })
 
 	var lookup rooms.Lookup
@@ -123,7 +159,7 @@ func serve(ctx context.Context, cfg config.Config, db *store.Store) error {
 	background.Go(func() { watch.Run(ctx) })
 
 	handler, err := web.New(web.Deps{
-		Topics: topicBot, Config: cfg, Store: db, Library: library, Posting: posts, Hub: hub, Captcha: captcha.New(), Rooms: watch, Releases: calendar, BotName: botName, SyncStickers: syncStickers,
+		Topics: topicBot, Config: cfg, Store: db, Library: library, Posting: posts, Hub: hub, Captcha: captcha.New(), Rooms: watch, Releases: calendar, Kpop: kpopSvc, BotName: botName, SyncStickers: syncStickers,
 	})
 	if err != nil {
 		return err
@@ -161,4 +197,25 @@ func upkeep(ctx context.Context, db *store.Store, library *media.Library) {
 		case <-time.After(upkeepInterval):
 		}
 	}
+}
+
+func importKpop2026(ctx context.Context, cfg config.Config, db *store.Store, path, filesDir string) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var season kpopmaxxing.Legacy2026
+	if err := json.Unmarshal(raw, &season); err != nil {
+		return fmt.Errorf("parse %s: %w", path, err)
+	}
+	if len(season.Forms) == 0 {
+		return fmt.Errorf("%s has no forms", path)
+	}
+	var library *media.Library
+	if filesDir != "" {
+		if library, err = media.Open(cfg.DataDir); err != nil {
+			return err
+		}
+	}
+	return awards.Import2026(ctx, db, library, season, filesDir)
 }
