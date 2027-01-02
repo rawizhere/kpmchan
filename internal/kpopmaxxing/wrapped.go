@@ -47,13 +47,11 @@ type CatalogLookup interface {
 	SongPlays(songKey string) (PlayInfo, bool)
 }
 
-// VoterRef is a public [nick, place] vote pair.
 type VoterRef struct {
 	Nick  string `json:"nick"`
 	Place int    `json:"place"`
 }
 
-// NoteRef is a [nick, note, optional img] annotation attached to an answer.
 type NoteRef struct {
 	Nick  string `json:"nick"`
 	Note  string `json:"note"`
@@ -107,7 +105,6 @@ type Share struct {
 	Cats   []CatCount `json:"cats"`
 }
 
-// ArtistResult is an aggregated artist entry across positive nominations.
 type ArtistResult struct {
 	Key    string           `json:"-"`
 	Name   string           `json:"name"`
@@ -123,7 +120,6 @@ type ArtistResult struct {
 	Image  string           `json:"img,omitempty"`
 }
 
-// IdolResult is an aggregated idol entry across idol nominations.
 type IdolResult struct {
 	Name    string           `json:"name"`
 	Group   string           `json:"group"`
@@ -248,7 +244,6 @@ func voteForSong(row *songAgg, formID, nick string, points int) {
 	}
 }
 
-// ComputeWrapped scores all counted ballots strictly from the season schema.
 func ComputeWrapped(s SeasonSchema, ballots []Ballot, cat CatalogLookup, curations CurationConfig) (WrappedResult, error) {
 	if err := ValidateSchema(s); err != nil {
 		return WrappedResult{}, err
@@ -960,7 +955,6 @@ func rankIdols(noms []NominationResult, nomMeta map[string]Nomination, cat Catal
 		if a, b := NormalizeText(xi.name), NormalizeText(xj.name); a != b {
 			return a < b
 		}
-		// Namesakes from two groups must not swap places between builds.
 		return xi.name+"\x00"+xi.group < xj.name+"\x00"+xj.group
 	})
 	out := make([]IdolResult, 0, len(list))

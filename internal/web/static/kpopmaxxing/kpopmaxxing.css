@@ -195,7 +195,6 @@
   white-space: nowrap;
 }
 
-/* Ballot Editor */
 .kpm-ed-bar {
   position: sticky;
   top: 30px;
@@ -606,7 +605,6 @@
   background: var(--bg);
 }
 
-/* Details Page */
 .kpm-details-bar,
 .kpm-filters {
   display: flex;
@@ -916,7 +914,6 @@ li.kpm-rank-row:last-child {
   text-align: center;
 }
 
-/* Layout alignment overrides against app.css base form grid */
 .kpop-ballot-form {
   display: flex;
   flex-direction: column;
@@ -1166,7 +1163,6 @@ li.kpm-rank-row:last-child {
   }
 }
 
-/* Wrapped Presentation */
 .kpm-wrapped {
   display: flex;
   flex-direction: column;
@@ -1425,7 +1421,6 @@ li.kpm-rank-row:last-child {
   color: rgba(255, 255, 255, 0.7);
 }
 
-/* Staff Builder */
 .kpm-builder-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(18rem, 26rem);

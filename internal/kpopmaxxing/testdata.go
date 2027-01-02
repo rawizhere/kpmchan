@@ -6,7 +6,6 @@ import (
 	"strings"
 )
 
-// StaticCatalog is an in-memory CatalogLookup used by previews, tests, and benchmarks.
 type StaticCatalog struct {
 	Groups   map[string]ArtistInfo
 	Stages   map[string]string

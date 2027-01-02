@@ -22,7 +22,6 @@ import (
 
 func anySeason(store.KpopSeason) error { return nil }
 
-// A refused write must leave text, files and poster as they were.
 func TestBallotWriteIsAllOrNothing(t *testing.T) {
 	s, dsn := storetest.Open(t, storetest.Relaxed())
 	seasonID, err := s.CreateSeason(ctx, store.KpopSeason{Slug: "atomic", Title: json.RawMessage(`{"en":"A"}`)})

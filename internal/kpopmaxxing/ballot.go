@@ -21,19 +21,16 @@ const (
 	MaxPosterBytes  = 5 * 1024 * 1024
 )
 
-// SlotMeta holds optional image-slot flags stored alongside ballot texts.
 type SlotMeta struct {
 	Auto bool `json:"auto,omitempty"`
 }
 
-// BallotState matches the editable JSON payload of one ballot.
 type BallotState struct {
 	Theme string              `json:"theme,omitempty"`
 	Texts map[string]string   `json:"texts"`
 	Slots map[string]SlotMeta `json:"slots,omitempty"`
 }
 
-// Ballot is a participant submission fed into Wrapped scoring.
 type Ballot struct {
 	ID       string            `json:"id"`
 	State    BallotState       `json:"state"`
@@ -41,7 +38,6 @@ type Ballot struct {
 	Excluded bool              `json:"excluded,omitempty"`
 }
 
-// Answer is one normalized response extracted from a Ballot during scoring.
 type Answer struct {
 	NomSlug string
 	FormID  string
@@ -77,7 +73,6 @@ func VerifyEditSecret(raw string, hash []byte) bool {
 	return subtle.ConstantTimeCompare(sum[:], hash) == 1
 }
 
-// Author returns the cleaned public nickname of a ballot.
 func Author(state BallotState) string {
 	raw := strings.TrimSpace(state.Texts["avatar-cap"])
 	raw = strings.TrimLeft(raw, "@")
@@ -93,7 +88,6 @@ func ComputeFillPercent(s SeasonSchema, state BallotState) int {
 	return RoundToEvenInt(100 * float64(CountFilled(items, state.Texts)) / float64(len(items)))
 }
 
-// IsCounted reports whether a ballot qualifies for community results under minFill.
 func IsCounted(s SeasonSchema, state BallotState, minFill int) bool {
 	if Author(state) == "" {
 		return false

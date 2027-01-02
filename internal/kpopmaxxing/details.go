@@ -34,7 +34,6 @@ type DetailsPerson struct {
 	Own          []OwnPick `json:"own,omitempty"`
 }
 
-// DetailsView is the pre-ranked, pre-grouped structure backing no-JS HTML and interactive JS filtering.
 type DetailsView struct {
 	Forms   int             `json:"forms"`
 	MinFill int             `json:"min_fill"`
@@ -46,7 +45,6 @@ type DetailsView struct {
 	Matches []MatchResult   `json:"matches"`
 }
 
-// LocalizeDetails overlays localized category and nomination titles onto a precomputed DetailsView.
 func LocalizeDetails(s SeasonSchema, d DetailsView, lang string) DetailsView {
 	loc := ResolveLocale(s, lang)
 	catNames := make(map[string]string, len(loc.Categories))

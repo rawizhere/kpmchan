@@ -1,6 +1,5 @@
 package kpopmaxxing
 
-// TrackCandidate is a catalog or Spotify track eligible for matching.
 type TrackCandidate struct {
 	URI    string `json:"uri"`
 	Artist string `json:"artist"`
@@ -8,7 +7,6 @@ type TrackCandidate struct {
 	Image  string `json:"img,omitempty"`
 }
 
-// SongMatch records the resolved URI and match provenance for a song key.
 type SongMatch struct {
 	Key string `json:"key"`
 	URI string `json:"uri"`

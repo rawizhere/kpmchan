@@ -188,7 +188,6 @@ async function initWrapped() {
     const renderer = await resolveRenderer(deck, slide);
     if (token !== renderToken) return;
 
-    // Keep slide chrome and progress bar intact when custom slides call ctx.mount(node).
     const ctx = {
       root: body,
       slide,
@@ -245,7 +244,6 @@ async function initWrapped() {
   }
 
   function step(deltaMS) {
-    // Stop live rAF once manual capture takes over so frame timing never drifts.
     if (!manualCapture) {
       manualCapture = true;
       playing = false;
@@ -320,7 +318,6 @@ async function initWrapped() {
     }
   });
 
-  // Deterministic hooks for headless 30 fps frame capture.
   window.__kpmWrapped = { step, seek, state };
   window.__step = (ms) => step(ms);
 

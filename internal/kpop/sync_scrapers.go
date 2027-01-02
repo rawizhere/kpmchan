@@ -104,7 +104,6 @@ func (k *KastdenClient) FetchIdolList(ctx context.Context) ([]KastdenIdol, error
 	return ParseKastdenIdolList(data)
 }
 
-// ParseKastdenGroupList extracts group and subunit slugs from the /noona/group/ tables.
 func ParseKastdenGroupList(data []byte) ([]KastdenGroupRef, error) {
 	doc, err := goquery.NewDocumentFromReader(bytes.NewReader(data))
 	if err != nil {
@@ -130,7 +129,6 @@ func ParseKastdenGroupList(data []byte) ([]KastdenGroupRef, error) {
 	return out, nil
 }
 
-// ParseKastdenGroupPage parses metadata and member slugs from a /noona/group/<slug>/ page.
 func ParseKastdenGroupPage(slug string, data []byte) (KastdenGroup, error) {
 	doc, err := goquery.NewDocumentFromReader(bytes.NewReader(data))
 	if err != nil {
@@ -187,7 +185,6 @@ func ParseKastdenGroupPage(slug string, data []byte) (KastdenGroup, error) {
 	return g, nil
 }
 
-// ParseKastdenIdolList parses the /noona/idol/ table rows.
 func ParseKastdenIdolList(data []byte) ([]KastdenIdol, error) {
 	doc, err := goquery.NewDocumentFromReader(bytes.NewReader(data))
 	if err != nil {

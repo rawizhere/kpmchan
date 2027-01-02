@@ -43,7 +43,6 @@ type LayoutOptions struct {
 	ImgBase  string
 }
 
-// LayoutPlan is the complete poster geometry consumed by the client editor and renderer.
 type LayoutPlan struct {
 	Strategy  LayoutStrategy `json:"strategy"`
 	Canvas    Canvas         `json:"canvas"`
@@ -100,7 +99,6 @@ func enabledCategories(cats []LocalizedCategory) []LocalizedCategory {
 	return out
 }
 
-// BuildLayout computes poster geometry using either classic_2026 or grid_flow.
 func BuildLayout(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error) {
 	if len(s.Categories) == 0 {
 		return LayoutPlan{}, fmt.Errorf("layout requires at least one category")
@@ -754,7 +752,6 @@ func NewLayoutCache() *LayoutCache {
 	return &LayoutCache{items: make(map[layoutCacheKey]LayoutPlan)}
 }
 
-// GetOrBuild returns a cached LayoutPlan or builds and caches it.
 func (c *LayoutCache) GetOrBuild(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error) {
 	key := layoutCacheKey{seasonID: s.SeasonID, rev: s.Rev, lang: s.Lang}
 	c.mu.RLock()

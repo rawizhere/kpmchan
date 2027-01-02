@@ -28,7 +28,6 @@ func TestNoHardcodedSeasonSlugs(t *testing.T) {
 		"shame": true, "no-shame": true, "hate-love": true,
 	}
 
-	// These collide with generic AnswerType/LayoutKind/query param names in web/JS.
 	webAllowed := map[string]bool{
 		"idol": true, "tracks": true, "group": true,
 	}

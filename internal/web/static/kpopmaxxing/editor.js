@@ -59,7 +59,6 @@ function roundHalfToEven(x) {
   return f % 2 === 0 ? f : f + 1;
 }
 
-// The server marks the fields a slot needs with data-required.
 function slotCompletion(container) {
   let done = 0;
   let total = 0;
@@ -163,7 +162,6 @@ function attachAutocomplete(input, onPhoto) {
   }
 
   input.addEventListener('input', (ev) => {
-    // A group filled for another name is stale once the visitor retypes it.
     if (ev.isTrusted && kind === 'idol' && group && group !== input && group.dataset.auto) {
       group.value = '';
       delete group.dataset.auto;

@@ -8,7 +8,6 @@ import (
 	"strings"
 )
 
-// LegacyForm models one row exported from the 2026 SQLite forms.db table.
 type LegacyForm struct {
 	ID       string            `json:"id"`
 	State    string            `json:"state"`
@@ -18,7 +17,6 @@ type LegacyForm struct {
 	Images   map[string]string `json:"images,omitempty"`
 }
 
-// MigratedBallot carries a fresh deterministic public_id while keeping LegacyID read-only.
 type MigratedBallot struct {
 	LegacyID string
 	PublicID string
@@ -55,7 +53,6 @@ func ConvertLegacyBallots(seasonSlug string, forms []LegacyForm) ([]MigratedBall
 	return out, nil
 }
 
-// Build2026Schema returns the canonical 2026 SeasonSchema matching categories.json and wrapped.py.
 func Build2026Schema() SeasonSchema {
 	return SeasonSchema{
 		SeasonID:    "2026",

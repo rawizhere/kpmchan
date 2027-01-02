@@ -30,7 +30,6 @@ var holdings = map[string]string{
 	"laponeentertainment":   "CJ ENM",
 }
 
-// HoldingOf returns the parent conglomerate for known K-pop labels.
 func HoldingOf(agency string) string {
 	return holdings[Normalize(agency)]
 }
@@ -41,7 +40,6 @@ func TrackKey(c *Catalog, artist, title string) string {
 	return key
 }
 
-// exactGroupMatch checks the full trimmed name first so groups with literal '&' stay intact.
 func exactGroupMatch(c *Catalog, name string) (*Artist, bool) {
 	a, ok := c.ResolveArtist(name)
 	if !ok {

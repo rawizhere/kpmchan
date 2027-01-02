@@ -87,13 +87,12 @@ type MV struct {
 }
 
 type Track struct {
-	SpotifyID string
-	Artist    string
-	Title     string
-	Album     string
-	CoverURL  string
-	Plays     int64
-	// where and when Plays was read
+	SpotifyID   string
+	Artist      string
+	Title       string
+	Album       string
+	CoverURL    string
+	Plays       int64
 	PlaysSource string
 	PlaysDate   string
 }
@@ -154,7 +153,6 @@ type Store interface {
 	RecordSyncRun(ctx context.Context, run SyncRun) error
 }
 
-// CoverStore saves fetched remote images; *media.Library satisfies it.
 type CoverStore interface {
 	SaveCover(ctx context.Context, src []byte) (string, error)
 }

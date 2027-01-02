@@ -69,7 +69,6 @@ type idolPair struct {
 	group string
 }
 
-// NewCatalog builds an immutable Catalog from a storage Snapshot.
 func NewCatalog(snap Snapshot) *Catalog {
 	c := &Catalog{
 		artists:       slices.Clone(snap.Artists),
@@ -416,7 +415,6 @@ func (c *Catalog) Tracks() []Track {
 	return c.tracks
 }
 
-// ArtistByID returns the artist with the given ID, if present.
 func (c *Catalog) ArtistByID(id int64) (*Artist, bool) {
 	if c == nil {
 		return nil, false

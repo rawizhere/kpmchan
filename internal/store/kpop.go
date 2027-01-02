@@ -241,7 +241,6 @@ func (s *Store) UpsertKpopArtist(ctx context.Context, a KpopArtist) (int64, erro
 	if a.AgencyIDs == nil {
 		a.AgencyIDs = []int64{}
 	}
-	// empty values keep what is stored on update
 	kind, source := a.Kind, a.Source
 	if a.Kind == "" {
 		a.Kind = "group"
@@ -457,9 +456,7 @@ type KpopArtistPlay struct {
 // SaveKpopArtistPlays keeps the latest chart row per artist and source, all or none.
 func (s *Store) SaveKpopArtistPlays(ctx context.Context, plays []KpopArtistPlay) error {
 	return s.pagesTx(ctx, func(tx *pageTx) error {
-		// charts are not on cached pages
 		tx.threads()
-		// A successful chart replaces the previous ranking for this source.
 		if len(plays) == 0 {
 			return nil
 		}

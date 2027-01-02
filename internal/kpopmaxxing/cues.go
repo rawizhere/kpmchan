@@ -26,7 +26,6 @@ type SpoilerBan struct {
 	BannedThrough    int    `json:"banned_through"`
 }
 
-// CueSheet is the timed soundtrack & spoiler contract for a Wrapped SlideDeck.
 type CueSheet struct {
 	SeasonSlug  string       `json:"season_slug"`
 	TotalSec    float64      `json:"total_sec"`

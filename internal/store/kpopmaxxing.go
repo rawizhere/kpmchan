@@ -270,7 +270,6 @@ func readSeasonInputs(ctx context.Context, q querier, id int64, lock bool) (Seas
 	return in, err
 }
 
-// Lock the season before its ballots so edits and moderation cannot race publication.
 func (s *Store) SaveSeasonSnapshot(ctx context.Context, se KpopSeason, publish bool, build func(SeasonInputs) (KpopSeasonSnapshot, error)) (int, error) {
 	var rev int
 	err := s.seasonTx(ctx, func(tx *pageTx) error {
@@ -405,7 +404,6 @@ func (s *Store) WriteBallot(ctx context.Context, w BallotWrite) (out BallotWritt
 		if err := checkBan(ctx, tx, w.Actor, ""); err != nil {
 			return err
 		}
-		// The season lock keeps a publish or close from passing between the check and the write.
 		se, err := one[KpopSeason](ctx, tx, `SELECT `+kpopSeasonColumns+` FROM kpop_seasons
 			WHERE id = (SELECT season_id FROM kpop_ballots WHERE id = $1) FOR SHARE`, w.ID)
 		if err != nil {
@@ -446,7 +444,6 @@ func (s *Store) WriteBallot(ctx context.Context, w BallotWrite) (out BallotWritt
 		if w.State == nil {
 			return nil
 		}
-		// Files sent with a form are part of the edit, so other tabs must see it as one.
 		out.Changed = len(w.Put) > 0 || !bytes.Equal(cur.StateHash, w.StateHash)
 		if !out.Changed {
 			return nil

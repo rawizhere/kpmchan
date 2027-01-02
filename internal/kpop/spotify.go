@@ -35,7 +35,6 @@ type SpotifyConfig struct {
 	HTTPClient   *http.Client
 }
 
-// SpotifyClient handles Client Credentials / Refresh Token OAuth, local-first search, and playlist writes.
 type SpotifyClient struct {
 	cfg     SpotifyConfig
 	client  *http.Client
@@ -275,7 +274,6 @@ func parseSpotifySearch(data []byte) ([]Track, error) {
 	return out, nil
 }
 
-// FetchAlbumTracks fetches the tracklist for a Spotify album ID.
 func (s *SpotifyClient) FetchAlbumTracks(ctx context.Context, albumID string) ([]Track, error) {
 	data, err := s.doJSON(ctx, http.MethodGet, "/v1/albums/"+url.PathEscape(albumID)+"/tracks?limit=50", nil)
 	if err != nil {
@@ -308,7 +306,6 @@ func (s *SpotifyClient) FetchAlbumTracks(ctx context.Context, albumID string) ([
 	return out, nil
 }
 
-// ReplacePlaylistItems replaces a playlist's items via PUT/POST /v1/playlists/{id}/items in batches of 100.
 func (s *SpotifyClient) ReplacePlaylistItems(ctx context.Context, playlistID string, uris []string) error {
 	path := "/v1/playlists/" + url.PathEscape(playlistID) + "/items"
 	if len(uris) == 0 {
@@ -329,7 +326,6 @@ func (s *SpotifyClient) ReplacePlaylistItems(ctx context.Context, playlistID str
 	return nil
 }
 
-// AppendPlaylistItems appends URIs to a playlist in batches of 100.
 func (s *SpotifyClient) AppendPlaylistItems(ctx context.Context, playlistID string, uris []string) error {
 	if len(uris) == 0 {
 		return nil

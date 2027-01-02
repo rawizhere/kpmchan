@@ -18,7 +18,6 @@ import (
 	"github.com/rawizhere/pabochan/internal/store"
 )
 
-// send posts one multipart file with text fields and returns the status.
 func (b browser) send(method, path, field string, data []byte, fields ...string) int {
 	b.t.Helper()
 	var body bytes.Buffer

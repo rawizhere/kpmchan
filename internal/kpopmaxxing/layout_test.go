@@ -107,7 +107,6 @@ func assertLayoutInvariants(t *testing.T, plan LayoutPlan) {
 		a := ea.Rect
 		for j := i + 1; j < len(plan.Elements); j++ {
 			eb := plan.Elements[j]
-			// Sub-elements inside the same slot intentionally layer (e.g. text/badge over image).
 			if ka == elementSlotKey(eb.ID) {
 				continue
 			}

@@ -9,7 +9,6 @@ import (
 	"sync/atomic"
 )
 
-// GzipArtifact holds a pre-compressed JSON payload and its strong ETag.
 type GzipArtifact struct {
 	Raw  []byte
 	Gzip []byte
@@ -90,7 +89,6 @@ func makeGzipArtifact(v any) (GzipArtifact, error) {
 	}, nil
 }
 
-// SnapshotCache provides lock-free atomic reads for a season's FrozenSnapshot.
 type SnapshotCache struct {
 	ptr atomic.Pointer[FrozenSnapshot]
 }

@@ -41,7 +41,6 @@ func Squash(s string) string {
 	return b.String()
 }
 
-// squashASCII keeps catalog search allocation-light; ok is false for non-ASCII text.
 func squashASCII(s string) (string, bool) {
 	clean := true
 	for i := range len(s) {

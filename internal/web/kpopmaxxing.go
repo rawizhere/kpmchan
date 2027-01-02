@@ -65,7 +65,6 @@ func (k *kpopSnapshots) get(slug, lang string, epoch uint64) *kpopmaxxing.Frozen
 func (k *kpopSnapshots) set(slug, lang string, snap *kpopmaxxing.FrozenSnapshot, epoch uint64) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	// A slow reader must not replace snapshots from a newer publication.
 	if epoch < k.epoch {
 		return
 	}
@@ -525,14 +524,12 @@ func applyBallotFields(dst *kpopmaxxing.BallotState, fields map[string]string, a
 	}
 }
 
-// ballotIntake is one visitor's right to change one ballot. Every ballot write goes through it.
 type ballotIntake struct {
 	se     store.KpopSeason
 	ballot store.KpopBallot
 	allow  func(store.KpopSeason) error
 }
 
-// openBallot refuses banned visitors, strangers and closed seasons before a body is read.
 func (s *Server) openBallot(r *http.Request, v *visitor) (ballotIntake, error) {
 	if err := s.Store.CheckBan(r.Context(), v.actor, ""); err != nil {
 		return ballotIntake{}, err
@@ -551,7 +548,6 @@ func (s *Server) openBallot(r *http.Request, v *visitor) (ballotIntake, error) {
 	return ballotIntake{se, b, allow}, allow(se)
 }
 
-// slotAllow also limits a season that only takes avatars to the avatar slot.
 func (in ballotIntake) slotAllow(v *visitor, slot string) func(store.KpopSeason) error {
 	return func(se store.KpopSeason) error {
 		if _, slots := kpopmaxxing.BallotKeys(decodeSeasonSchema(se)); !slots[slot] {
@@ -564,7 +560,6 @@ func (in ballotIntake) slotAllow(v *visitor, slot string) func(store.KpopSeason)
 	}
 }
 
-// stageImage checks one uploaded picture. The caller must Discard the result.
 func (s *Server) stageImage(ctx context.Context, src io.Reader, name string) (*media.Staged, error) {
 	staged, err := s.Library.Stage(ctx, src, name, s.Store.Settings())
 	if err != nil {
@@ -582,7 +577,6 @@ func (s *Server) saveImage(ctx context.Context, slot string, staged *media.Stage
 	return store.KpopBallotFile{Slot: slot, FileID: id, SrcURL: "/media/" + staged.File.SourceName()}, err
 }
 
-// ballotEdit is a save request in any of its three encodings.
 type ballotEdit struct {
 	version int
 	state   *kpopmaxxing.BallotState
@@ -633,7 +627,6 @@ func (s *Server) readBallotEdit(w http.ResponseWriter, r *http.Request) (ballotE
 	return edit, nil
 }
 
-// nextState applies an edit to the stored state, keeping only what the schema and the season accept.
 func nextState(prev json.RawMessage, edit ballotEdit, allowed, slots map[string]bool, avatarOnly bool) kpopmaxxing.BallotState {
 	state := decodeBallotState(prev)
 	if edit.state != nil {
@@ -699,7 +692,6 @@ func (s *Server) kpopSaveBallot(w http.ResponseWriter, r *http.Request, v *visit
 }
 
 func (s *Server) applyBallotEdit(ctx context.Context, v *visitor, in ballotIntake, edit ballotEdit) (store.BallotWritten, error) {
-	// A stale form is turned away before its pictures are processed; WriteBallot checks again.
 	if edit.version != in.ballot.Version {
 		return store.BallotWritten{}, store.ErrBallotConflict
 	}
@@ -714,7 +706,6 @@ func (s *Server) applyBallotEdit(ctx context.Context, v *visitor, in ballotIntak
 	if nick == "" {
 		nick = in.ballot.AuthorNick
 	}
-	// Every picture is checked before any is stored, so one bad file rejects the whole save.
 	staged := make(map[string]*media.Staged)
 	defer func() {
 		for _, st := range staged {
@@ -739,7 +730,6 @@ func (s *Server) applyBallotEdit(ctx context.Context, v *visitor, in ballotIntak
 	write := store.BallotWrite{
 		ID: in.ballot.ID, Actor: v.actor, Version: &edit.version,
 		State: raw, StateHash: kpopmaxxing.StateHash(state), Nick: nick,
-		// The season may have moved to avatars only since the state was built.
 		Allow: func(se store.KpopSeason) error {
 			if se.SchemaRev != in.se.SchemaRev {
 				return store.ErrBallotConflict
@@ -816,7 +806,6 @@ func (s *Server) kpopUploadPoster(w http.ResponseWriter, r *http.Request, v *vis
 	return nil
 }
 
-// Slot uploads carry no version: each names one slot and runs beside the text autosave.
 func (s *Server) kpopUploadSlotFile(w http.ResponseWriter, r *http.Request, v *visitor) error {
 	in, err := s.openBallot(r, v)
 	if err != nil {
@@ -901,7 +890,6 @@ func (s *Server) kpopArtifact(kind string) handler {
 		rawLang := q.Get("lang")
 		lang := kpopLangParam(rawLang, v.lang)
 		immutable := q.Get("v") != "" && (rawLang == "en" || rawLang == "ru" || rawLang == "ko")
-		// kpopCache only holds published or archived seasons, so a hit skips the DB completely.
 		epoch := s.Store.SeasonEpoch()
 		if snap := s.kpopCache.get(slug, lang, epoch); snap != nil {
 			serveGzipArtifact(w, r, pickArtifact(snap, kind), immutable && q.Get("v") == strconv.Itoa(snap.Rev))

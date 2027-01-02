@@ -41,7 +41,6 @@ func (t LocalizedText) Resolve(lang string) string {
 	return t.Ko
 }
 
-// AnswerType defines how a nomination answer is parsed and credited.
 type AnswerType string
 
 const (
@@ -61,7 +60,6 @@ const (
 	SentimentNegative Sentiment = "negative"
 )
 
-// LayoutKind defines how a nomination renders on the poster canvas.
 type LayoutKind string
 
 const (
@@ -73,7 +71,6 @@ const (
 	LayoutCard   LayoutKind = "card"
 )
 
-// ScoreRole marks special scoring behavior without naming season-specific slugs.
 type ScoreRole string
 
 const (
@@ -139,7 +136,6 @@ type Nomination struct {
 	Enabled      bool           `json:"enabled"`
 }
 
-// Category groups related nominations on the poster and ballot form.
 type Category struct {
 	Slug        string        `json:"slug"`
 	Name        LocalizedText `json:"name"`
@@ -197,7 +193,6 @@ type MusicConfig struct {
 	AudioURL        string   `json:"audio_url,omitempty"`
 }
 
-// CurationConfig holds optional editorial overrides supplied at Wrapped compute time.
 type CurationConfig struct {
 	Outfits map[string]map[string]any `json:"outfits,omitempty"`
 	Events  []string                  `json:"events,omitempty"`
@@ -499,12 +494,10 @@ func RequiredFields(t AnswerType, key string) []string {
 	return []string{key + "-cap"}
 }
 
-// acceptedFields returns every text field of one answer key that scoring reads.
 func acceptedFields(n Nomination, key string) []string {
 	fields := RequiredFields(n.AnswerType, key)
 	switch n.AnswerType {
 	case AnswerTypeRelease:
-		// Older ballots keep the title in -cap, and scoring still falls back to it.
 		fields = append(fields, key+"-cap")
 	case AnswerTypeArtist, AnswerTypeIdol, AnswerTypeAgency:
 		fields = append(fields, key+"-group")
@@ -557,7 +550,6 @@ func ResolveAnsweredSlugs(s SeasonSchema, textKeys []string) map[string]bool {
 	return out
 }
 
-// FillItems returns all required text-field groups used for ballot fill percentage.
 func FillItems(s SeasonSchema) [][]string {
 	items := [][]string{{"avatar-cap"}}
 	for _, cat := range s.Categories {
@@ -573,7 +565,6 @@ func FillItems(s SeasonSchema) [][]string {
 	return items
 }
 
-// CategoryItems is FillItems for one category of the localized schema.
 func CategoryItems(cat LocalizedCategory) [][]string {
 	var items [][]string
 	for _, n := range cat.Nominations {

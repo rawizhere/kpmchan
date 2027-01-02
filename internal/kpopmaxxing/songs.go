@@ -5,7 +5,6 @@ import (
 	"strings"
 )
 
-// ExtractedSong is a deduplicated song or album mention extracted from ballots.
 type ExtractedSong struct {
 	Key    string `json:"key"`
 	Artist string `json:"artist"`
@@ -14,7 +13,6 @@ type ExtractedSong struct {
 	Cover  string `json:"cover,omitempty"`
 }
 
-// ExtractSongs pulls release nominations (driven by AnswerType and IsChart/ScoreRole) from ballots.
 func ExtractSongs(s SeasonSchema, ballots []Ballot, cat CatalogLookup) []ExtractedSong {
 	byKey := make(map[string]*ExtractedSong)
 	for _, b := range ballots {

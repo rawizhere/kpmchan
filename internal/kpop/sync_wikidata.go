@@ -84,7 +84,6 @@ func BuildArtistsSPARQL(qids []string) string {
 }`, vals.String())
 }
 
-// FetchArtists fetches enrichment data for a batch of Wikidata QIDs in one SPARQL call.
 func (w *WikidataClient) FetchArtists(ctx context.Context, qids []string) ([]WikidataArtist, error) {
 	if len(qids) == 0 {
 		return nil, nil
@@ -132,7 +131,6 @@ func (w *WikidataClient) query(ctx context.Context, sparql string) ([]byte, erro
 	return data, nil
 }
 
-// ParseWikidataArtists decodes SPARQL JSON bindings into WikidataArtist values.
 func ParseWikidataArtists(data []byte) ([]WikidataArtist, error) {
 	var resp struct {
 		Results struct {

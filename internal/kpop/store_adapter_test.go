@@ -40,7 +40,6 @@ func TestStoreAdapterKeepsCatalogFacts(t *testing.T) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	// a sparse rewrite must not erase what enrichment stored
 	if _, err := db.UpsertKpopArtist(ctx, store.KpopArtist{ID: parent, Name: "NCT"}); err != nil {
 		t.Fatal(err)
 	}

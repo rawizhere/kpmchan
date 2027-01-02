@@ -20,7 +20,7 @@ const (
 )
 
 type ArtistPlay struct {
-	ArtistID     int64 // set once the chart name matches a catalog artist
+	ArtistID     int64
 	ArtistName   string
 	MonthlyPlays int64
 	TotalPlays   int64
@@ -28,7 +28,6 @@ type ArtistPlay struct {
 	Source       string
 }
 
-// PlaysProvider fetches artist play/listener counts from an external chart source.
 type PlaysProvider interface {
 	Name() string
 	FetchChart(ctx context.Context) ([]ArtistPlay, error)
@@ -90,7 +89,6 @@ func (k *KworbProvider) FetchChart(ctx context.Context) ([]ArtistPlay, error) {
 	return ParseKworbHTML(data)
 }
 
-// ParseKworbHTML extracts artist totals and daily streams from Kworb's artists HTML table.
 func ParseKworbHTML(data []byte) ([]ArtistPlay, error) {
 	doc, err := goquery.NewDocumentFromReader(bytes.NewReader(data))
 	if err != nil {
@@ -178,7 +176,6 @@ func (s *StreamCloutProvider) FetchChart(ctx context.Context) ([]ArtistPlay, err
 	return ParseStreamCloutJSON(data)
 }
 
-// ParseStreamCloutJSON parses StreamClout's artist list JSON.
 func ParseStreamCloutJSON(data []byte) ([]ArtistPlay, error) {
 	var wrapped struct {
 		Artists []struct {

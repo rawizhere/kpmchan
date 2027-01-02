@@ -7,7 +7,6 @@ import (
 	"testing"
 )
 
-// Generated schemas and answers: what is accepted, scored and counted must agree.
 func TestAnswerKeysProperty(t *testing.T) {
 	types := []AnswerType{AnswerTypeRelease, AnswerTypeArtist, AnswerTypeIdol, AnswerTypeAgency, AnswerTypeText}
 	suffixes := []string{"", "-artist", "-name", "-cap", "-note", "-group", "-junk"}

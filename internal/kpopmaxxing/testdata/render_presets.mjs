@@ -1,4 +1,3 @@
-// Renders Go slides with the real player presets over a minimal DOM.
 class Node {
   constructor() { this.children = []; this.textContent = ''; this.className = ''; this.dataset = {}; this.style = { setProperty() {} }; }
   get classList() { return { add: (c) => { this.className += ` ${c}`; } }; }

@@ -37,7 +37,6 @@ type PresetSpec struct {
 	Payload    []string
 }
 
-// presets is the only list of built-in presets: the builder reads it from the page.
 var presets = []PresetSpec{
 	{PresetGrid6, MoodHype, 8000, nil},
 	{PresetVinyl, MoodHype, 8000, nil},
@@ -105,7 +104,6 @@ func IsBuiltinPreset(preset string) bool {
 	return ok
 }
 
-// CustomAdapterPath returns the canonical JS adapter path for a custom slide.
 func CustomAdapterPath(seasonSlug, slideID string) string {
 	return fmt.Sprintf("seasons/%s/%s.js", seasonSlug, slideID)
 }

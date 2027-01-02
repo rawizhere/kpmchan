@@ -142,12 +142,10 @@ func NewService(store Store, covers CoverStore, opts ServiceOptions) *Service {
 	return s
 }
 
-// Catalog returns the current immutable catalog snapshot.
 func (s *Service) Catalog() *Catalog {
 	return s.catalog.Load()
 }
 
-// Reload replaces the in-memory Catalog snapshot from Store.
 func (s *Service) Reload(ctx context.Context) error {
 	if s.store == nil {
 		return nil
@@ -205,7 +203,6 @@ func (s *Service) ForceEnrichArtist(artistID int64) bool {
 	return true
 }
 
-// DrainEnrichBatch pops up to maxEnrichBatch queued IDs and enriches them in one Wikidata query.
 func (s *Service) DrainEnrichBatch(ctx context.Context) ([]EnrichResult, error) {
 	onlyForced := s.enabled != nil && !s.enabled()
 	ids := s.popPending(maxEnrichBatch, onlyForced)
@@ -636,7 +633,6 @@ func (s *Service) syncCatalog(ctx context.Context) {
 	}
 }
 
-// RefreshPlays stores the chart rows of catalog artists and records a kpop_plays sync run.
 func (s *Service) RefreshPlays(ctx context.Context) (int, error) {
 	if len(s.plays) == 0 || s.store == nil {
 		return 0, nil
@@ -711,7 +707,6 @@ func (s *Service) refreshChart(ctx context.Context, p PlaysProvider) (int, error
 	return len(matched), nil
 }
 
-// Run runs the coalesced enrichment loop, periodic catalog sync, and plays refresh until ctx is cancelled.
 func (s *Service) Run(ctx context.Context) {
 	if err := s.Reload(ctx); err != nil && ctx.Err() == nil {
 		slog.WarnContext(ctx, "kpop: initial catalog load failed", "err", err)

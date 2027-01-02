@@ -24,7 +24,6 @@ func TestSlidePresetContract(t *testing.T) {
 		Matches:     []MatchResult{{Pair: [2]string{"Ann", "Bob"}, Shared: 5, Score: 88}},
 		Nominations: []NominationResult{{Slug: "albums", Top: []RankedEntry{{Name: "TopName", Points: 9}}}},
 	}
-	// What the player must show when the slide has no nomination.
 	shown := map[string][]string{
 		PresetHeroIdol:    {"IdolWin", "IdolGroup", "170 cm"},
 		PresetAgencies:    {"AgencyWin", "111"},
@@ -94,7 +93,6 @@ func TestSlidePresetContract(t *testing.T) {
 				t.Errorf("%s shows %q, want %q", p.Name, got.Rendered[2*i], want)
 			}
 		}
-		// numbers and summary show season totals only, never a nomination's top.
 		if p.Name != PresetNumbers && p.Name != PresetSummary && !strings.Contains(got.Rendered[2*i+1], "TopName") {
 			t.Errorf("%s nomination shows %q, want TopName", p.Name, got.Rendered[2*i+1])
 		}

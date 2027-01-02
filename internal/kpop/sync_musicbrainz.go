@@ -57,7 +57,6 @@ func NewMusicBrainzClient(baseURL, userAgent string, client *http.Client) *Music
 	}
 }
 
-// LookupArtist fetches a MusicBrainz artist with url-rels and aliases.
 func (m *MusicBrainzClient) LookupArtist(ctx context.Context, mbid string) (MusicBrainzArtist, error) {
 	data, err := m.get(ctx, "/artist/"+url.PathEscape(mbid)+"?fmt=json&inc=url-rels+aliases")
 	if err != nil {
@@ -125,7 +124,6 @@ func (m *MusicBrainzClient) get(ctx context.Context, path string) ([]byte, error
 	return data, nil
 }
 
-// ParseMusicBrainzArtist parses a MusicBrainz ws/2 artist JSON document.
 func ParseMusicBrainzArtist(data []byte) (MusicBrainzArtist, error) {
 	var raw struct {
 		ID       string `json:"id"`
