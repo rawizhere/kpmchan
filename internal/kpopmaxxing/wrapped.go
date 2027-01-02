@@ -161,6 +161,9 @@ type PersonResult struct {
 	Pop     *int       `json:"pop,omitempty"`
 	Hi      []PopEntry `json:"hi,omitempty"`
 	Lo      []PopEntry `json:"lo,omitempty"`
+	// Peer is the voter with the closest taste, also when the pair is too weak for Matches.
+	Peer      string `json:"peer,omitempty"`
+	PeerScore int    `json:"peer_score,omitempty"`
 }
 
 type SumEntry struct {
@@ -650,7 +653,7 @@ func ComputeWrapped(s SeasonSchema, ballots []Ballot, cat CatalogLookup, curatio
 	addFavourites(people, allAnswers, artists)
 	addAvatars(people, counted)
 	addPopularity(people, artists, cat)
-	matches := matchPeople(allAnswers, nomMeta, artists)
+	matches := matchPeople(people, allAnswers, nomMeta, artists)
 	gens, agencies := summarizeArtists(artists, cat)
 
 	return WrappedResult{
@@ -1087,7 +1090,8 @@ func addPopularity(people map[string]PersonResult, artists []ArtistResult, cat C
 	}
 }
 
-func matchPeople(answers []Answer, nomMeta map[string]Nomination, artists []ArtistResult) []MatchResult {
+// matchPeople ranks the pairs of voters by taste and tells each voter the closest one.
+func matchPeople(people map[string]PersonResult, answers []Answer, nomMeta map[string]Nomination, artists []ArtistResult) []MatchResult {
 	liked := make(map[string]map[string]bool)
 	taste := make(map[string]map[string]bool)
 	for _, a := range answers {
@@ -1220,6 +1224,16 @@ func matchPeople(answers []Answer, nomMeta map[string]Nomination, artists []Arti
 				inLeaderboard[i] = true
 				inLeaderboard[j] = true
 			}
+		}
+	}
+	for i, nick := range nicks {
+		if p, ok := people[nick]; ok && hasBest[i] {
+			pair := bestFor[i].Pair
+			p.Peer, p.PeerScore = pair[0], bestFor[i].Score
+			if p.Peer == nick {
+				p.Peer = pair[1]
+			}
+			people[nick] = p
 		}
 	}
 	seenPair := make(map[[2]string]bool, len(matches))

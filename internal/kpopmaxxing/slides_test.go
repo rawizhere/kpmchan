@@ -85,10 +85,6 @@ func TestBallotAndSnapshot(t *testing.T) {
 		t.Fatalf("StateHash must be independent of map iteration order")
 	}
 
-	if _, _, err := ValidatePosterWebP([]byte("not-a-webp")); err == nil {
-		t.Fatalf("expected ValidatePosterWebP to reject non-WebP data")
-	}
-
 	schema := Build2026Schema()
 	ballots, cat := GenerateSyntheticBallots(schema, 5, 11)
 	w, err := ComputeWrapped(schema, ballots, cat, CurationConfig{})

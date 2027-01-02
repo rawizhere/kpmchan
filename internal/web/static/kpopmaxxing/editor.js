@@ -1,5 +1,5 @@
 import { tr } from '../ui.js';
-import { exportPosterWebP, loadImage, renderPoster } from './poster.js';
+import { exportPoster, loadImage, renderPoster } from './poster.js';
 
 function setStatus(el, state, text) {
   if (!el) return;
@@ -243,8 +243,11 @@ async function initEditor() {
   }
 
   let inflight = Promise.resolve();
+  let writes = 0;
+  let sendingGen = -1;
   function enqueue(job) { // writes go one at a time, each with the version that the last one returned
-    inflight = inflight.then(job);
+    writes += 1;
+    inflight = inflight.then(job).finally(() => { writes -= 1; });
     return inflight;
   }
 
@@ -260,10 +263,10 @@ async function initEditor() {
   function adoptVersion(data) {
     version = data.version;
     form.dataset.version = String(version);
+    for (const input of document.querySelectorAll('input[name="version"]')) input.value = String(version);
   }
 
-  async function clearPreviewImage(slot, customUrl) {
-    if (!slot || conflicted) return;
+  function hidePreviewImage(slot) {
     delete assets[slot];
     delete assets[`${slot}-img`];
     uploadedSlots.delete(slot);
@@ -277,6 +280,11 @@ async function initEditor() {
     const fileInput = root.querySelector(`input[type="file"][data-slot="${CSS.escape(slot)}"]`);
     if (fileInput) fileInput.value = '';
     redrawPoster();
+  }
+
+  async function clearPreviewImage(slot, customUrl) {
+    if (!slot || conflicted) return;
+    hidePreviewImage(slot);
     const deleteUrl = customUrl || `${baseUrl}/file/${encodeURIComponent(slot)}`;
     try {
       const res = await fetch(`${deleteUrl}?version=${version}`, { method: 'DELETE' });
@@ -465,6 +473,7 @@ async function initEditor() {
   async function save() {
     if (!dirty || conflicted || !saveUrl) return;
     const sentGen = editGen;
+    sendingGen = sentGen;
     const sending = buildPayload(form, version);
     setStatus(statusEl, 'saving', tr('Сохранение...', 'Saving...', '저장 중...'));
     try {
@@ -492,6 +501,8 @@ async function initEditor() {
       }
     } catch {
       setStatus(statusEl, 'error', tr('Нет соединения. Изменения не сохранены.', 'Network error. Changes were not saved.', '네트워크 오류로 저장되지 않았습니다.'));
+    } finally {
+      sendingGen = -1;
     }
   }
 
@@ -506,7 +517,11 @@ async function initEditor() {
     redrawPoster();
   }
 
-  root.addEventListener('input', scheduleSave);
+  root.addEventListener('input', (ev) => {
+    const slot = ev.target.closest?.('[data-slot-group]')?.dataset.slotGroup;
+    if (ev.isTrusted && slot && !uploadedSlots.has(slot) && !ev.target.name?.endsWith('-note')) hidePreviewImage(slot); // the catalog's picture of the old answer
+    scheduleSave();
+  });
   root.addEventListener('change', (ev) => {
     if (ev.target?.type === 'file') return;
     scheduleSave();
@@ -518,6 +533,19 @@ async function initEditor() {
     clearTimeout(saveTimer);
     dirty = true;
     await saveNow();
+  });
+
+  for (const other of document.querySelectorAll('form.kpm-bookmark')) {
+    other.addEventListener('submit', async (ev) => { // it posts the version that the last save returns
+      ev.preventDefault();
+      clearTimeout(saveTimer);
+      await saveNow();
+      if (!dirty && !conflicted) other.submit();
+    });
+  }
+
+  window.addEventListener('beforeunload', (ev) => {
+    if (dirty && !conflicted && writes > 0 && sendingGen !== editGen) ev.preventDefault(); // the beacon below would have the version from before that write
   });
 
   window.addEventListener('pagehide', () => {
@@ -590,16 +618,16 @@ async function initEditor() {
   async function handleExport(btn) {
     if (!plan || conflicted) return;
     clearTimeout(saveTimer);
-    await saveNow();
+    await save();
     if (dirty || conflicted) return;
     const exportVersion = version;
     const exportGen = editGen;
     setStatus(statusEl, 'saving', tr('Экспорт постера...', 'Exporting poster...', '포스터 내보내는 중...'));
     try {
-      const blob = await exportPosterWebP(plan, collectState(form), assets, crops);
+      const blob = await exportPoster(plan, collectState(form), assets, crops);
       const posterUrl = btn.dataset.posterUrl || `${baseUrl}/poster`;
       const body = new FormData();
-      body.append('poster', blob, 'poster.webp');
+      body.append('poster', blob, 'poster');
       if (exportGen !== editGen || conflicted) return;
       body.append('version', String(exportVersion));
       const res = await fetch(posterUrl, { method: 'POST', body });
@@ -611,7 +639,7 @@ async function initEditor() {
         setStatus(statusEl, 'error', tr('Не удалось сохранить постер.', 'Failed to upload poster.', '포스터 업로드에 실패했습니다.'));
         return;
       }
-      downloadBlob(blob, 'kpopmaxxing-poster.webp');
+      downloadBlob(blob, `kpopmaxxing-poster.${blob.type === 'image/webp' ? 'webp' : 'jpg'}`);
       if (exportGen !== editGen || conflicted) return;
       setStatus(statusEl, 'saved', tr('Постер сохранён.', 'Poster saved.', '포스터가 저장되었습니다.'));
     } catch {
@@ -622,7 +650,7 @@ async function initEditor() {
   for (const btn of exportBtns) {
     btn.addEventListener('click', (ev) => {
       ev.preventDefault();
-      handleExport(btn);
+      enqueue(() => handleExport(btn));
     });
   }
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -65,25 +66,40 @@ func (m *MusicBrainzClient) LookupArtist(ctx context.Context, mbid string) (Musi
 	return ParseMusicBrainzArtist(data)
 }
 
-// SearchArtistByName searches MusicBrainz artists by name and returns the top match's MBID.
+// SearchArtistByName returns the MBID of the Korean artist with this name or alias. Many artists share a name,
+// so one from another country is no match, and one without a country counts only when no Korean one is found.
 func (m *MusicBrainzClient) SearchArtistByName(ctx context.Context, name string) (string, error) {
-	q := url.Values{"query": {`artist:"` + strings.TrimSpace(name) + `"`}, "fmt": {"json"}, "limit": {"1"}}
+	q := url.Values{"query": {`artist:"` + strings.ReplaceAll(strings.TrimSpace(name), `"`, "") + `"`}, "fmt": {"json"}, "limit": {"25"}}
 	data, err := m.get(ctx, "/artist/?"+q.Encode())
 	if err != nil {
 		return "", err
 	}
+	type named struct {
+		Name string `json:"name"`
+	}
 	var resp struct {
 		Artists []struct {
-			ID string `json:"id"`
+			named
+			ID      string  `json:"id"`
+			Country string  `json:"country"`
+			Aliases []named `json:"aliases"`
 		} `json:"artists"`
 	}
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return "", err
 	}
-	if len(resp.Artists) == 0 {
-		return "", nil
+	unknown := ""
+	for _, a := range resp.Artists {
+		same := func(n named) bool { return Normalize(n.Name) == Normalize(name) }
+		switch {
+		case !same(a.named) && !slices.ContainsFunc(a.Aliases, same):
+		case a.Country == "KR":
+			return a.ID, nil
+		case a.Country == "" && unknown == "":
+			unknown = a.ID
+		}
 	}
-	return resp.Artists[0].ID, nil
+	return unknown, nil
 }
 
 func (m *MusicBrainzClient) get(ctx context.Context, path string) ([]byte, error) {
@@ -106,10 +122,10 @@ func (m *MusicBrainzClient) get(ctx context.Context, path string) ([]byte, error
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode == http.StatusTooManyRequests {
+	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable { // its rate limit answers 503
 		ra := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
 		m.breaker.openFor(host, ra)
-		return nil, fmt.Errorf("kpop: musicbrainz status 429")
+		return nil, fmt.Errorf("kpop: musicbrainz status %d", resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK {
 		m.breaker.failure(host)
@@ -128,6 +144,7 @@ func ParseMusicBrainzArtist(data []byte) (MusicBrainzArtist, error) {
 	var raw struct {
 		ID       string `json:"id"`
 		Name     string `json:"name"`
+		Type     string `json:"type"`
 		Country  string `json:"country"`
 		LifeSpan struct {
 			Begin string `json:"begin"`
@@ -152,6 +169,9 @@ func ParseMusicBrainzArtist(data []byte) (MusicBrainzArtist, error) {
 		Country:   strings.TrimSpace(raw.Country),
 		BeginDate: strings.TrimSpace(raw.LifeSpan.Begin),
 		EndDate:   strings.TrimSpace(raw.LifeSpan.End),
+	}
+	if raw.Type == "Person" { // the life of a soloist starts with the birth, not with the debut
+		out.BeginDate, out.EndDate = "", ""
 	}
 	seen := make(map[string]struct{}, len(raw.Aliases))
 	for _, a := range raw.Aliases {

@@ -111,7 +111,9 @@ func (s *Server) catalogEntries(ctx context.Context, kind string) ([]catalogEntr
 	add := entries[0].Save
 	entries[0].Save = func(ctx context.Context, f catalogForm) error { // the store would update the entry that has the slug
 		for _, e := range entries[1:] {
-			if slices.ContainsFunc(e.Fields, func(field view.CatalogField) bool { return field.Name == "slug" && field.Value == f.get("slug") }) {
+			if slices.ContainsFunc(e.Fields, func(field view.CatalogField) bool {
+				return field.Name == "slug" && field.Value != "" && field.Value == f.get("slug")
+			}) {
 				return board.Invalid("This slug is taken.")
 			}
 		}

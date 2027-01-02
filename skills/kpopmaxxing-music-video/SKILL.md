@@ -94,7 +94,7 @@ Capture the live Wrapped page frame by frame using a deterministic fake clock (`
 
 - Viewport: `432x768` at `deviceScaleFactor: 2.5` (`1080x1920` physical pixels).
 - Hide interactive chrome buttons/links/nav/end overlays and focus outlines for clean video frames.
-- Override `requestAnimationFrame`, `setTimeout`, `setInterval`, `performance.now`, and `Math.random` with a seeded deterministic clock. Pause all Web Animations on discovery and advance `currentTime = now - born.get(a)`.
+- Override `requestAnimationFrame`, `setTimeout`, `setInterval`, `performance.now`, and `Math.random` with a seeded deterministic clock. The player moves the Web Animations of a slide itself with each step.
 - Wait for `document.fonts.ready` and all slide `<img>` elements to finish decoding before frame 0.
 - Step in increments of `1000/30` ms and pipe MJPEG frames into `ffmpeg` with exact BT.709 conversion:
 

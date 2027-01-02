@@ -291,7 +291,7 @@ func ValidateSchema(s SeasonSchema) error {
 	}
 	catSlugs := make(map[string]bool, len(s.Categories))
 	nomSlugs := make(map[string]bool)
-	slots := map[string]bool{"avatar": true}
+	keys := map[string]bool{"avatar": true, "avatar-cap": true, "theme": true}
 	for ci, cat := range s.Categories {
 		if !slugRE.MatchString(cat.Slug) {
 			return fmt.Errorf("category %d has invalid slug %q", ci, cat.Slug)
@@ -331,10 +331,12 @@ func ValidateSchema(s SeasonSchema) error {
 				return fmt.Errorf("nomination %q slots_count must be between 1 and 40, got %d", nom.Slug, nom.SlotsCount)
 			}
 			for _, key := range AnswerKeys(nom) {
-				if slots[key] {
-					return fmt.Errorf("duplicate ballot slot %q", key)
+				for _, k := range append(acceptedFields(nom, key), key) {
+					if keys[k] {
+						return fmt.Errorf("nomination %q and another one would both store their answers as %q", nom.Slug, k)
+					}
+					keys[k] = true
 				}
-				slots[key] = true
 			}
 			if nom.Weight < 0 || nom.Weight > 1000 {
 				return fmt.Errorf("nomination %q weight must be between 0 and 1000, got %d", nom.Slug, nom.Weight)
@@ -345,6 +347,13 @@ func ValidateSchema(s SeasonSchema) error {
 				return fmt.Errorf("nomination %q has invalid sentiment %q", nom.Slug, nom.Sentiment)
 			}
 		}
+	}
+	slides := make(map[string]bool)
+	for _, sp := range defaultSlideSpecs(s) {
+		if slides[sp.ID] {
+			return fmt.Errorf("nomination slug %q is the name of a built-in slide", sp.ID)
+		}
+		slides[sp.ID] = true
 	}
 	return nil
 }

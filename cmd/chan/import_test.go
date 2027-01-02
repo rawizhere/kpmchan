@@ -21,7 +21,11 @@ func TestImportUsesStoredSeason(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := db.CreateSeason(ctx, store.KpopSeason{Slug: sc.Slug, Schema: raw, Status: "open", MinFill: 90})
+	title, err := json.Marshal(sc.Title)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := db.CreateSeason(ctx, store.KpopSeason{Slug: sc.Slug, Title: title, Schema: raw, Status: "open", MinFill: 90})
 	if err != nil {
 		t.Fatal(err)
 	}

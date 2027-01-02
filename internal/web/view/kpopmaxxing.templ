@@ -181,7 +181,7 @@ templ KpopSeasons(p Page, seasons []KpopSeasonSummary, bookmarks []KpopBookmark)
 								<span class="tag">{ tr(ctx, s.Status) }</span>
 								<small>{ fmt.Sprintf("%d", s.BallotCount) } { tr(ctx, "ballots") }</small>
 								@kpopDates(p, s)
-								if s.Status == "published" {
+								if s.Status == "published" || s.Status == "archived" {
 									<a href={ templ.SafeURL("/kpopmaxxing/" + s.Slug + "/wrapped") }>[{ tr(ctx, "Wrapped") }]</a>
 									<a href={ templ.SafeURL("/kpopmaxxing/" + s.Slug + "/details") }>[{ tr(ctx, "Details") }]</a>
 								}
@@ -200,7 +200,7 @@ templ KpopSeasonPage(p Page, s KpopSeasonSummary, ballots []KpopBallotSummary, q
 			<h1>{ s.Title }</h1>
 			<p>
 				<span class="tag">{ tr(ctx, s.Status) }</span>
-				if s.Status == "published" {
+				if s.Status == "published" || s.Status == "archived" {
 					<a href={ templ.SafeURL("/kpopmaxxing/" + s.Slug + "/wrapped") }>[{ tr(ctx, "Wrapped") }]</a>
 					<a href={ templ.SafeURL("/kpopmaxxing/" + s.Slug + "/details") }>[{ tr(ctx, "Details") }]</a>
 				}

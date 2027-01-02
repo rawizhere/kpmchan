@@ -76,16 +76,19 @@ func TestBallotWritePath(t *testing.T) {
 	if got, files := ballot(); len(files) != 0 || got.Version != first.Version {
 		t.Fatalf("bad file left version %d, files %+v", got.Version, files)
 	}
-	if got := b.send("POST", edit, "file-avatar", photo(), "version", version, "idol-cap", "Karina", "idol-group", "aespa", "junk", "x"); got != http.StatusOK {
+	if got := b.send("POST", edit, "", nil, "version", version, "removed-cap", "x"); got != http.StatusConflict {
+		t.Fatalf("an answer to a removed nomination gave %d", got)
+	}
+	if got := b.send("POST", edit, "file-avatar", photo(), "version", version, "idol-cap", "Karina", "idol-group", "aespa"); got != http.StatusOK {
 		t.Fatalf("save: %d", got)
 	}
 	saved, files := ballot()
 	var state kpopmaxxing.BallotState
 	_ = json.Unmarshal(saved.State, &state)
-	if saved.Version != first.Version+1 || len(files) != 1 || state.Texts["idol-group"] != "aespa" || state.Texts["junk"] != "" {
+	if saved.Version != first.Version+1 || len(files) != 1 || state.Texts["idol-group"] != "aespa" {
 		t.Fatalf("saved version %d, files %+v, texts %+v", saved.Version, files, state.Texts)
 	}
-	if got := b.send("POST", edit+"/file/nope", "file", photo()); got == http.StatusOK {
+	if got := b.send("POST", edit+"/file/nope", "file", photo(), "version", strconv.Itoa(saved.Version)); got == http.StatusOK {
 		t.Fatal("unknown slot accepted")
 	}
 
@@ -99,8 +102,8 @@ func TestBallotWritePath(t *testing.T) {
 	}
 	for name, got := range map[string]int{
 		"save":   b.send("POST", edit, "", nil, "version", strconv.Itoa(saved.Version), "idol-cap", "Winter"),
-		"upload": b.send("POST", edit+"/file/avatar", "file", photo()),
-		"delete": b.send("DELETE", edit+"/file/avatar", "", nil),
+		"upload": b.send("POST", edit+"/file/avatar", "file", photo(), "version", strconv.Itoa(saved.Version)),
+		"delete": b.send("DELETE", edit+"/file/avatar?version="+strconv.Itoa(saved.Version), "", nil),
 	} {
 		if got < 400 {
 			t.Errorf("%s on a closed season: %d", name, got)

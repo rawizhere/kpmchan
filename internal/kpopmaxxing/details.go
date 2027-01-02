@@ -149,20 +149,6 @@ func BuildDetails(s SeasonSchema, w WrappedResult) DetailsView {
 		groups = append(groups, *groupMap[k])
 	}
 
-	closestPeer := make(map[string]string)
-	closestScore := make(map[string]int)
-	for _, m := range w.Matches {
-		a, b := m.Pair[0], m.Pair[1]
-		if _, ok := closestPeer[a]; !ok || m.Score > closestScore[a] {
-			closestPeer[a] = b
-			closestScore[a] = m.Score
-		}
-		if _, ok := closestPeer[b]; !ok || m.Score > closestScore[b] {
-			closestPeer[b] = a
-			closestScore[b] = m.Score
-		}
-	}
-
 	people := make([]DetailsPerson, 0, len(w.People))
 	for nick, p := range w.People {
 		people = append(people, DetailsPerson{
@@ -172,8 +158,8 @@ func BuildDetails(s SeasonSchema, w WrappedResult) DetailsView {
 			Fav:          p.Fav,
 			Image:        p.Image,
 			Pop:          p.Pop,
-			ClosestPeer:  closestPeer[nick],
-			ClosestScore: closestScore[nick],
+			ClosestPeer:  p.Peer,
+			ClosestScore: p.PeerScore,
 			OwnCount:     len(p.Own),
 			Own:          p.Own,
 		})

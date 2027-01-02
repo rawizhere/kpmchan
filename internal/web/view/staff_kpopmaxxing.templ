@@ -3,6 +3,7 @@ package view
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -223,6 +224,7 @@ templ StaffKpopSeasons(p Page, seasons []store.KpopSeason, slug, cloneFrom strin
 								<small>rev { fmt.Sprint(s.SchemaRev) }, min fill { fmt.Sprintf("%d%%", s.MinFill) }, { s.Timezone }</small>
 							</div>
 							<form method="post" action={ templ.SafeURL("/staff/kpopmaxxing/seasons/" + s.Slug + "/status") }>
+								<input type="hidden" name="rev" value={ fmt.Sprint(s.SchemaRev) }/>
 								<select name="status">
 									for _, st := range []string{"draft", "open", "closed", "published", "archived"} {
 										if s.Status == st || s.CanSetStatus(st) {
@@ -364,6 +366,7 @@ templ StaffKpopBallots(p Page, d KpopBallotsData) {
 				<label>Spotify playlist <input name="playlist" value={ d.Season.PlaylistURL } placeholder="https://open.spotify.com/playlist/..."/></label>
 				<button name="action" value="save">Save link</button>
 				if d.Season.PlaylistID != "" {
+					<input type="hidden" name="playlist_id" value={ d.Season.PlaylistID }/>
 					<button name="action" value="fill">Replace its tracks with the results</button>
 				}
 			</form>
@@ -422,16 +425,24 @@ templ StaffKpopWrapped(p Page, d KpopWrappedData) {
 				<a href={ templ.SafeURL(public + "/cues.json" + kpopVersionQuery(d.Season.SchemaRev, "en")) } download={ "cues-" + d.Season.Slug + ".json" }>Download cues.json</a>
 			</p>
 			if d.Season.PublicResults() {
-				<p class="hint">The results are public.</p>
+				<p class="hint">The results are public. Later changes to ballots and the catalog show after a new count.</p>
 			} else {
 				if d.Frozen {
 					<p class="hint">The results are frozen. Later changes to ballots, nominations and the catalog do not show until you unfreeze them in Seasons.</p>
 				} else {
 					<p class="hint">The results are not frozen and follow the ballots.</p>
 				}
+			}
+			if d.Season.Status != "archived" {
 				<form method="post" action={ templ.SafeURL("/staff/kpopmaxxing/wrapped/publish" + query) }>
 					<input type="hidden" name="rev" value={ fmt.Sprint(d.Season.SchemaRev) }/>
-					<button type="submit">Publish</button>
+					<button type="submit">
+						if d.Season.PublicResults() {
+							Count again
+						} else {
+							Publish
+						}
+					</button>
 				</form>
 			}
 		</section>
@@ -451,12 +462,12 @@ templ StaffKpopWrapped(p Page, d KpopWrappedData) {
 								<td>{ sp.Title.Resolve("en") }</td>
 								<td>
 									<select name={ "preset-" + sp.ID } aria-label={ "Look of " + sp.ID }>
-										if !kpopmaxxing.IsBuiltinPreset(sp.Preset) {
-											<option value="" selected>{ sp.Preset } (custom)</option>
-										}
-										{{ names := kpopmaxxing.PresetNames() }}
+										{{ names := kpopmaxxing.SeasonPresets() }}
 										if sp.NomSlug != "" {
 											{{ names = kpopmaxxing.NominationPresets() }}
+										}
+										if !slices.Contains(names, sp.Preset) {
+											<option value="" selected>{ sp.Preset } (custom)</option>
 										}
 										for _, name := range names {
 											@option(name, name, sp.Preset)

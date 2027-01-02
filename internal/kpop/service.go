@@ -66,6 +66,7 @@ type Service struct {
 	playsHours  func() int
 	now         func() time.Time
 
+	reload  sync.Mutex
 	mu      sync.Mutex
 	pending map[int64]struct{}
 	forced  map[int64]struct{}
@@ -149,6 +150,8 @@ func (s *Service) Reload(ctx context.Context) error {
 	if s.store == nil {
 		return nil
 	}
+	s.reload.Lock() // or a slow older read could replace a newer one
+	defer s.reload.Unlock()
 	snap, err := s.store.LoadCatalog(ctx)
 	if err != nil {
 		return err
@@ -222,6 +225,7 @@ func (s *Service) DrainEnrichBatch(ctx context.Context) ([]EnrichResult, error) 
 	qidToID := make(map[string]int64, len(artists))
 	mbFallback := make(map[int64]EnrichResult)
 	var toSave []EnrichResult
+	var lookupErr error
 	results := make([]EnrichResult, 0, len(ids))
 	for _, id := range ids {
 		a, ok := byID[id]
@@ -236,9 +240,13 @@ func (s *Service) DrainEnrichBatch(ctx context.Context) ([]EnrichResult, error) 
 		if a.WikidataID == "" {
 			mbRes, found, mbErr := s.discoverViaMusicBrainz(ctx, a)
 			if !found {
-				if mbErr == nil {
+				switch {
+				case mbErr == nil:
 					s.markMiss(id)
-				} else {
+				case errors.Is(mbErr, ErrCircuitOpen): // nobody asked about this artist, so it is not a failed try
+					s.requeue(id)
+					lookupErr = mbErr
+				default:
 					s.requeueFailed([]int64{id})
 				}
 				continue
@@ -286,7 +294,7 @@ func (s *Service) DrainEnrichBatch(ctx context.Context) ([]EnrichResult, error) 
 					err = errors.Join(err, s.Reload(ctx))
 				}
 			}
-			return results, err
+			return results, errors.Join(err, lookupErr)
 		}
 
 		seenQID := make(map[string]struct{}, len(fetched))
@@ -357,7 +365,7 @@ func (s *Service) DrainEnrichBatch(ctx context.Context) ([]EnrichResult, error) 
 		}
 	}
 	s.clearRetries(ids)
-	return results, nil
+	return results, lookupErr
 }
 
 func (s *Service) discoverViaMusicBrainz(ctx context.Context, a Artist) (EnrichResult, bool, error) {
@@ -432,6 +440,12 @@ func (s *Service) popPending(limit int, onlyForced bool) []int64 {
 		}
 	}
 	return ids
+}
+
+func (s *Service) requeue(id int64) {
+	s.mu.Lock()
+	s.pending[id] = struct{}{}
+	s.mu.Unlock()
 }
 
 func (s *Service) requeueFailed(ids []int64) {

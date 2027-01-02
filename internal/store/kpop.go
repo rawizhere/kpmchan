@@ -409,10 +409,11 @@ type KpopMV struct {
 }
 
 // ListKpopMVs prefers a catalog row to the calendar rows of the same video, which a calendar check rewrites.
+// The calendar stores links and the catalog ids. Both end with the 11 characters of the id.
 func (s *Store) ListKpopMVs(ctx context.Context) ([]KpopMV, error) {
 	return list[KpopMV](ctx, s.pool, `SELECT id, post_id, position, day, at, artist, artist_id, kind, title, track, youtube, spotify, mv_cover_file_id, mv_aliases, in_playlist
 		FROM releases r WHERE youtube <> '' AND (post_id IS NULL OR NOT EXISTS (
-			SELECT FROM releases mv WHERE mv.youtube = r.youtube AND mv.post_id IS NULL))
+			SELECT FROM releases mv WHERE right(mv.youtube, 11) = right(r.youtube, 11) AND mv.post_id IS NULL))
 		ORDER BY day DESC, at DESC NULLS LAST, id DESC`)
 }
 

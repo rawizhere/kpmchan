@@ -2,6 +2,12 @@ import { renderPoster } from './poster.js';
 
 const ANSWER_TYPES = ['artist', 'idol', 'release', 'agency', 'text'];
 const LAYOUT_KINDS = ['covers', 'tracks', 'hero', 'wide', 'group', 'card'];
+const SCORE_ROLES = [
+  { value: '', label: '(no chart)' }, { value: 'album_chart', label: 'album chart' }, { value: 'title_chart', label: 'title track chart' },
+  { value: 'mv_chart', label: 'MV chart' }, { value: 'track_chart', label: 'track chart' },
+  { value: 'featured_pick', label: 'outfit with a caption' }, { value: 'timeline_pick', label: 'event of the year' },
+];
+
 function el(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -54,16 +60,22 @@ function ensureLocalized(obj) {
   };
 }
 
-function defaultNomination(idx) {
+function freeSlug(prefix, taken) {
+  let n = taken.length + 1;
+  while (taken.some((item) => item.slug === `${prefix}-${n}`)) n += 1;
+  return `${prefix}-${n}`;
+}
+
+function defaultNomination(schema) {
   return {
-    slug: `nom-${idx}`,
+    slug: freeSlug('nom', schema.categories.flatMap((cat) => cat.nominations || [])),
     title: { en: '', ru: '', ko: '' },
     short_title: { en: '', ru: '', ko: '' },
     answer_type: 'release',
     layout_kind: 'covers',
     slots_count: 1,
     enabled: true,
-    weight: 1,
+    weight: 100,
     sentiment: 'positive',
     slide_preset: 'podium',
   };
@@ -206,6 +218,11 @@ function initBuilder() {
     weightInput.min = '0';
     weightInput.max = '1000';
     weightInput.title = 'Weight';
+    const roleSel = makeSelect(SCORE_ROLES, nom.score_role || '', (v) => {
+      nom.score_role = v;
+      nom.is_chart = v.endsWith('_chart');
+      syncText();
+    }, 'Chart');
     const presetSel = makeSelect(options, nom.slide_preset, (v) => {
       nom.slide_preset = v;
       syncText();
@@ -229,7 +246,7 @@ function initBuilder() {
 
     row.append(
       slugInput, titleEn, titleRu, titleKo, shortEn, shortRu, shortKo,
-      answerSel, layoutSel, slotsInput, weightInput, presetSel, up, down, del,
+      answerSel, layoutSel, slotsInput, weightInput, roleSel, presetSel, up, down, del,
     );
     return row;
   }
@@ -268,7 +285,7 @@ function initBuilder() {
       }, 'Category layout kind');
 
       const addNom = makeButton('+ Nomination', () => {
-        cat.nominations.push(defaultNomination(cat.nominations.length + 1));
+        cat.nominations.push(defaultNomination(schema));
         render();
         syncText();
       });
@@ -299,12 +316,11 @@ function initBuilder() {
   }
 
   addCatBtn?.addEventListener('click', () => {
-    const idx = schema.categories.length + 1;
     schema.categories.push({
-      slug: `cat-${idx}`,
+      slug: freeSlug('cat', schema.categories),
       name: { en: '', ru: '', ko: '' },
       layout_kind: 'covers',
-      nominations: [defaultNomination(1)],
+      nominations: [defaultNomination(schema)],
     });
     render();
     syncText();

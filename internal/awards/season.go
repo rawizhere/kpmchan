@@ -12,16 +12,15 @@ import (
 	"github.com/rawizhere/pabochan/internal/store"
 )
 
+// Schema is the nominations of a season. What the season has of its own comes from its row, not from the JSON.
 func Schema(se store.KpopSeason) (kpopmaxxing.SeasonSchema, error) {
 	var sc kpopmaxxing.SeasonSchema
 	if err := json.Unmarshal(se.Schema, &sc); err != nil {
 		return sc, err
 	}
-	sc.Slug, sc.Rev, sc.MinFill = se.Slug, se.SchemaRev, se.MinFill
-	if sc.SeasonID == "" {
-		sc.SeasonID = strconv.FormatInt(se.ID, 10)
-	}
-	return sc, nil
+	sc.SeasonID, sc.Slug, sc.Rev, sc.MinFill = strconv.FormatInt(se.ID, 10), se.Slug, se.SchemaRev, se.MinFill
+	sc.Title = kpopmaxxing.LocalizedText{}
+	return sc, json.Unmarshal(se.Title, &sc.Title)
 }
 
 func Build(ctx context.Context, db *store.Store, catalog *kpop.Service, se store.KpopSeason, lang string) (*kpopmaxxing.FrozenSnapshot, error) {

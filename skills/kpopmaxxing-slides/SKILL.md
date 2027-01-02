@@ -82,7 +82,7 @@ export function render(ctx, payload) {
 Contract details:
 - The title, mood and seconds come from the slide's row on the staff Wrapped screen. The player and `cues.json` both read them from there, so a module exports only `render`.
 - `ctx.slide.duration_ms`: how long the slide stays, at least 1000.
-- `ctx.subCues`: millisecond offsets of the reveals, the same ones as `sub_cues` in `cues.json`. Time the animations to them.
+- `ctx.subCues`: millisecond offsets of the reveals, the same ones as `sub_cues` in `cues.json`. Use them as the `delay` of `Element.animate(...)`. The player moves these animations with its own clock, so they pause and seek with the slide. Timers do not.
 - `render(ctx, payload)`: builds DOM nodes directly and renders into `ctx` without mutating global player state.
 
 Keep any custom slide styles in an external `.css` file loaded by the page, never inside the JS module.

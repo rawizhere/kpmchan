@@ -24,6 +24,9 @@ type FrozenSnapshot struct {
 	Details    GzipArtifact
 	Deck       GzipArtifact
 	Cues       GzipArtifact
+	// Results and View are what Wrapped and Details hold, for the pages that the server renders.
+	Results WrappedResult
+	View    DetailsView
 }
 
 func BuildFrozenSnapshot(s SeasonSchema, layout LayoutPlan, w WrappedResult, details DetailsView, deck SlideDeck, cues CueSheet) (*FrozenSnapshot, error) {
@@ -60,6 +63,8 @@ func BuildFrozenSnapshot(s SeasonSchema, layout LayoutPlan, w WrappedResult, det
 		Details:    detailsArt,
 		Deck:       deckArt,
 		Cues:       cuesArt,
+		Results:    w,
+		View:       details,
 	}, nil
 }
 

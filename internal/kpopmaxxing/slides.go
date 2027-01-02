@@ -73,7 +73,17 @@ func PresetNames() []string {
 
 // NominationPresets are the ones that can show the answers of a nomination.
 func NominationPresets() []string {
-	return slices.DeleteFunc(PresetNames(), func(name string) bool { return name == PresetNumbers || name == PresetSummary })
+	return slices.DeleteFunc(PresetNames(), func(name string) bool {
+		return name == PresetNumbers || name == PresetSummary || name == PresetMatches
+	})
+}
+
+// SeasonPresets are the ones that can show the whole season, without a nomination.
+func SeasonPresets() []string {
+	return slices.DeleteFunc(PresetNames(), func(name string) bool {
+		p, _ := presetSpec(name)
+		return p.Payload == nil
+	})
 }
 
 func presetSpec(name string) (PresetSpec, bool) {

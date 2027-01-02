@@ -164,7 +164,7 @@ func SetStatus(ctx context.Context, db *store.Store, se store.KpopSeason, status
 			return board.Invalid("Finish the nominations in the builder first: " + err.Error() + ".")
 		}
 	}
-	return db.SetSeasonStatus(ctx, se.ID, status)
+	return db.SetSeasonStatus(ctx, se.ID, se.SchemaRev, status)
 }
 
 // SetSchema saves the nominations. Those that people answered keep their slugs, answer types and slots.

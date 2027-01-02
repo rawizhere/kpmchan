@@ -54,13 +54,12 @@ func Import2026(ctx context.Context, db *store.Store, library *media.Library, in
 		return fmt.Errorf("ballots: %w", err)
 	}
 	if !se.PublicResults() {
-		if err := db.SetSeasonStatus(ctx, se.ID, "closed"); err != nil {
+		if err := db.SetSeasonStatus(ctx, se.ID, se.SchemaRev, "closed"); err != nil {
 			return err
 		}
-	}
-	if se.PublicResults() && added == 0 && len(im.saved) == 0 {
-		slog.InfoContext(ctx, "kpop 2026 import: nothing to add")
-		return nil
+		if se, err = db.SeasonByID(ctx, se.ID); err != nil {
+			return err
+		}
 	}
 	rev, err := Save(ctx, db, kpop.NewService(kpop.NewStoreAdapter(db, library), kpop.ServiceOptions{}), se, true)
 	if err != nil {

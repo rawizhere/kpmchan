@@ -59,12 +59,7 @@ func MatchSongs(ctx context.Context, db *store.Store, catalog *kpop.Service, se 
 	if err != nil {
 		return 0, err
 	}
-	known := make(map[string]string)
-	for _, t := range catalog.Catalog().Tracks() {
-		if t.SpotifyID != "" {
-			known[t.SongKey] = trackURI(t.SpotifyID)
-		}
-	}
+	known := knownURIs(catalog)
 	look := kpop.NewCatalogAdapter(catalog.Catalog())
 	matched := 0
 	var failed []error
@@ -96,6 +91,17 @@ func MatchSongs(ctx context.Context, db *store.Store, catalog *kpop.Service, se 
 		err = fmt.Errorf("%d searches failed, the first: %w", len(failed), failed[0])
 	}
 	return matched, errors.Join(err, catalog.Reload(ctx))
+}
+
+// knownURIs are the tracks that an earlier search or an album already found.
+func knownURIs(catalog *kpop.Service) map[string]string {
+	known := make(map[string]string)
+	for _, t := range catalog.Catalog().Tracks() {
+		if t.SpotifyID != "" {
+			known[t.SongKey] = trackURI(t.SpotifyID)
+		}
+	}
+	return known
 }
 
 func findOnSpotify(ctx context.Context, db *store.Store, spotify *kpop.SpotifyClient, look *kpop.CatalogAdapter, season int64, row SongRow) (bool, error) {
@@ -188,7 +194,7 @@ func SetMatch(ctx context.Context, db *store.Store, catalog *kpop.Service, se st
 	return board.Invalid("No counted ballot names this song.")
 }
 
-// FillPlaylist replaces the Spotify playlist of a season with its matched songs, the winner first.
+// FillPlaylist replaces the Spotify playlist of a season with its matched songs, the winner first. Frozen results keep their order.
 func FillPlaylist(ctx context.Context, db *store.Store, catalog *kpop.Service, se store.KpopSeason) (int, error) {
 	spotify, err := catalog.Spotify()
 	if err != nil {
@@ -198,25 +204,24 @@ func FillPlaylist(ctx context.Context, db *store.Store, catalog *kpop.Service, s
 	if err != nil {
 		return 0, err
 	}
-	sc, err := Schema(se)
+	var results *kpopmaxxing.FrozenSnapshot
+	row, err := db.SeasonSnapshot(ctx, se.ID)
+	switch {
+	case err == nil:
+		results, err = Restore(se, row, "en")
+	case errors.Is(err, board.ErrNotFound):
+		results, err = build(se, in, catalog.Catalog(), "en")
+	}
 	if err != nil {
 		return 0, err
 	}
-	ballots, err := Ballots(in)
-	if err != nil {
-		return 0, err
-	}
-	w, err := score(se, sc, ballots, kpop.NewCatalogAdapterWithMatches(catalog.Catalog(), in.Matches))
-	if err != nil {
-		return 0, err
-	}
-	uris := make(map[string]string)
+	uris := knownURIs(catalog)
 	for _, m := range in.Matches {
-		if m.Kind == "song" {
+		if m.Kind == "song" && m.URI != "" {
 			uris[m.Key] = m.URI
 		}
 	}
-	list := kpopmaxxing.BuildPlaylist(uris, w.Songs)
+	list := kpopmaxxing.BuildPlaylist(uris, results.Results.Songs)
 	if len(list) == 0 {
 		return 0, board.Invalid("No song has a match on Spotify yet.")
 	}

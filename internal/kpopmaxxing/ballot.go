@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/jpeg"
 	"sort"
 	"strings"
 
@@ -150,26 +151,23 @@ func StateHash(state BallotState) []byte {
 	return sum[:]
 }
 
-// ValidatePosterWebP verifies WebP magic bytes, size cap, and decoded image dimensions.
-func ValidatePosterWebP(data []byte) (width, height int, err error) {
-	if len(data) == 0 {
-		return 0, 0, errors.New("poster image is empty")
-	}
+// ValidatePoster takes the WebP that browsers draw, and the JPEG of Safari, which cannot write WebP.
+func ValidatePoster(data []byte) error {
 	if len(data) > MaxPosterBytes {
-		return 0, 0, fmt.Errorf("poster exceeds %d bytes", MaxPosterBytes)
-	}
-	if len(data) < 12 || string(data[0:4]) != "RIFF" || string(data[8:12]) != "WEBP" {
-		return 0, 0, errors.New("poster must be a valid WebP image")
+		return fmt.Errorf("poster exceeds %d bytes", MaxPosterBytes)
 	}
 	cfg, err := webp.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
-		return 0, 0, fmt.Errorf("invalid WebP poster: %w", err)
+		cfg, err = jpeg.DecodeConfig(bytes.NewReader(data))
+	}
+	if err != nil {
+		return errors.New("poster must be a WebP or JPEG image")
 	}
 	if cfg.Width <= 0 || cfg.Height <= 0 {
-		return 0, 0, errors.New("poster has invalid dimensions")
+		return errors.New("poster has invalid dimensions")
 	}
 	if cfg.Width > MaxPosterWidth || cfg.Height > MaxPosterHeight {
-		return 0, 0, fmt.Errorf("poster dimensions %dx%d exceed %dx%d", cfg.Width, cfg.Height, MaxPosterWidth, MaxPosterHeight)
+		return fmt.Errorf("poster dimensions %dx%d exceed %dx%d", cfg.Width, cfg.Height, MaxPosterWidth, MaxPosterHeight)
 	}
-	return cfg.Width, cfg.Height, nil
+	return nil
 }

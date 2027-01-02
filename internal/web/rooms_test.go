@@ -199,7 +199,7 @@ func TestWinningVideosGoToARoom(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := s.store.CreateSeason(ctx, store.KpopSeason{Slug: "test", Status: "closed", Schema: schema})
+	id, err := s.store.CreateSeason(ctx, store.KpopSeason{Title: json.RawMessage(`{"en":"Test"}`), Slug: "test", Status: "closed", Schema: schema})
 	if err != nil {
 		t.Fatal(err)
 	}

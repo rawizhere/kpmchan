@@ -173,7 +173,7 @@ func (s *Server) staffKpopSeasonStatus(w http.ResponseWriter, r *http.Request, _
 	if err != nil {
 		return err
 	}
-	if err := awards.SetStatus(r.Context(), s.Store, se, strings.TrimSpace(r.PostFormValue("status"))); err != nil {
+	if err := awards.SetStatus(r.Context(), s.Store, atRevision(r, se), strings.TrimSpace(r.PostFormValue("status"))); err != nil {
 		return err
 	}
 	return seeOther(w, r, "/staff/kpopmaxxing/seasons")
@@ -185,7 +185,7 @@ func (s *Server) staffKpopFreezeSeason(w http.ResponseWriter, r *http.Request, _
 		return err
 	}
 	if r.PostFormValue("action") == "unfreeze" {
-		err = s.Store.DeleteSeasonSnapshot(r.Context(), se.ID)
+		err = s.Store.DeleteSeasonSnapshot(r.Context(), se.ID, atRevision(r, se).SchemaRev)
 	} else {
 		_, err = awards.Save(r.Context(), s.Store, s.Kpop, atRevision(r, se), false)
 	}
@@ -332,6 +332,9 @@ func (s *Server) staffKpopPlaylist(w http.ResponseWriter, r *http.Request, _ *vi
 		if se.PlaylistID == "" {
 			return board.Invalid("Save a link to the playlist first.")
 		}
+		if r.PostFormValue("playlist_id") != se.PlaylistID {
+			return board.Invalid("The playlist was changed elsewhere. Reload the page and check the link.")
+		}
 		_, err = awards.FillPlaylist(r.Context(), s.Store, s.Kpop, se)
 	} else {
 		err = awards.SetPlaylist(r.Context(), s.Store, se, r.PostFormValue("playlist"))
@@ -464,9 +467,6 @@ func (s *Server) staffKpopPublishWrapped(w http.ResponseWriter, r *http.Request,
 	se, err := s.staffSeasonFromQuery(r)
 	if err != nil {
 		return err
-	}
-	if se.PublicResults() {
-		return board.Invalid("The results are public already.")
 	}
 	if _, err := awards.Save(r.Context(), s.Store, s.Kpop, atRevision(r, se), true); err != nil {
 		return err

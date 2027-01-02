@@ -5,7 +5,7 @@ A server-rendered imageboard. Go standard library HTTP, templ, pgx, plain CSS an
 ## Commands
 
 - `make generate` after any change in `*.templ`. Generated `*_templ.go` files are not committed.
-- `make test` needs `TEST_DATABASE_URL` (README uses `5439`; check `docker ps` if your container uses another port). Each test creates its own database.
+- `make test` needs `TEST_DATABASE_URL` (README uses `5439`; check `docker ps` if your container uses another port). Each test creates its own database. `TestSlidePresetContract` also needs `node`.
 - `make lint` before every commit.
 
 ## Layout

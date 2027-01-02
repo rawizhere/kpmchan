@@ -514,7 +514,6 @@ func (c *CatalogAdapter) PhotoFor(name string) string {
 	return ""
 }
 
-// IdolPhoto takes the name as scoring writes it, "Karina (aespa)" or a soloist's stage name.
 func (c *CatalogAdapter) ReleaseCover(artist, name string) string {
 	if mv, ok := MatchSong(c.cat, artist, name); ok {
 		return mv.Thumb
@@ -522,6 +521,7 @@ func (c *CatalogAdapter) ReleaseCover(artist, name string) string {
 	return ""
 }
 
+// IdolPhoto takes the name as scoring writes it, "Karina (aespa)" or a soloist's stage name.
 func (c *CatalogAdapter) IdolPhoto(fullName string) string {
 	if c == nil || c.cat == nil {
 		return ""

@@ -125,7 +125,11 @@ func lockSeason(ctx context.Context, tx pgx.Tx, id int64, rev int) (KpopSeason, 
 	return se, err
 }
 
-// editSeason changes a season without public results, if it is still at the revision that staff saw.
+func hasSnapshot(ctx context.Context, tx pgx.Tx, id int64) (bool, error) {
+	return value[bool](ctx, tx, `SELECT EXISTS (SELECT FROM kpop_season_snapshots WHERE season_id = $1)`, id)
+}
+
+// editSeason changes a season without frozen results, if it is still at the revision that staff saw.
 func (s *Store) editSeason(ctx context.Context, id int64, rev int, edit func(pgx.Tx, KpopSeason) error) error {
 	return s.seasonTx(ctx, func(tx *pageTx) error {
 		se, err := lockSeason(ctx, tx, id, rev)
@@ -134,6 +138,13 @@ func (s *Store) editSeason(ctx context.Context, id int64, rev int, edit func(pgx
 		}
 		if se.PublicResults() {
 			return board.Invalid("The results are public, so the season cannot change.")
+		}
+		frozen, err := hasSnapshot(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if frozen {
+			return board.Invalid("The results are frozen. Unfreeze the season first.")
 		}
 		if err := edit(tx, se); err != nil {
 			return err
@@ -146,7 +157,7 @@ func (s *Store) editSeason(ctx context.Context, id int64, rev int, edit func(pgx
 func (s *Store) UpdateSeason(ctx context.Context, season KpopSeason) error {
 	return s.editSeason(ctx, season.ID, season.SchemaRev, func(tx pgx.Tx, _ KpopSeason) error {
 		return mustAffect(tx.Exec(ctx, `UPDATE kpop_seasons SET
-			title = $2, schema = jsonb_set(schema, '{title}', $2), opens_at = $3, deadline_at = $4, timezone = $5, min_fill = $6,
+			title = $2, opens_at = $3, deadline_at = $4, timezone = $5, min_fill = $6,
 			avatar_open_until_publish = $7 WHERE id = $1`,
 			season.ID, season.Title, season.OpensAt, season.DeadlineAt, season.Timezone, season.MinFill, season.AvatarOpenUntilPub))
 	})
@@ -217,16 +228,16 @@ func (s *Store) seasonTx(ctx context.Context, fn func(*pageTx) error) error {
 	})
 }
 
-func (s *Store) SetSeasonStatus(ctx context.Context, id int64, status string) error {
+func (s *Store) SetSeasonStatus(ctx context.Context, id int64, rev int, status string) error {
 	return s.seasonTx(ctx, func(tx *pageTx) error {
-		cur, err := value[string](ctx, tx, `SELECT status FROM kpop_seasons WHERE id=$1 FOR UPDATE`, id)
+		cur, err := lockSeason(ctx, tx, id, rev)
 		if err != nil {
 			return err
 		}
-		if cur == status {
+		if cur.Status == status {
 			return nil
 		}
-		if !(KpopSeason{Status: cur}).CanSetStatus(status) {
+		if !cur.CanSetStatus(status) {
 			return board.Invalid("Invalid season transition. Publish results from the Wrapped tab before archiving.")
 		}
 		if status == "draft" || status == "open" { // new answers would not be in the frozen results
@@ -234,7 +245,7 @@ func (s *Store) SetSeasonStatus(ctx context.Context, id int64, status string) er
 				return err
 			}
 		}
-		return mustAffect(tx.Exec(ctx, `UPDATE kpop_seasons SET status=$2, updated_at=now() WHERE id=$1`, id, status))
+		return mustAffect(tx.Exec(ctx, `UPDATE kpop_seasons SET status=$2, schema_rev=schema_rev+1, updated_at=now() WHERE id=$1`, id, status))
 	})
 }
 
@@ -310,7 +321,7 @@ func (s *Store) SaveSeasonSnapshot(ctx context.Context, se KpopSeason, publish b
 		}
 		frozen := false
 		if publish && cur.Status == "closed" {
-			if frozen, err = value[bool](ctx, tx, `SELECT EXISTS (SELECT FROM kpop_season_snapshots WHERE season_id = $1)`, se.ID); err != nil {
+			if frozen, err = hasSnapshot(ctx, tx, se.ID); err != nil {
 				return err
 			}
 		}
@@ -342,16 +353,19 @@ func (s *Store) SeasonSnapshot(ctx context.Context, seasonID int64) (KpopSeasonS
 		FROM kpop_season_snapshots WHERE season_id = $1`, seasonID)
 }
 
-func (s *Store) DeleteSeasonSnapshot(ctx context.Context, seasonID int64) error {
+func (s *Store) DeleteSeasonSnapshot(ctx context.Context, seasonID int64, rev int) error {
 	return s.seasonTx(ctx, func(tx *pageTx) error {
-		status, err := value[string](ctx, tx, `SELECT status FROM kpop_seasons WHERE id=$1 FOR UPDATE`, seasonID)
+		se, err := lockSeason(ctx, tx, seasonID, rev)
 		if err != nil {
 			return err
 		}
-		if (KpopSeason{Status: status}).PublicResults() {
+		if se.PublicResults() {
 			return board.Invalid("Cannot unfreeze public results.")
 		}
-		return mustAffect(tx.Exec(ctx, `DELETE FROM kpop_season_snapshots WHERE season_id = $1`, seasonID))
+		if err := mustAffect(tx.Exec(ctx, `DELETE FROM kpop_season_snapshots WHERE season_id = $1`, seasonID)); err != nil {
+			return err
+		}
+		return mustAffect(tx.Exec(ctx, `UPDATE kpop_seasons SET schema_rev = schema_rev + 1, updated_at = now() WHERE id = $1`, seasonID))
 	})
 }
 
@@ -514,7 +528,9 @@ func (s *Store) WriteBallot(ctx context.Context, w BallotWrite) (out BallotWritt
 				return err
 			}
 		}
-		out.Version, err = value[int](ctx, tx, `UPDATE kpop_ballots SET version = version + 1, updated_at = now() WHERE id = $1 RETURNING version`, w.ID)
+		// A poster of older answers goes, and staff can draw the missing ones at once.
+		out.Version, err = value[int](ctx, tx, `UPDATE kpop_ballots SET version = version + 1, updated_at = now(),
+			poster_file_id = CASE WHEN $2 THEN poster_file_id END WHERE id = $1 RETURNING version`, w.ID, w.Poster != nil)
 		return err
 	})
 	if err != nil {

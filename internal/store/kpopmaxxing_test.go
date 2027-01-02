@@ -262,6 +262,26 @@ func TestDropUnusedFilesProtectsKpopRefs(t *testing.T) {
 	if len(removed) != 1 || removed[0] != fOrphan {
 		t.Fatalf("expected only orphan %d removed, got %v", fOrphan, removed)
 	}
+
+	storetest.Board(t, s, "kpop", nil)
+	banned := []int64{fBallot, fPoster, fArtist, fMV, fAgency, fIdol, fTrack, fMusic}
+	for _, id := range banned {
+		op := post(t, s, store.NewPost{Body: "x", Files: []store.Attachment{{FileID: id}}})
+		if _, err := s.Moderate(ctx, storetest.Admin, op, store.Verdict{BanFiles: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removed = nil
+	if err := s.DropUnusedFiles(ctx, func(f board.File) error {
+		removed = append(removed, f.ID)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(removed)
+	if !slices.Equal(removed, banned) {
+		t.Fatalf("banned files %v, removed %v", banned, removed)
+	}
 }
 
 func TestFreezeLocksModeration(t *testing.T) {
@@ -308,12 +328,17 @@ func TestFrozenResultsArePublished(t *testing.T) {
 		t.Fatal(err)
 	}
 	builds := 0
-	save := func(publish bool) {
+	season := func() store.KpopSeason {
 		t.Helper()
 		se, err := db.SeasonByID(ctx, id)
 		if err != nil {
 			t.Fatal(err)
 		}
+		return se
+	}
+	save := func(publish bool) {
+		t.Helper()
+		se := season()
 		if _, err := db.SaveSeasonSnapshot(ctx, se, publish, func(store.SeasonInputs) (store.KpopSeasonSnapshot, error) {
 			builds++
 			empty := json.RawMessage(`{}`)
@@ -323,23 +348,26 @@ func TestFrozenResultsArePublished(t *testing.T) {
 		}
 	}
 	save(false)
-	if err := db.SetSeasonStatus(ctx, id, "open"); err != nil {
+	if err := db.SetSeasonStatus(ctx, id, season().SchemaRev, "open"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.SeasonSnapshot(ctx, id); !errors.Is(err, board.ErrNotFound) {
 		t.Fatalf("an open season kept its frozen results: %v", err)
 	}
-	if err := db.SetSeasonStatus(ctx, id, "closed"); err != nil {
+	if err := db.SetSeasonStatus(ctx, id, season().SchemaRev, "closed"); err != nil {
 		t.Fatal(err)
 	}
 	save(false)
+	if err := db.UpdateSeasonSlides(ctx, id, season().SchemaRev, json.RawMessage(`{}`)); err == nil {
+		t.Fatal("frozen results changed")
+	}
 	save(true)
 	sn, err := db.SeasonSnapshot(ctx, id)
 	if err != nil || builds != 2 || string(sn.DetailsJSON) != `{"build": 2}` {
 		t.Fatalf("published %s after %d builds, %v", sn.DetailsJSON, builds, err)
 	}
-	if se, err := db.SeasonByID(ctx, id); err != nil || se.Status != "published" {
-		t.Fatalf("status %q, %v", se.Status, err)
+	if se := season(); se.Status != "published" {
+		t.Fatalf("status %q", se.Status)
 	}
 }
 

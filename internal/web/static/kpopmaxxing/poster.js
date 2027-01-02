@@ -205,7 +205,7 @@ export function renderPoster(canvas, plan, state = {}, assets = {}, crops = {}) 
   }
 }
 
-export function exportPosterWebP(plan, state = {}, assets = {}, crops = {}, maxSide = 4096) {
+export function exportPoster(plan, state = {}, assets = {}, crops = {}, maxSide = 4096) {
   return new Promise((resolve, reject) => {
     if (!plan?.canvas) {
       reject(new Error('Missing layout plan'));
@@ -225,13 +225,13 @@ export function exportPosterWebP(plan, state = {}, assets = {}, crops = {}, maxS
     const work = document.createElement('canvas');
     renderPoster(work, plan, state, assets, crops);
     ctx.drawImage(work, 0, 0, canvas.width, canvas.height);
-    canvas.toBlob(
-      (blob) => {
-        if (blob) resolve(blob);
-        else reject(new Error('WebP export failed'));
-      },
-      'image/webp',
-      0.9,
-    );
+    const done = (blob) => {
+      if (blob) resolve(blob);
+      else reject(new Error('Poster export failed'));
+    };
+    canvas.toBlob((blob) => {
+      if (blob?.type === 'image/webp') done(blob);
+      else canvas.toBlob(done, 'image/jpeg', 0.9); // Safari cannot write WebP and gives a huge PNG instead
+    }, 'image/webp', 0.9);
   });
 }

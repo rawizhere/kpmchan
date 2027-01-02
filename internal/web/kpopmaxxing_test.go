@@ -148,7 +148,7 @@ func TestSeasonPublication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := db.CreateSeason(ctx, store.KpopSeason{Slug: "test", Status: "closed", Schema: raw, SchemaRev: 7, MinFill: 0})
+	id, err := db.CreateSeason(ctx, store.KpopSeason{Slug: "test", Title: json.RawMessage(`{"en":"Test"}`), Status: "closed", Schema: raw, SchemaRev: 7, MinFill: 0})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func TestSeasonPublication(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, bad := range []string{"archived", "published"} {
-		if err := db.SetSeasonStatus(ctx, id, bad); err == nil {
+		if err := db.SetSeasonStatus(ctx, id, se.SchemaRev, bad); err == nil {
 			t.Fatalf("direct transition to %s", bad)
 		}
 	}
@@ -185,7 +185,7 @@ func TestSeasonPublication(t *testing.T) {
 	if _, err := awards.Save(ctx, db, cat, se, true); err == nil {
 		t.Fatal("published stale build")
 	}
-	if err := db.DeleteSeasonSnapshot(ctx, id); err == nil {
+	if err := db.DeleteSeasonSnapshot(ctx, id, se.SchemaRev+1); err == nil {
 		t.Fatal("removed public snapshot")
 	}
 	if epoch != db.SeasonEpoch() {
@@ -217,10 +217,10 @@ func TestSeasonPublication(t *testing.T) {
 			t.Fatal("cache miss")
 		}
 	}
-	if err := db.SetSeasonStatus(ctx, id, "archived"); err != nil {
+	if err := db.SetSeasonStatus(ctx, id, se.SchemaRev, "archived"); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.SetSeasonStatus(ctx, id, "closed"); err == nil {
+	if err := db.SetSeasonStatus(ctx, id, se.SchemaRev+1, "closed"); err == nil {
 		t.Fatal("reopened archive")
 	}
 	if s.kpopCache.get(se.Slug, "ru", db.SeasonEpoch()) != nil {

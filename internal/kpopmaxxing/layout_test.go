@@ -23,13 +23,12 @@ func TestClassic2026Layout(t *testing.T) {
 }
 
 func FuzzLayoutInvariants(f *testing.F) {
-	f.Add(uint8(1), uint8(1), uint8(1), uint8(0), uint8(0))
-	f.Add(uint8(4), uint8(16), uint8(5), uint8(1), uint8(2))
-	f.Add(uint8(12), uint8(39), uint8(9), uint8(3), uint8(5))
-	f.Add(uint8(4), uint8(16), uint8(9), uint8(129), uint8(2))
+	f.Add(uint8(12), uint8(39), uint8(9), uint8(3), uint8(5), uint8(0))
+	f.Add(uint8(4), uint8(16), uint8(9), uint8(129), uint8(2), uint8(0))
+	f.Add(uint8(4), uint8(16), uint8(1), uint8(129), uint8(2), uint8(3))
 	layoutKinds := []LayoutKind{LayoutCard, LayoutCovers, LayoutTracks, LayoutHero, LayoutWide, LayoutGroup}
 	answerTypes := []AnswerType{AnswerTypeArtist, AnswerTypeRelease, AnswerTypeIdol, AnswerTypeAgency, AnswerTypeText}
-	f.Fuzz(func(t *testing.T, nCats, nNoms, nSlots, kindSeed, typeSeed uint8) {
+	f.Fuzz(func(t *testing.T, nCats, nNoms, nSlots, kindSeed, typeSeed, size uint8) {
 		cats := int(nCats%12) + 1
 		totalNoms := int(nNoms%40) + 1
 		if totalNoms < cats {
@@ -41,7 +40,7 @@ func FuzzLayoutInvariants(f *testing.F) {
 			SeasonID: "fuzz",
 			Slug:     "fuzz",
 			Title:    LocalizedText{En: "Fuzz Poster"},
-			Layout:   LayoutConfig{Strategy: LayoutStrategyGridFlow, Width: 6000, Height: 3000},
+			Layout:   LayoutConfig{Strategy: LayoutStrategyGridFlow, Width: 6000 / (int(size%5) + 1), Height: 3000 / (int(size/5%3) + 1)},
 		}
 		if kindSeed >= 128 {
 			schema.Layout.Strategy = LayoutStrategyClassic2026
@@ -79,6 +78,17 @@ func FuzzLayoutInvariants(f *testing.F) {
 			t.Fatalf("BuildLayout: %v", err)
 		}
 		assertLayoutInvariants(t, plan)
+		drawn := make(map[string]bool)
+		for _, e := range plan.Elements {
+			drawn[e.ID] = true
+		}
+		for _, fields := range FillItems(schema) {
+			for _, field := range fields {
+				if !drawn[field] {
+					t.Fatalf("%s poster has no place for %q", plan.Strategy, field)
+				}
+			}
+		}
 	})
 }
 

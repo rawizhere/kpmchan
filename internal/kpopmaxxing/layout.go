@@ -172,6 +172,15 @@ func addCover(els *[]Element, key string, x, y, w, h, rad float64, artistPH, nam
 	}
 }
 
+// addAnswer draws a slot with the fields that its answer type has.
+func addAnswer(els *[]Element, n LocalizedNomination, key string, x, y, w, h, rad float64, artistPH, titlePH, notePH string, num int) {
+	if n.AnswerType == AnswerTypeRelease {
+		addCover(els, key, x, y, w, h, rad, artistPH, titlePH, num)
+	} else {
+		addPhoto(els, key, x, y, w, h, rad, n.Placeholder, notePH, num, n.HasNote, n.Narrow)
+	}
+}
+
 func localizedFillItems(s LocalizedSchema) [][]string {
 	items := [][]string{{"avatar-cap"}}
 	for _, cat := range s.Categories {
@@ -180,7 +189,8 @@ func localizedFillItems(s LocalizedSchema) [][]string {
 	return items
 }
 
-func addHeader(els *[]Element, s LocalizedSchema, canvasW, pad float64) {
+// addHeader fills the strip above top, which is 494 px on the 2026 poster. A lower strip gets a smaller header.
+func addHeader(els *[]Element, s LocalizedSchema, canvasW, pad, top float64) {
 	authorHead := s.Layout.AuthorHead.Resolve(s.Lang)
 	if authorHead == "" {
 		authorHead = "AUTHOR"
@@ -189,19 +199,17 @@ func addHeader(els *[]Element, s LocalizedSchema, canvasW, pad float64) {
 	if authorPH == "" {
 		authorPH = "@nick"
 	}
-	sx := canvasW - pad - 880
-	sy := 133.0
-	if sx < pad+400 {
-		sx = canvasW - pad - math.Min(880, canvasW*0.35)
-	}
-	stubW := canvasW - pad - sx
+	k := math.Min(1, top/494)
+	stubW := math.Min(880*k, (canvasW-2*pad)*0.4)
+	sx, sy, pic := canvasW-pad-stubW, 133*k, math.Min(280*k, stubW/2)
+	textW := stubW - pic - 100*k
 	*els = append(*els,
-		Element{ID: "title", Kind: "text", Rect: Rect{pad, pad, math.Max(100, sx-pad-80), 307}, Text: s.Title, Font: "title", Size: 213, Color: "fg", HAlign: "left", VAlign: "center", AccLast: true},
-		Element{ID: "avatar-bg", Kind: "box", Rect: Rect{sx, sy, stubW, 280}, Color: "card", Radius: uniformRad(47)},
-		Element{ID: "avatar-title", Kind: "text", Rect: Rect{sx + 60, sy + 40, math.Max(50, stubW-380), 50}, Text: authorHead, Font: "label", Size: 30, Color: "muted", HAlign: "left", VAlign: "center", RO: true},
-		Element{ID: "avatar-cap", Kind: "text", Rect: Rect{sx + 60, sy + 100, math.Max(50, stubW-380), 130}, Font: "head", Size: 73, Color: "fg", HAlign: "left", VAlign: "center", PH: authorPH, Wrap: true},
-		Element{ID: "avatar-line", Kind: "line", Rect: Rect{sx + stubW - 280, sy + 20, 0, 240}, Color: "bg"},
-		Element{ID: "avatar-img", Kind: "img", Rect: Rect{sx + stubW - 280, sy, 280, 280}, Radius: [4]float64{0, 47, 47, 0}},
+		Element{ID: "title", Kind: "text", Rect: Rect{pad, math.Min(pad, 120*k), sx - pad - 80*k, 307 * k}, Text: s.Title, Font: "title", Size: 213 * k, Color: "fg", HAlign: "left", VAlign: "center", AccLast: true},
+		Element{ID: "avatar-bg", Kind: "box", Rect: Rect{sx, sy, stubW, 280 * k}, Color: "card", Radius: uniformRad(47 * k)},
+		Element{ID: "avatar-title", Kind: "text", Rect: Rect{sx + 60*k, sy + 40*k, textW, 50 * k}, Text: authorHead, Font: "label", Size: 30 * k, Color: "muted", HAlign: "left", VAlign: "center", RO: true},
+		Element{ID: "avatar-cap", Kind: "text", Rect: Rect{sx + 60*k, sy + 100*k, textW, 130 * k}, Font: "head", Size: 73 * k, Color: "fg", HAlign: "left", VAlign: "center", PH: authorPH, Wrap: true},
+		Element{ID: "avatar-line", Kind: "line", Rect: Rect{sx + stubW - pic, sy + 20*k, 0, 240 * k}, Color: "bg"},
+		Element{ID: "avatar-img", Kind: "img", Rect: Rect{sx + stubW - pic, sy, pic, 280 * k}, Radius: [4]float64{0, 47 * k, 47 * k, 0}},
 	)
 }
 
@@ -286,7 +294,7 @@ func buildClassic2026(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error)
 	}
 
 	els := make([]Element, 0, 320)
-	addHeader(&els, s, posterW, pad)
+	addHeader(&els, s, posterW, pad, top)
 
 	cats := enabledCategories(s.Categories)
 	if len(cats) == 0 {
@@ -305,16 +313,13 @@ func buildClassic2026(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error)
 	var tracks *LocalizedNomination
 	for i := range first.Nominations {
 		n := first.Nominations[i]
-		switch n.LayoutKind {
-		case LayoutCovers:
+		switch release := n.AnswerType == AnswerTypeRelease; {
+		case release && n.LayoutKind == LayoutCovers:
 			covers = append(covers, n)
-		case LayoutTracks:
-			if tracks == nil {
-				cp := n
-				tracks = &cp
-			} else {
-				side = append(side, n)
-			}
+		case release && n.LayoutKind == LayoutTracks && tracks == nil:
+			tracks = &n
+		case n.SlotsCount > 1: // the side column has one slot for each nomination
+			return buildGridFlow(s, opts)
 		default:
 			side = append(side, n)
 		}
@@ -356,7 +361,7 @@ func buildClassic2026(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error)
 	if len(side) > 0 {
 		need = math.Max(need, float64(len(side))*240)
 	}
-	if bh < need {
+	if bh < need || posterW < lw+2*pad {
 		return buildGridFlow(s, opts)
 	}
 	if tracks != nil {
@@ -391,11 +396,7 @@ func buildClassic2026(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error)
 			x := pad + lw - sw
 			y := by + float64(j)*(sh+33)
 			els = append(els, Element{ID: n.Slug + "-title", Kind: "text", Rect: Rect{x, y, sw, 60}, Text: n.Title, Font: "head", Size: 37, Color: "fg", HAlign: "left", VAlign: "center"})
-			if n.AnswerType == AnswerTypeRelease {
-				addCover(&els, n.Slug, x, y+73, sw, sh-73, rad, artistPH, titlePH, 0)
-			} else {
-				addPhoto(&els, n.Slug, x, y+73, sw, sh-73, rad, n.Placeholder, notePH, 0, n.HasNote, n.Narrow)
-			}
+			addAnswer(&els, n, n.Slug, x, y+73, sw, sh-73, rad, artistPH, titlePH, notePH, 0)
 		}
 	}
 
@@ -413,7 +414,7 @@ func buildClassic2026(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error)
 		cw := (gw - float64(cols-1)*cg) / float64(cols)
 		rh := (gh - float64(rows-1)*rg) / float64(rows)
 		blocks, ok := packBlocks(rest, cols, rows)
-		if !ok {
+		if !ok || cw < 100 || rh < 240 { // a cell has 133 px of titles
 			return buildGridFlow(s, opts)
 		}
 		for b, cat := range rest {
@@ -437,12 +438,12 @@ func buildClassic2026(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error)
 				)
 				keys := localizedAnswerKeys(n)
 				if len(keys) == 1 {
-					addPhoto(&els, keys[0], x, y+133, w, h-133, rad, n.Placeholder, notePH, 0, n.HasNote, n.Narrow)
+					addAnswer(&els, n, keys[0], x, y+133, w, h-133, rad, artistPH, titlePH, notePH, 0)
 				} else {
 					sg := math.Min(cg, w/2/float64(len(keys)-1))
 					slotW := (w - float64(len(keys)-1)*sg) / float64(len(keys))
 					for i, k := range keys {
-						addPhoto(&els, k, x+float64(i)*(slotW+sg), y+133, slotW, h-133, rad, n.Placeholder, notePH, i+1, false, n.Narrow)
+						addAnswer(&els, n, k, x+float64(i)*(slotW+sg), y+133, slotW, h-133, rad, artistPH, titlePH, notePH, i+1)
 					}
 				}
 			}
@@ -626,7 +627,7 @@ func buildGridFlow(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error) {
 	}
 
 	els := make([]Element, 0, 128)
-	addHeader(&els, s, posterW, pad)
+	addHeader(&els, s, posterW, pad, headerTop)
 
 	type entry struct {
 		cat string
@@ -700,28 +701,16 @@ func buildGridFlow(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error) {
 				sx := x + float64(sc)*(sw+2)
 				sy := bodyY + float64(sr)*(sh+2)
 				key := fmt.Sprintf("%s-%d", n.Slug, i+1)
-				if n.AnswerType == AnswerTypeRelease {
-					addCover(&els, key, sx, sy, sw, sh, math.Min(rad, 8), artistPH, titlePH, i+1)
-				} else {
-					addPhoto(&els, key, sx, sy, sw, sh, math.Min(rad, 8), n.Placeholder, notePH, i+1, n.HasNote, n.Narrow)
-				}
+				addAnswer(&els, n, key, sx, sy, sw, sh, math.Min(rad, 8), artistPH, titlePH, notePH, i+1)
 			}
 		case slots == 1:
-			if n.AnswerType == AnswerTypeRelease {
-				addCover(&els, n.Slug, x, bodyY, cellW, bodyH, math.Min(rad, math.Min(cellW, bodyH)*0.1), artistPH, titlePH, 0)
-			} else {
-				addPhoto(&els, n.Slug, x, bodyY, cellW, bodyH, math.Min(rad, math.Min(cellW, bodyH)*0.1), n.Placeholder, notePH, 0, n.HasNote, n.Narrow)
-			}
+			addAnswer(&els, n, n.Slug, x, bodyY, cellW, bodyH, math.Min(rad, math.Min(cellW, bodyH)*0.1), artistPH, titlePH, notePH, 0)
 		default:
 			sw := math.Max(2, (cellW-float64(slots-1)*slotGap)/float64(slots))
 			for i := range slots {
 				sx := x + float64(i)*(sw+slotGap)
 				key := fmt.Sprintf("%s-%d", n.Slug, i+1)
-				if n.AnswerType == AnswerTypeRelease {
-					addCover(&els, key, sx, bodyY, sw, bodyH, math.Min(rad, math.Min(sw, bodyH)*0.1), artistPH, titlePH, i+1)
-				} else {
-					addPhoto(&els, key, sx, bodyY, sw, bodyH, math.Min(rad, math.Min(sw, bodyH)*0.1), n.Placeholder, notePH, i+1, n.HasNote, n.Narrow)
-				}
+				addAnswer(&els, n, key, sx, bodyY, sw, bodyH, math.Min(rad, math.Min(sw, bodyH)*0.1), artistPH, titlePH, notePH, i+1)
 			}
 		}
 	}

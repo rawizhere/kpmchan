@@ -134,6 +134,7 @@ async function initWrapped() {
       const ratio = i < index ? 1 : i === index ? Math.min(1, localMS / durationMS) : 0;
       fill.style.setProperty('--progress', String(ratio));
     });
+    syncAnimations(localMS);
   }
 
   function updatePlayLabel() {
@@ -198,6 +199,15 @@ async function initWrapped() {
       ],
       { duration: 360, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' },
     );
+    syncAnimations(slideOffset(elapsedMS).localMS);
+  }
+
+  // The reveals follow the time of the player, so that they pause and seek with it and do not run ahead of the sound.
+  function syncAnimations(localMS) {
+    for (const animation of host.getAnimations?.({ subtree: true }) || []) {
+      if (animation.playState !== 'paused') animation.pause();
+      animation.currentTime = localMS;
+    }
   }
 
   function syncAudioPlayback() {

@@ -1,4 +1,4 @@
-import { exportPosterWebP, loadImage } from './poster.js';
+import { exportPoster, loadImage } from './poster.js';
 
 const root = document.getElementById('kpop-posters');
 const button = root?.querySelector('button');
@@ -28,9 +28,9 @@ async function renderOne(ballot, plans) {
     if (img) assets[`${slot}-img`] = img;
   }));
   const state = { ...ballot.state.texts, theme: ballot.state.theme };
-  const blob = await exportPosterWebP(plans[ballot.layout], state, assets, ballot.state.slots);
+  const blob = await exportPoster(plans[ballot.layout], state, assets, ballot.state.slots);
   const body = new FormData();
-  body.append('poster', blob, 'poster.webp');
+  body.append('poster', blob, 'poster');
   body.append('version', String(ballot.version));
   await upload(ballot.upload, body);
 }

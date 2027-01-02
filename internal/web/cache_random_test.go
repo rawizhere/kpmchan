@@ -812,9 +812,10 @@ func (w *cacheWriter) kinds() map[string]func(context.Context) error {
 				return err
 			}
 			se.SchemaRev++
-			if err := db.SetSeasonStatus(ctx, id, "closed"); err != nil {
+			if err := db.SetSeasonStatus(ctx, id, se.SchemaRev, "closed"); err != nil {
 				return err
 			}
+			se.SchemaRev++
 			if _, err := db.SaveSeasonSnapshot(ctx, se, false, func(store.SeasonInputs) (store.KpopSeasonSnapshot, error) {
 				return store.KpopSeasonSnapshot{
 					SeasonID:     id,
@@ -828,7 +829,7 @@ func (w *cacheWriter) kinds() map[string]func(context.Context) error {
 			}); err != nil {
 				return err
 			}
-			return db.DeleteSeasonSnapshot(ctx, id)
+			return db.DeleteSeasonSnapshot(ctx, id, se.SchemaRev+1)
 		},
 	}
 }
