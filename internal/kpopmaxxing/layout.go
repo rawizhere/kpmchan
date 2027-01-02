@@ -47,8 +47,65 @@ type LayoutOptions struct {
 type LayoutPlan struct {
 	Strategy  LayoutStrategy `json:"strategy"`
 	Canvas    Canvas         `json:"canvas"`
+	Themes    []Theme        `json:"themes,omitempty"`
 	Elements  []Element      `json:"elements"`
 	FillItems [][]string     `json:"fillItems"`
+}
+
+func planThemes(src []LocalizedTheme) []Theme {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]Theme, len(src))
+	for i, t := range src {
+		out[i] = Theme{
+			Slug:   t.Slug,
+			Name:   LocalizedText{En: t.Name},
+			BG:     t.BG,
+			BG2:    t.BG2,
+			Card:   t.Card,
+			Card2:  t.Card2,
+			FG:     t.FG,
+			Muted:  t.Muted,
+			Acc:    t.Acc,
+			Acc2:   t.Acc2,
+			Border: t.Border,
+			Shade:  t.Shade,
+			Light:  t.Light,
+		}
+	}
+	return out
+}
+
+func localizedAnswerKeys(n LocalizedNomination) []string {
+	count := max(n.SlotsCount, 1)
+	if count == 1 {
+		return []string{n.Slug}
+	}
+	keys := make([]string, count)
+	for i := range count {
+		keys[i] = fmt.Sprintf("%s-%d", n.Slug, i+1)
+	}
+	return keys
+}
+
+func enabledCategories(cats []LocalizedCategory) []LocalizedCategory {
+	out := make([]LocalizedCategory, 0, len(cats))
+	for _, cat := range cats {
+		noms := make([]LocalizedNomination, 0, len(cat.Nominations))
+		for _, n := range cat.Nominations {
+			if n.Enabled {
+				noms = append(noms, n)
+			}
+		}
+		if len(noms) == 0 {
+			continue
+		}
+		cp := cat
+		cp.Nominations = noms
+		out = append(out, cp)
+	}
+	return out
 }
 
 // BuildLayout computes poster geometry using either classic_2026 or grid_flow.
@@ -254,8 +311,19 @@ func buildClassic2026(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error)
 	els := make([]Element, 0, 320)
 	addHeader(&els, s, posterW, pad)
 
-	relIdx := releasesCategoryIndex(s.Categories)
-	first := s.Categories[relIdx]
+	cats := enabledCategories(s.Categories)
+	if len(cats) == 0 {
+		return LayoutPlan{
+			Strategy:  LayoutStrategyClassic2026,
+			Canvas:    Canvas{Width: posterW, Height: posterH},
+			Themes:    planThemes(s.Themes),
+			Elements:  els,
+			FillItems: localizedFillItems(s),
+		}, nil
+	}
+
+	relIdx := releasesCategoryIndex(cats)
+	first := cats[relIdx]
 	var covers, side []LocalizedNomination
 	var tracks *LocalizedNomination
 	for i := range first.Nominations {
@@ -281,15 +349,20 @@ func buildClassic2026(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error)
 		)
 	}
 	for j, n := range covers {
-		cnt := max(n.SlotsCount, 1)
+		keys := localizedAnswerKeys(n)
+		cnt := len(keys)
 		gap := 0.0
 		if cnt > 1 {
 			gap = (lw - float64(cnt)*coverSize) / float64(cnt-1)
 		}
 		y := top + float64(j)*477
 		lineHead(n, pad, y, lw)
-		for i := range cnt {
-			addCover(&els, fmt.Sprintf("%s-%d", n.Slug, i+1), pad+float64(i)*(coverSize+gap), y+80, coverSize, coverSize, rad, artistPH, titlePH, i+1)
+		for i, k := range keys {
+			num := 0
+			if cnt > 1 {
+				num = i + 1
+			}
+			addCover(&els, k, pad+float64(i)*(coverSize+gap), y+80, coverSize, coverSize, rad, artistPH, titlePH, num)
 		}
 	}
 	by := top + float64(len(covers))*477
@@ -300,16 +373,16 @@ func buildClassic2026(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error)
 	}
 	if tracks != nil {
 		lineHead(*tracks, pad, by, tw)
-		cnt := max(tracks.SlotsCount, 1)
+		keys := localizedAnswerKeys(*tracks)
+		cnt := len(keys)
 		tRows := (cnt + 1) / 2
 		rh := (bh - 80 - float64(max(tRows-1, 0))*20) / float64(max(tRows, 1))
 		cw := (tw - 33) / 2
-		for i := range cnt {
+		for i, k := range keys {
 			col := i / tRows
 			row := i % tRows
 			x := pad + float64(col)*(cw+33)
 			y := by + 80 + float64(row)*(rh+20)
-			k := fmt.Sprintf("%s-%d", tracks.Slug, i+1)
 			nw := 70.0
 			ix := x + nw
 			tx := ix + rh + 30
@@ -337,8 +410,8 @@ func buildClassic2026(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error)
 		}
 	}
 
-	rest := make([]LocalizedCategory, 0, len(s.Categories)-1)
-	for i, cat := range s.Categories {
+	rest := make([]LocalizedCategory, 0, len(cats)-1)
+	for i, cat := range cats {
 		if i != relIdx {
 			rest = append(rest, cat)
 		}
@@ -373,13 +446,13 @@ func buildClassic2026(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error)
 					Element{ID: n.Slug + "-cat", Kind: "text", Rect: Rect{x, y, w, 36}, Text: cat.Name, Font: "label", Size: 27, Color: "acc", HAlign: "left", VAlign: "center", RO: true},
 					Element{ID: n.Slug + "-title", Kind: "text", Rect: Rect{x, y + 36, w, 84}, Text: n.Title, Font: "head", Size: titleSize, Color: "fg", HAlign: "left", VAlign: "bottom", Wrap: true},
 				)
-				k := max(n.SlotsCount, 1)
-				if k == 1 {
-					addPhoto(&els, n.Slug, x, y+133, w, h-133, rad, n.Placeholder, notePH, 0, n.HasNote, n.Narrow)
+				keys := localizedAnswerKeys(n)
+				if len(keys) == 1 {
+					addPhoto(&els, keys[0], x, y+133, w, h-133, rad, n.Placeholder, notePH, 0, n.HasNote, n.Narrow)
 				} else {
-					slotW := (w - float64(k-1)*cg) / float64(k)
-					for i := range k {
-						addPhoto(&els, fmt.Sprintf("%s-%d", n.Slug, i+1), x+float64(i)*(slotW+cg), y+133, slotW, h-133, rad, n.Placeholder, notePH, i+1, false, n.Narrow)
+					slotW := (w - float64(len(keys)-1)*cg) / float64(len(keys))
+					for i, k := range keys {
+						addPhoto(&els, k, x+float64(i)*(slotW+cg), y+133, slotW, h-133, rad, n.Placeholder, notePH, i+1, false, n.Narrow)
 					}
 				}
 			}
@@ -389,6 +462,7 @@ func buildClassic2026(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error)
 	return LayoutPlan{
 		Strategy:  LayoutStrategyClassic2026,
 		Canvas:    Canvas{Width: posterW, Height: posterH},
+		Themes:    planThemes(s.Themes),
 		Elements:  els,
 		FillItems: localizedFillItems(s),
 	}, nil
@@ -574,6 +648,7 @@ func buildGridFlow(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error) {
 		return LayoutPlan{
 			Strategy:  LayoutStrategyGridFlow,
 			Canvas:    Canvas{Width: posterW, Height: posterH},
+			Themes:    planThemes(s.Themes),
 			Elements:  els,
 			FillItems: localizedFillItems(s),
 		}, nil
@@ -660,6 +735,7 @@ func buildGridFlow(s LocalizedSchema, opts LayoutOptions) (LayoutPlan, error) {
 	return LayoutPlan{
 		Strategy:  LayoutStrategyGridFlow,
 		Canvas:    Canvas{Width: posterW, Height: posterH},
+		Themes:    planThemes(s.Themes),
 		Elements:  els,
 		FillItems: localizedFillItems(s),
 	}, nil

@@ -502,7 +502,7 @@ func TestSettingsPage(t *testing.T) {
 	if p := visitor.form("/staff/settings", "live", "1"); p.status != http.StatusForbidden {
 		t.Errorf("a visitor changed settings: %d", p.status)
 	}
-	forms := admin.get("/staff/settings").body + admin.get("/staff/releases").body
+	forms := admin.get("/staff/settings").body + admin.get("/staff/releases").body + admin.get("/staff/kpopmaxxing").body
 	siteFields := admin.settingsFields("/staff/settings")
 	calendarFields := admin.settingsFields("/staff/releases")
 	raw, _ := json.Marshal(board.DefaultSettings())

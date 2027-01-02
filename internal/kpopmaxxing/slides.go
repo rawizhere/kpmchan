@@ -267,17 +267,20 @@ func slidePayloadAndSpoilers(spec SlideSpec, preset string, w WrappedResult, nom
 		payload["items"] = w.Generations
 	case PresetFans:
 		type fanItem struct {
-			Nick  string `json:"nick"`
-			Fav   string `json:"fav"`
-			Count int    `json:"count"`
-			Image string `json:"img,omitempty"`
+			Name   string `json:"name"`
+			Points int    `json:"points"`
+			Sub    string `json:"sub,omitempty"`
+			Nick   string `json:"nick"`
+			Fav    string `json:"fav"`
+			Count  int    `json:"count"`
+			Image  string `json:"img,omitempty"`
 		}
 		fans := make([]fanItem, 0, len(w.People))
 		for nick, p := range w.People {
 			if p.Fav == "" || p.FavN <= 0 {
 				continue
 			}
-			fans = append(fans, fanItem{Nick: nick, Fav: p.Fav, Count: p.FavN, Image: p.Image})
+			fans = append(fans, fanItem{Name: nick, Points: p.FavN, Sub: p.Fav, Nick: nick, Fav: p.Fav, Count: p.FavN, Image: p.Image})
 		}
 		slices.SortFunc(fans, func(a, b fanItem) int {
 			if a.Count != b.Count {
@@ -291,6 +294,9 @@ func slidePayloadAndSpoilers(spec SlideSpec, preset string, w WrappedResult, nom
 		payload["items"] = fans
 	case PresetCarry:
 		type carryItem struct {
+			Name    string `json:"name"`
+			Points  int    `json:"points"`
+			Sub     string `json:"sub,omitempty"`
 			Nick    string `json:"nick"`
 			Unique  int    `json:"unique"`
 			Answers int    `json:"answers"`
@@ -306,7 +312,7 @@ func slidePayloadAndSpoilers(spec SlideSpec, preset string, w WrappedResult, nom
 			if len(p.Own) > 0 {
 				sample = p.Own[0].Label
 			}
-			carries = append(carries, carryItem{Nick: nick, Unique: len(p.Own), Answers: p.Answers, Sample: sample, Image: p.Image})
+			carries = append(carries, carryItem{Name: nick, Points: len(p.Own), Sub: sample, Nick: nick, Unique: len(p.Own), Answers: p.Answers, Sample: sample, Image: p.Image})
 		}
 		slices.SortFunc(carries, func(a, b carryItem) int {
 			if a.Unique != b.Unique {

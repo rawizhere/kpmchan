@@ -14,15 +14,21 @@ import (
 )
 
 const (
-	maxEnrichBatch      = 50
-	maxMediaDownloads   = 4
-	defaultMissBackoff  = 6 * time.Hour
-	defaultEnrichWait   = 250 * time.Millisecond
-	defaultSyncInterval = 24 * time.Hour
-	defaultThumbBase    = "https://i.ytimg.com/vi"
-	defaultThumbTimeout = 10 * time.Second
-	maxThumbBytes       = 5 << 20
+	maxEnrichBatch       = 50
+	maxEnrichRetries     = 3
+	maxMediaDownloads    = 4
+	defaultMissBackoff   = 6 * time.Hour
+	defaultEnrichWait    = 250 * time.Millisecond
+	defaultSyncInterval  = 24 * time.Hour
+	defaultPlaysInterval = 24 * time.Hour
+	defaultThumbBase     = "https://i.ytimg.com/vi"
+	defaultThumbTimeout  = 10 * time.Second
+	maxThumbBytes        = 5 << 20
 )
+
+type unenrichedLister interface {
+	ListUnenrichedArtistIDs(ctx context.Context, limit int) ([]int64, error)
+}
 
 type ServiceOptions struct {
 	Wikidata     *WikidataClient
@@ -38,6 +44,7 @@ type ServiceOptions struct {
 	SyncInterval time.Duration
 	Enabled      func() bool
 	SyncHours    func() int
+	PlaysHours   func() int
 	Now          func() time.Time
 }
 
@@ -60,12 +67,15 @@ type Service struct {
 	syncInterval time.Duration
 	enabled      func() bool
 	syncHours    func() int
+	playsHours   func() int
 	now          func() time.Time
 
 	mediaSem *semaphore.Weighted
 
 	mu      sync.Mutex
 	pending map[int64]struct{}
+	forced  map[int64]struct{}
+	retries map[int64]int
 	misses  map[int64]time.Time
 	wake    chan struct{}
 }
@@ -117,9 +127,12 @@ func NewService(store Store, covers CoverStore, opts ServiceOptions) *Service {
 		syncInterval: opts.SyncInterval,
 		enabled:      opts.Enabled,
 		syncHours:    opts.SyncHours,
+		playsHours:   opts.PlaysHours,
 		now:          opts.Now,
 		mediaSem:     semaphore.NewWeighted(maxMediaDownloads),
 		pending:      make(map[int64]struct{}),
+		forced:       make(map[int64]struct{}),
+		retries:      make(map[int64]int),
 		misses:       make(map[int64]time.Time),
 		wake:         make(chan struct{}, 1),
 	}
@@ -172,14 +185,34 @@ func (s *Service) EnrichArtist(artistID int64) bool {
 	return true
 }
 
+// ForceEnrichArtist enqueues an artist ID for enrichment regardless of Enabled() or miss backoff.
+func (s *Service) ForceEnrichArtist(artistID int64) bool {
+	if artistID <= 0 {
+		return false
+	}
+	s.mu.Lock()
+	delete(s.misses, artistID)
+	delete(s.retries, artistID)
+	s.pending[artistID] = struct{}{}
+	s.forced[artistID] = struct{}{}
+	s.mu.Unlock()
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+	return true
+}
+
 // DrainEnrichBatch pops up to maxEnrichBatch queued IDs and enriches them in one Wikidata query.
 func (s *Service) DrainEnrichBatch(ctx context.Context) ([]EnrichResult, error) {
-	ids := s.popPending(maxEnrichBatch)
+	onlyForced := s.enabled != nil && !s.enabled()
+	ids := s.popPending(maxEnrichBatch, onlyForced)
 	if len(ids) == 0 {
 		return nil, nil
 	}
 	artists, err := s.store.GetArtistsByIDs(ctx, ids)
 	if err != nil {
+		s.requeueFailed(ids)
 		return nil, err
 	}
 	byID := make(map[int64]Artist, len(artists))
@@ -207,8 +240,13 @@ func (s *Service) DrainEnrichBatch(ctx context.Context) ([]EnrichResult, error) 
 			if !found {
 				if mbErr == nil {
 					s.markMiss(id)
+				} else {
+					s.requeueFailed([]int64{id})
 				}
 				continue
+			}
+			if mbRes.Generation == 0 && mbRes.DebutDate != "" {
+				mbRes.Generation = Generation(mbRes.DebutDate)
 			}
 			if mbRes.WikidataID != "" {
 				mbFallback[id] = mbRes
@@ -227,12 +265,18 @@ func (s *Service) DrainEnrichBatch(ctx context.Context) ([]EnrichResult, error) 
 	if len(qids) > 0 {
 		fetched, err := s.wikidata.FetchArtists(ctx, qids)
 		if err != nil {
+			var failed []int64
 			for qid, id := range qidToID {
 				if mbRes, ok := mbFallback[id]; ok {
 					toSave = append(toSave, mbRes)
 					results = append(results, mbRes)
 					delete(qidToID, qid)
+				} else {
+					failed = append(failed, id)
 				}
+			}
+			if len(failed) > 0 {
+				s.requeueFailed(failed)
 			}
 			if len(toSave) > 0 {
 				_ = s.store.SaveEnrichResults(ctx, toSave)
@@ -254,6 +298,7 @@ func (s *Service) DrainEnrichBatch(ctx context.Context) ([]EnrichResult, error) 
 				NameKO:        wa.NameKO,
 				DebutDate:     wa.DebutDate,
 				DisbandedDate: wa.DisbandedDate,
+				CompanyRaw:    wa.RecordLabel,
 				Fandom:        wa.Fandom,
 				WikidataID:    wa.QID,
 				MusicBrainzID: wa.MusicBrainzID,
@@ -274,6 +319,12 @@ func (s *Service) DrainEnrichBatch(ctx context.Context) ([]EnrichResult, error) 
 				if res.DisbandedDate == "" {
 					res.DisbandedDate = mbRes.DisbandedDate
 				}
+				if res.CompanyRaw == "" {
+					res.CompanyRaw = mbRes.CompanyRaw
+				}
+			}
+			if res.Generation == 0 && res.DebutDate != "" {
+				res.Generation = Generation(res.DebutDate)
 			}
 			toSave = append(toSave, res)
 			results = append(results, res)
@@ -291,12 +342,18 @@ func (s *Service) DrainEnrichBatch(ctx context.Context) ([]EnrichResult, error) 
 	}
 	if len(toSave) > 0 {
 		if err := s.store.SaveEnrichResults(ctx, toSave); err != nil {
+			failed := make([]int64, 0, len(toSave))
+			for _, res := range toSave {
+				failed = append(failed, res.ArtistID)
+			}
+			s.requeueFailed(failed)
 			return results, err
 		}
 		if err := s.Reload(ctx); err != nil {
 			return results, err
 		}
 	}
+	s.clearRetries(ids)
 	return results, nil
 }
 
@@ -343,16 +400,31 @@ func (s *Service) hasPending() bool {
 	return n > 0
 }
 
-func (s *Service) popPending(limit int) []int64 {
+func (s *Service) hasForced() bool {
+	s.mu.Lock()
+	n := len(s.forced)
+	s.mu.Unlock()
+	return n > 0
+}
+
+func (s *Service) popPending(limit int, onlyForced bool) []int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.pending) == 0 {
 		return nil
 	}
-	ids := make([]int64, 0, min(len(s.pending), limit))
-	for id := range s.pending {
+	src := s.pending
+	if onlyForced {
+		if len(s.forced) == 0 {
+			return nil
+		}
+		src = s.forced
+	}
+	ids := make([]int64, 0, min(len(src), limit))
+	for id := range src {
 		ids = append(ids, id)
 		delete(s.pending, id)
+		delete(s.forced, id)
 		if len(ids) >= limit {
 			break
 		}
@@ -360,10 +432,53 @@ func (s *Service) popPending(limit int) []int64 {
 	return ids
 }
 
+func (s *Service) requeueFailed(ids []int64) {
+	now := s.now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, id := range ids {
+		s.retries[id]++
+		if s.retries[id] > maxEnrichRetries {
+			delete(s.retries, id)
+			s.misses[id] = now.Add(s.missBackoff)
+			continue
+		}
+		s.pending[id] = struct{}{}
+	}
+}
+
+func (s *Service) clearRetries(ids []int64) {
+	s.mu.Lock()
+	for _, id := range ids {
+		if _, stillPending := s.pending[id]; !stillPending {
+			delete(s.retries, id)
+		}
+	}
+	s.mu.Unlock()
+}
+
 func (s *Service) markMiss(id int64) {
 	s.mu.Lock()
+	delete(s.retries, id)
 	s.misses[id] = s.now().Add(s.missBackoff)
 	s.mu.Unlock()
+}
+
+func (s *Service) seedUnenriched(ctx context.Context) {
+	lister, ok := s.store.(unenrichedLister)
+	if !ok || s.store == nil {
+		return
+	}
+	ids, err := lister.ListUnenrichedArtistIDs(ctx, maxEnrichBatch)
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.WarnContext(ctx, "kpop: list unenriched artists failed", "err", err)
+		}
+		return
+	}
+	for _, id := range ids {
+		s.EnrichArtist(id)
+	}
 }
 
 // DownloadYouTubeThumb fetches maxresdefault.jpg, falls back to hqdefault.jpg, and saves via CoverStore.
@@ -415,14 +530,117 @@ func (s *Service) currentSyncInterval() time.Duration {
 	return s.syncInterval
 }
 
-// Run runs the coalesced enrichment loop and periodic catalog reload until ctx is cancelled.
+func (s *Service) currentPlaysInterval() time.Duration {
+	if s.playsHours != nil {
+		if h := s.playsHours(); h > 0 {
+			return time.Duration(h) * time.Hour
+		}
+	}
+	return defaultPlaysInterval
+}
+
+func (s *Service) syncCatalog(ctx context.Context) {
+	started := s.now()
+	s.seedUnenriched(ctx)
+	items := 0
+	var runErr error
+	for s.hasPending() {
+		if ctx.Err() != nil {
+			return
+		}
+		if s.enabled != nil && !s.enabled() && !s.hasForced() {
+			break
+		}
+		res, err := s.DrainEnrichBatch(ctx)
+		items += len(res)
+		if err != nil {
+			runErr = err
+			if ctx.Err() == nil {
+				slog.WarnContext(ctx, "kpop: enrich batch failed", "err", err)
+			}
+			break
+		}
+	}
+	if err := s.Reload(ctx); err != nil {
+		if runErr == nil {
+			runErr = err
+		}
+		if ctx.Err() == nil {
+			slog.WarnContext(ctx, "kpop: catalog reload failed", "err", err)
+		}
+	}
+	if s.store != nil {
+		fin := s.now()
+		status, errStr := "ok", ""
+		if runErr != nil {
+			status, errStr = "error", runErr.Error()
+		}
+		_ = s.store.RecordSyncRun(ctx, SyncRun{
+			Source:     "kpop_catalog",
+			StartedAt:  started,
+			FinishedAt: &fin,
+			Status:     status,
+			Items:      items,
+			Error:      errStr,
+		})
+	}
+}
+
+// RefreshPlays polls configured PlaysProviders and records a kpop_plays sync run.
+func (s *Service) RefreshPlays(ctx context.Context) (int, error) {
+	if len(s.plays) == 0 {
+		return 0, nil
+	}
+	started := s.now()
+	total := 0
+	var errs []error
+	for _, p := range s.plays {
+		if p == nil {
+			continue
+		}
+		rows, err := p.FetchChart(ctx)
+		if err != nil {
+			errs = append(errs, err)
+			if ctx.Err() == nil {
+				slog.WarnContext(ctx, "kpop: plays provider failed", "provider", p.Name(), "err", err)
+			}
+			continue
+		}
+		total += len(rows)
+	}
+	runErr := errors.Join(errs...)
+	if s.store != nil {
+		fin := s.now()
+		status, errStr := "ok", ""
+		if runErr != nil {
+			status, errStr = "error", runErr.Error()
+		}
+		_ = s.store.RecordSyncRun(ctx, SyncRun{
+			Source:     "kpop_plays",
+			StartedAt:  started,
+			FinishedAt: &fin,
+			Status:     status,
+			Items:      total,
+			Error:      errStr,
+		})
+	}
+	return total, runErr
+}
+
+// Run runs the coalesced enrichment loop, periodic catalog sync, and plays refresh until ctx is cancelled.
 func (s *Service) Run(ctx context.Context) {
 	if err := s.Reload(ctx); err != nil && ctx.Err() == nil {
 		slog.WarnContext(ctx, "kpop: initial catalog load failed", "err", err)
 	}
-	interval := s.currentSyncInterval()
-	syncTicker := time.NewTicker(interval)
+	if s.enabled == nil || s.enabled() {
+		s.seedUnenriched(ctx)
+	}
+	syncInterval := s.currentSyncInterval()
+	syncTicker := time.NewTicker(syncInterval)
 	defer syncTicker.Stop()
+	playsInterval := s.currentPlaysInterval()
+	playsTicker := time.NewTicker(playsInterval)
+	defer playsTicker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -435,14 +653,14 @@ func (s *Service) Run(ctx context.Context) {
 				return
 			case <-timer.C:
 			}
-			if s.enabled != nil && !s.enabled() {
+			if s.enabled != nil && !s.enabled() && !s.hasForced() {
 				continue
 			}
 			for s.hasPending() {
 				if ctx.Err() != nil {
 					return
 				}
-				if s.enabled != nil && !s.enabled() {
+				if s.enabled != nil && !s.enabled() && !s.hasForced() {
 					break
 				}
 				if _, err := s.DrainEnrichBatch(ctx); err != nil {
@@ -453,15 +671,24 @@ func (s *Service) Run(ctx context.Context) {
 				}
 			}
 		case <-syncTicker.C:
-			if next := s.currentSyncInterval(); next != interval {
-				interval = next
-				syncTicker.Reset(interval)
+			if next := s.currentSyncInterval(); next != syncInterval {
+				syncInterval = next
+				syncTicker.Reset(syncInterval)
 			}
 			if s.enabled != nil && !s.enabled() {
 				continue
 			}
-			if err := s.Reload(ctx); err != nil && ctx.Err() == nil {
-				slog.WarnContext(ctx, "kpop: catalog reload failed", "err", err)
+			s.syncCatalog(ctx)
+		case <-playsTicker.C:
+			if next := s.currentPlaysInterval(); next != playsInterval {
+				playsInterval = next
+				playsTicker.Reset(playsInterval)
+			}
+			if s.enabled != nil && !s.enabled() {
+				continue
+			}
+			if len(s.plays) > 0 {
+				_, _ = s.RefreshPlays(ctx)
 			}
 		}
 	}

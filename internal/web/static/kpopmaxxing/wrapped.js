@@ -101,20 +101,15 @@ async function initWrapped() {
   const durations = slides.map((s) => Math.max(1000, Number(s.duration_ms) || 6500));
   const totalMS = durations.reduce((acc, d) => acc + d, 0) + Math.max(0, Number(deck.tail_sec) || 0) * 1000;
 
-  let progressBar = stage.querySelector('.kpm-progress');
-  if (!progressBar) {
-    progressBar = document.createElement('div');
-    progressBar.className = 'kpm-progress';
-    stage.append(progressBar);
-  }
+  stage.replaceChildren();
+  const progressBar = document.createElement('div');
+  progressBar.className = 'kpm-progress';
+  stage.append(progressBar);
   const progressFills = buildProgressBar(progressBar, slides.length);
 
-  let host = stage.querySelector('.kpm-slide-host');
-  if (!host) {
-    host = document.createElement('div');
-    host.className = 'kpm-slide-host';
-    stage.append(host);
-  }
+  const host = document.createElement('div');
+  host.className = 'kpm-slide-host';
+  stage.append(host);
 
   let audio = null;
   if (deck.music?.audio_url) {
@@ -133,6 +128,7 @@ async function initWrapped() {
   let currentIndex = -1;
   let elapsedMS = 0;
   let playing = true;
+  let manualCapture = false;
   let rafId = 0;
   let lastFrameTS = 0;
   let renderToken = 0;
@@ -221,6 +217,15 @@ async function initWrapped() {
     );
   }
 
+  function syncAudioPlayback() {
+    if (!audio) return;
+    if (playing && !manualCapture) {
+      audio.play?.().catch(() => {});
+    } else {
+      audio.pause();
+    }
+  }
+
   function seek(ms) {
     elapsedMS = Math.max(0, Math.min(totalMS, ms));
     const { index, localMS, durationMS } = slideOffset(elapsedMS);
@@ -236,9 +241,21 @@ async function initWrapped() {
     let target = 0;
     for (let i = 0; i < clamped; i += 1) target += durations[i];
     seek(target);
+    syncAudioPlayback();
   }
 
   function step(deltaMS) {
+    // Stop live rAF once manual capture takes over so frame timing never drifts.
+    if (!manualCapture) {
+      manualCapture = true;
+      playing = false;
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      audio?.pause();
+      updatePlayLabel();
+    }
     seek(elapsedMS + Math.max(0, deltaMS));
     return state();
   }
@@ -249,6 +266,10 @@ async function initWrapped() {
   }
 
   function tick(ts) {
+    if (manualCapture) {
+      rafId = 0;
+      return;
+    }
     if (!lastFrameTS) lastFrameTS = ts;
     const dt = ts - lastFrameTS;
     lastFrameTS = ts;
@@ -269,12 +290,12 @@ async function initWrapped() {
   function togglePlay() {
     playing = !playing;
     if (playing) {
+      manualCapture = false;
       if (elapsedMS >= totalMS) seek(0);
       lastFrameTS = 0;
-      audio?.play?.().catch(() => {});
-    } else {
-      audio?.pause();
+      if (!rafId) rafId = requestAnimationFrame(tick);
     }
+    syncAudioPlayback();
     updatePlayLabel();
   }
 

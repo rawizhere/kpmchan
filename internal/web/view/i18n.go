@@ -481,6 +481,12 @@ var ruStrings = map[string]string{
 	"No active room is open.":                       "Нет открытых комнат.",
 	"Only published seasons can queue winning MVs.": "Добавить клипы-победители можно только для опубликованного сезона.",
 	"No winning MVs could be queued.":               "Не удалось добавить клипы-победители.",
+	"Only image files are allowed.":                 "Разрешены только изображения.",
+	"Only audio files are allowed.":                 "Разрешены только аудиофайлы.",
+	"Previous":                                      "Назад",
+	"Play":                                          "Играть",
+	"Next":                                          "Далее",
+	"Season slug must be 1-32 lowercase letters, digits, or hyphens.":       "Код сезона: от 1 до 32 строчных латинских букв, цифр или дефисов.",
 	"This ballot was modified elsewhere. Reload to get the latest version.": "Эта анкета была изменена в другом месте. Обновите страницу, чтобы загрузить актуальную версию.",
 }
 
@@ -847,5 +853,11 @@ var koStrings = map[string]string{
 	"No active room is open.":                       "열려 있는 활성 룸이 없습니다.",
 	"Only published seasons can queue winning MVs.": "공개된 시즌만 수상 뮤직비디오를 추가할 수 있습니다.",
 	"No winning MVs could be queued.":               "수상 뮤직비디오를 추가할 수 없습니다.",
+	"Only image files are allowed.":                 "이미지 파일만 허용됩니다.",
+	"Only audio files are allowed.":                 "오디오 파일만 허용됩니다.",
+	"Previous":                                      "이전",
+	"Play":                                          "재생",
+	"Next":                                          "다음",
+	"Season slug must be 1-32 lowercase letters, digits, or hyphens.":       "시즌 슬러그는 영문 소문자, 숫자, 하이픈 1~32자여야 합니다.",
 	"This ballot was modified elsewhere. Reload to get the latest version.": "이 투표는 다른 곳에서 수정되었습니다. 최신 버전을 불러오려면 새로고침하세요.",
 }

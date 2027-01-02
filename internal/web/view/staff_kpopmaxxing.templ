@@ -111,6 +111,7 @@ templ StaffKpopSeasons(p Page, seasons []store.KpopSeason, message string) {
 				Min fill (%)
 				<input type="number" name="min_fill" value="85" min="0" max="100"/>
 			</label>
+			@check("avatar_open_until_publish", "Allow avatar edits until publish", true)
 			<button type="submit">Create season</button>
 		</form>
 		<section class="narrow">
@@ -128,7 +129,9 @@ templ StaffKpopSeasons(p Page, seasons []store.KpopSeason, message string) {
 							<form method="post" action={ templ.SafeURL("/staff/kpopmaxxing/seasons/" + s.Slug + "/status") }>
 								<select name="status">
 									for _, st := range []string{"draft", "open", "closed", "published", "archived"} {
-										<option value={ st } selected?={ s.Status == st }>{ st }</option>
+										if st != "published" || s.Status == "published" {
+											<option value={ st } selected?={ s.Status == st }>{ st }</option>
+										}
 									}
 								</select>
 								<button type="submit">Set status</button>
@@ -241,7 +244,7 @@ templ StaffKpopWrapped(p Page, season store.KpopSeason, slidesJSON string, hasSn
 			<h2>Wrapped ({ season.Slug }) <span class="tag">{ season.Status }</span></h2>
 			<p class="links">
 				<a href={ templ.SafeURL("/kpopmaxxing/" + season.Slug + "/wrapped") }>[Open live Wrapped]</a>
-				<a href={ templ.SafeURL("/kpopmaxxing/" + season.Slug + "/cues.json") }>[Download cues.json]</a>
+				<a href={ templ.SafeURL("/kpopmaxxing/" + season.Slug + "/cues.json" + kpopVersionQuery(season.SchemaRev, "en")) }>[Download cues.json]</a>
 			</p>
 			if hasSnapshot {
 				<p class="hint">Frozen snapshot is present.</p>

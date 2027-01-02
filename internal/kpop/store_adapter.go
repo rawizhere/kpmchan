@@ -300,6 +300,13 @@ func (a *StoreAdapter) SaveAgencies(ctx context.Context, agencies []Agency) erro
 	return nil
 }
 
+func (a *StoreAdapter) ListUnenrichedArtistIDs(ctx context.Context, limit int) ([]int64, error) {
+	if a.db == nil {
+		return nil, nil
+	}
+	return a.db.ListUnenrichedArtistIDs(ctx, limit)
+}
+
 func (a *StoreAdapter) RecordSyncRun(ctx context.Context, run SyncRun) error {
 	if a.db == nil {
 		return nil

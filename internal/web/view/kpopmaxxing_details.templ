@@ -28,7 +28,7 @@ templ KpopDetailsPage(p Page, seasonSlug, seasonTitle string, rev int, data kpop
 			id="content"
 			class="kpm-details"
 			data-season={ seasonSlug }
-			data-details-url={ "/kpopmaxxing/" + seasonSlug + "/details.json" + kpopVersionQuery(rev) }
+			data-details-url={ "/kpopmaxxing/" + seasonSlug + "/details.json" + kpopVersionQuery(rev, LangOf(ctx)) }
 		>
 			<form method="get" action={ templ.SafeURL("/kpopmaxxing/" + seasonSlug + "/details") } class="panel kpm-filters">
 				<label>

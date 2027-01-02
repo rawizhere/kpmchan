@@ -35,7 +35,7 @@ func TestKpopmaxxingSnapshotArtifactAndETag(t *testing.T) {
 	s := &Server{kpopCache: newKpopSnapshots()}
 	s.kpopCache.set("2026", "en", snap)
 
-	req := httptest.NewRequest(http.MethodGet, "/kpopmaxxing/2026/wrapped.json", nil)
+	req := httptest.NewRequest(http.MethodGet, "/kpopmaxxing/2026/wrapped.json?v=1&lang=en", nil)
 	req.Header.Set("Accept-Encoding", "gzip")
 	req.SetPathValue("season", "2026")
 	rec := httptest.NewRecorder()
@@ -56,7 +56,17 @@ func TestKpopmaxxingSnapshotArtifactAndETag(t *testing.T) {
 		t.Fatal("missing ETag")
 	}
 
-	req304 := httptest.NewRequest(http.MethodGet, "/kpopmaxxing/2026/wrapped.json", nil)
+	reqUnversioned := httptest.NewRequest(http.MethodGet, "/kpopmaxxing/2026/wrapped.json", nil)
+	reqUnversioned.SetPathValue("season", "2026")
+	recUnversioned := httptest.NewRecorder()
+	if err := s.kpopArtifact("wrapped")(recUnversioned, reqUnversioned, &visitor{lang: "en"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := recUnversioned.Header().Get("Cache-Control"); strings.Contains(got, "immutable") {
+		t.Fatalf("unversioned Cache-Control = %q, must not be immutable", got)
+	}
+
+	req304 := httptest.NewRequest(http.MethodGet, "/kpopmaxxing/2026/wrapped.json?v=1&lang=en", nil)
 	req304.Header.Set("If-None-Match", etag)
 	req304.SetPathValue("season", "2026")
 	rec304 := httptest.NewRecorder()

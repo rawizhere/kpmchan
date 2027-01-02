@@ -484,6 +484,28 @@ func AnswerKeys(n Nomination) []string {
 	return keys
 }
 
+// ResolveAnsweredSlugs maps raw ballot text keys back to nomination slugs using exact AnswerKeys.
+func ResolveAnsweredSlugs(s SeasonSchema, textKeys []string) map[string]bool {
+	keyToSlug := make(map[string]string)
+	for _, cat := range s.Categories {
+		for _, nom := range cat.Nominations {
+			for _, ak := range AnswerKeys(nom) {
+				keyToSlug[ak] = nom.Slug
+				for _, suffix := range []string{"-artist", "-name", "-cap", "-note"} {
+					keyToSlug[ak+suffix] = nom.Slug
+				}
+			}
+		}
+	}
+	out := make(map[string]bool)
+	for _, k := range textKeys {
+		if slug, ok := keyToSlug[k]; ok {
+			out[slug] = true
+		}
+	}
+	return out
+}
+
 // FillItems returns all required text-field groups used for ballot fill percentage.
 func FillItems(s SeasonSchema) [][]string {
 	items := [][]string{{"avatar-cap"}}

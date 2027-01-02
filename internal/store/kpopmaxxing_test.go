@@ -66,7 +66,7 @@ func TestBallotCASAndCascade(t *testing.T) {
 	}
 
 	rawHash := sha256.Sum256([]byte("secret"))
-	state1 := json.RawMessage(`{"soty":"song-a"}`)
+	state1 := json.RawMessage(`{"texts":{"soty-cap":"song-a"}}`)
 	hash1 := sha256.Sum256(state1)
 	b, err := s.CreateBallot(ctx, store.KpopBallot{
 		SeasonID:       seasonID,
@@ -85,7 +85,7 @@ func TestBallotCASAndCascade(t *testing.T) {
 		t.Fatalf("same hash: ver=%d changed=%v err=%v", ver, changed, err)
 	}
 
-	state2 := json.RawMessage(`{"soty":"song-b","aoty":"alb-1"}`)
+	state2 := json.RawMessage(`{"texts":{"soty-cap":"song-b","aoty-cap":"alb-1"}}`)
 	hash2 := sha256.Sum256(state2)
 	ver, changed, err = s.SaveBallotState(ctx, b.ID, b.Version, "anon2", state2, hash2[:])
 	if err != nil || !changed || ver != b.Version+1 {
@@ -96,9 +96,9 @@ func TestBallotCASAndCascade(t *testing.T) {
 		t.Fatalf("expected ErrBallotConflict, got %v", err)
 	}
 
-	slugs, err := s.AnsweredSlugs(ctx, seasonID)
-	if err != nil || len(slugs) != 2 || slugs[0] != "aoty" || slugs[1] != "soty" {
-		t.Fatalf("answered slugs: %v %v", slugs, err)
+	keys, err := s.AnsweredTextKeys(ctx, seasonID)
+	if err != nil || len(keys) != 2 || keys[0] != "aoty-cap" || keys[1] != "soty-cap" {
+		t.Fatalf("answered text keys: %v %v", keys, err)
 	}
 
 	fID := saveFile(t, s, "ballot-img")

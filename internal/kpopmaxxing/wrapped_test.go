@@ -158,7 +158,7 @@ func TestWrappedParity(t *testing.T) {
 		t.Fatalf("expected album track Kill It with 100 pts / 2 votes")
 	}
 
-	if len(res.Matches) != 1 || res.Matches[0].Pair != [2]string{"Alice", "Bob"} {
+	if len(res.Matches) != 2 || res.Matches[0].Pair != [2]string{"Alice", "Bob"} || res.Matches[1].Pair != [2]string{"Alice", "Charlie"} {
 		t.Fatalf("unexpected matches: %+v", res.Matches)
 	}
 	details := BuildDetails(schema, res)
@@ -168,6 +168,9 @@ func TestWrappedParity(t *testing.T) {
 		}
 		if p.Nick == "Bob" && p.ClosestPeer != "Alice" {
 			t.Fatalf("Bob closest peer = %q, want Alice", p.ClosestPeer)
+		}
+		if p.Nick == "Charlie" && p.ClosestPeer != "Alice" {
+			t.Fatalf("Charlie closest peer = %q, want Alice", p.ClosestPeer)
 		}
 	}
 

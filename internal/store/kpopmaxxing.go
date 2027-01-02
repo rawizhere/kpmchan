@@ -6,9 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -135,6 +132,13 @@ func (s *Store) UpdateSeason(ctx context.Context, season KpopSeason) error {
 
 func (s *Store) SetSeasonStatus(ctx context.Context, id int64, status string, publishedAt *time.Time) error {
 	return s.pagesTx(ctx, func(tx *pageTx) error {
+		cur, err := value[string](ctx, tx, `SELECT status FROM kpop_seasons WHERE id = $1 FOR UPDATE`, id)
+		if err != nil {
+			return err
+		}
+		if (cur == "published" || cur == "archived") && (status == "draft" || status == "open") {
+			return board.Invalid("Published seasons cannot be reopened.")
+		}
 		tx.lists()
 		return mustAffect(tx.Exec(ctx, `UPDATE kpop_seasons SET
 			status = $2, published_at = COALESCE($3, published_at), updated_at = now() WHERE id = $1`, id, status, publishedAt))
@@ -164,7 +168,7 @@ func (s *Store) UpdateSeasonCurations(ctx context.Context, id int64, curations j
 	}
 	return s.pagesTx(ctx, func(tx *pageTx) error {
 		tx.lists()
-		return mustAffect(tx.Exec(ctx, `UPDATE kpop_seasons SET curations = $2, updated_at = now() WHERE id = $1`, id, curations))
+		return mustAffect(tx.Exec(ctx, `UPDATE kpop_seasons SET curations = $2, updated_at = now() WHERE id = $1 AND status NOT IN ('published', 'archived')`, id, curations))
 	})
 }
 
@@ -174,7 +178,7 @@ func (s *Store) UpdateSeasonSlides(ctx context.Context, id int64, slides json.Ra
 	}
 	return s.pagesTx(ctx, func(tx *pageTx) error {
 		tx.lists()
-		return mustAffect(tx.Exec(ctx, `UPDATE kpop_seasons SET slides_config = $2, schema_rev = schema_rev + 1, updated_at = now() WHERE id = $1`, id, slides))
+		return mustAffect(tx.Exec(ctx, `UPDATE kpop_seasons SET slides_config = $2, schema_rev = schema_rev + 1, updated_at = now() WHERE id = $1 AND status NOT IN ('published', 'archived')`, id, slides))
 	})
 }
 
@@ -227,14 +231,20 @@ func (s *Store) FreezeSeasonSnapshot(ctx context.Context, snap KpopSeasonSnapsho
 func (s *Store) PublishSeason(ctx context.Context, snap KpopSeasonSnapshot) (int, error) {
 	var rev int
 	err := s.pagesTx(ctx, func(tx *pageTx) error {
+		status, err := value[string](ctx, tx, `SELECT status FROM kpop_seasons WHERE id = $1 FOR UPDATE`, snap.SeasonID)
+		if err != nil {
+			return err
+		}
+		if status != "closed" && status != "published" {
+			return board.Invalid("Close the season before publishing.")
+		}
 		tx.lists()
 		if err := upsertSeasonSnapshot(ctx, tx, snap); err != nil {
 			return err
 		}
-		var err error
 		rev, err = value[int](ctx, tx, `UPDATE kpop_seasons SET
 			status = 'published', published_at = COALESCE(published_at, now()), schema_rev = schema_rev + 1, updated_at = now()
-			WHERE id = $1 RETURNING schema_rev`, snap.SeasonID)
+			WHERE id = $1 AND status IN ('closed', 'published') RETURNING schema_rev`, snap.SeasonID)
 		return err
 	})
 	return rev, err
@@ -406,38 +416,12 @@ func (s *Store) ListSeasonBallotFiles(ctx context.Context, seasonID int64) (map[
 	return out, nil
 }
 
-var answeredSlotRE = regexp.MustCompile(`-\d+$`)
-
-func (s *Store) AnsweredSlugs(ctx context.Context, seasonID int64) ([]string, error) {
-	keys, err := column[string](ctx, s.pool, `SELECT DISTINCT e.key FROM kpop_ballots,
+// AnsweredTextKeys returns raw non-empty text keys across active ballots without stripping suffixes.
+func (s *Store) AnsweredTextKeys(ctx context.Context, seasonID int64) ([]string, error) {
+	return column[string](ctx, s.pool, `SELECT DISTINCT e.key FROM kpop_ballots,
 		jsonb_each_text(CASE WHEN jsonb_typeof(state->'texts') = 'object' THEN state->'texts' ELSE '{}'::jsonb END) AS e(key, val)
 		WHERE season_id = $1 AND deleted_at IS NULL AND NOT excluded AND btrim(e.val) <> ''
 		ORDER BY e.key`, seasonID)
-	if err != nil {
-		return nil, err
-	}
-	seen := make(map[string]struct{}, len(keys))
-	out := make([]string, 0, len(keys))
-	for _, k := range keys {
-		slug := k
-		for _, suffix := range []string{"-artist", "-name", "-cap", "-note"} {
-			if trimmed, ok := strings.CutSuffix(slug, suffix); ok {
-				slug = trimmed
-				break
-			}
-		}
-		slug = answeredSlotRE.ReplaceAllString(slug, "")
-		if slug == "" {
-			continue
-		}
-		if _, dup := seen[slug]; dup {
-			continue
-		}
-		seen[slug] = struct{}{}
-		out = append(out, slug)
-	}
-	slices.Sort(out)
-	return out, nil
 }
 
 type KpopSeasonMatch struct {

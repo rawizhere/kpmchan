@@ -25,6 +25,7 @@ type WikidataArtist struct {
 	NameKO        string
 	DebutDate     string
 	DisbandedDate string
+	RecordLabel   string
 	SpotifyID     string
 	MusicBrainzID string
 	YouTubeID     string
@@ -69,11 +70,12 @@ func BuildArtistsSPARQL(qids []string) string {
 		vals.WriteString("wd:")
 		vals.WriteString(q)
 	}
-	return fmt.Sprintf(`SELECT ?item ?itemLabel ?nameKO ?inception ?dissolved ?spotify ?mbid ?youtube ?fandom WHERE {
+	return fmt.Sprintf(`SELECT ?item ?itemLabel ?nameKO ?inception ?dissolved ?labelLabel ?spotify ?mbid ?youtube ?fandom WHERE {
   VALUES ?item { %s }
   OPTIONAL { ?item rdfs:label ?nameKO . FILTER(LANG(?nameKO) = "ko") }
   OPTIONAL { ?item wdt:P571 ?inception . }
   OPTIONAL { ?item wdt:P576 ?dissolved . }
+  OPTIONAL { ?item wdt:P264 ?label . }
   OPTIONAL { ?item wdt:P1902 ?spotify . }
   OPTIONAL { ?item wdt:P434 ?mbid . }
   OPTIONAL { ?item wdt:P2397 ?youtube . }
@@ -158,6 +160,7 @@ func ParseWikidataArtists(data []byte) ([]WikidataArtist, error) {
 			NameKO:        strings.TrimSpace(b["nameKO"].Value),
 			DebutDate:     trimISODate(b["inception"].Value),
 			DisbandedDate: trimISODate(b["dissolved"].Value),
+			RecordLabel:   strings.TrimSpace(b["labelLabel"].Value),
 			SpotifyID:     strings.TrimSpace(b["spotify"].Value),
 			MusicBrainzID: strings.TrimSpace(b["mbid"].Value),
 			YouTubeID:     strings.TrimSpace(b["youtube"].Value),

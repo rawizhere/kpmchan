@@ -58,7 +58,7 @@ func (s *Store) UpsertKpopAgency(ctx context.Context, a KpopAgency) (int64, erro
 	if a.Aliases == nil {
 		a.Aliases = []string{}
 	}
-	return value[int64](ctx, s.pool, `INSERT INTO kpop_agencies (slug, name, holding_id, logo_file_id, aliases, manual_override, updated_at)
+	id, err := value[int64](ctx, s.pool, `INSERT INTO kpop_agencies (slug, name, holding_id, logo_file_id, aliases, manual_override, updated_at)
 		VALUES ($1, $2, $3, $4, $5, $6, now())
 		ON CONFLICT (slug) DO UPDATE SET
 			name = excluded.name,
@@ -68,6 +68,10 @@ func (s *Store) UpsertKpopAgency(ctx context.Context, a KpopAgency) (int64, erro
 			updated_at = now()
 		WHERE NOT kpop_agencies.manual_override OR excluded.manual_override
 		RETURNING id`, a.Slug, a.Name, a.HoldingID, a.LogoFileID, a.Aliases, a.ManualOverride)
+	if errors.Is(err, board.ErrNotFound) {
+		return value[int64](ctx, s.pool, `SELECT id FROM kpop_agencies WHERE slug = $1`, a.Slug)
+	}
+	return id, err
 }
 
 type KpopIdol struct {
@@ -93,7 +97,7 @@ func (s *Store) UpsertKpopIdol(ctx context.Context, i KpopIdol) (int64, error) {
 	if i.ArtistIDs == nil {
 		i.ArtistIDs = []int64{}
 	}
-	return value[int64](ctx, s.pool, `INSERT INTO kpop_idols (slug, stage, main_artist_id, artist_ids, photo_file_id, birth_year, wikidata_id, source, manual_override, updated_at)
+	id, err := value[int64](ctx, s.pool, `INSERT INTO kpop_idols (slug, stage, main_artist_id, artist_ids, photo_file_id, birth_year, wikidata_id, source, manual_override, updated_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
 		ON CONFLICT (slug) DO UPDATE SET
 			stage = excluded.stage,
@@ -106,6 +110,10 @@ func (s *Store) UpsertKpopIdol(ctx context.Context, i KpopIdol) (int64, error) {
 			updated_at = now()
 		WHERE NOT kpop_idols.manual_override OR excluded.manual_override
 		RETURNING id`, i.Slug, i.Stage, i.MainArtistID, i.ArtistIDs, i.PhotoFileID, i.BirthYear, i.WikidataID, i.Source, i.ManualOverride)
+	if errors.Is(err, board.ErrNotFound) {
+		return value[int64](ctx, s.pool, `SELECT id FROM kpop_idols WHERE slug = $1`, i.Slug)
+	}
+	return id, err
 }
 
 type KpopTrack struct {
@@ -284,6 +292,7 @@ func (s *Store) UpsertKpopArtist(ctx context.Context, a KpopArtist) (int64, erro
 			a.ID, a.Name, a.Enabled, a.SourceID, a.Slug, a.NameKO, a.Kind, a.ParentArtistID, a.DebutYear, a.Generation,
 			a.CompanyRaw, a.Aliases, a.AgencyIDs, a.PhotoFileID, a.MBID, a.WikidataID, a.SpotifyPop, a.SpotifyPopAt, a.EnrichedAt, a.Source, a.ManualOverride)
 		if errors.Is(err, board.ErrNotFound) {
+			tx.threads()
 			id = a.ID
 			return nil
 		}
@@ -384,4 +393,23 @@ func (s *Store) UpsertKpopMV(ctx context.Context, mv KpopMV) (int64, error) {
 		return nil
 	})
 	return id, err
+}
+
+// FileNamesByIDs maps file IDs to their stored media filenames (sha256.ext).
+func (s *Store) FileNamesByIDs(ctx context.Context, ids []int64) (map[int64]string, error) {
+	out := make(map[int64]string, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := list[struct {
+		ID   int64  `db:"id"`
+		Name string `db:"name"`
+	}](ctx, s.pool, `SELECT id, sha256 || '.' || ext AS name FROM files WHERE id = ANY($1)`, ids)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		out[r.ID] = r.Name
+	}
+	return out, nil
 }

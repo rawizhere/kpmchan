@@ -3,7 +3,6 @@ package view
 import (
 	"fmt"
 	"github.com/rawizhere/pabochan/internal/kpopmaxxing"
-	"github.com/rawizhere/pabochan/internal/store"
 )
 
 type KpopSeasonSummary struct {
@@ -44,11 +43,14 @@ type KpopEditorData struct {
 	AvatarOnly   bool
 }
 
-func kpopVersionQuery(rev int) string {
-	if rev <= 0 {
-		return ""
+func kpopVersionQuery(rev int, lang string) string {
+	if lang == "" {
+		lang = "en"
 	}
-	return fmt.Sprintf("?v=%d", rev)
+	if rev <= 0 {
+		return "?lang=" + lang
+	}
+	return fmt.Sprintf("?v=%d&lang=%s", rev, lang)
 }
 
 func kpopACKind(t kpopmaxxing.AnswerType) string {
@@ -199,7 +201,7 @@ templ KpopEditor(p Page, d KpopEditorData) {
 				data-season={ d.SeasonSlug }
 				data-ballot={ d.PublicID }
 				data-version={ fmt.Sprint(d.Version) }
-				data-layout-url={ "/kpopmaxxing/" + d.SeasonSlug + "/layout.json" + kpopVersionQuery(d.SchemaRev) }
+				data-layout-url={ "/kpopmaxxing/" + d.SeasonSlug + "/layout.json" + kpopVersionQuery(d.SchemaRev, LangOf(ctx)) }
 				data-save-url={ "/kpopmaxxing/" + d.SeasonSlug + "/edit/" + d.PublicID }
 				data-poster-url={ "/kpopmaxxing/" + d.SeasonSlug + "/edit/" + d.PublicID + "/poster" }
 				data-search-url="/kpopmaxxing/api/search"
@@ -208,11 +210,12 @@ templ KpopEditor(p Page, d KpopEditorData) {
 				<p class="kpm-status" aria-live="polite"></p>
 				<form
 					method="post"
+					enctype="multipart/form-data"
 					action={ templ.SafeURL("/kpopmaxxing/" + d.SeasonSlug + "/edit/" + d.PublicID) }
 					class="kpop-ballot-form"
 					data-kpm-editor="1"
 					data-version={ fmt.Sprint(d.Version) }
-					data-layout-url={ "/kpopmaxxing/" + d.SeasonSlug + "/layout.json" + kpopVersionQuery(d.SchemaRev) }
+					data-layout-url={ "/kpopmaxxing/" + d.SeasonSlug + "/layout.json" + kpopVersionQuery(d.SchemaRev, LangOf(ctx)) }
 				>
 					<input type="hidden" name="version" value={ fmt.Sprint(d.Version) }/>
 					<section class="panel">
@@ -222,7 +225,7 @@ templ KpopEditor(p Page, d KpopEditorData) {
 						</label>
 						<label>
 							{ tr(ctx, "Avatar") }
-							<input type="file" accept="image/jpeg,image/png,image/webp" data-slot="avatar" disabled?={ d.ReadOnly && !d.AvatarOnly }/>
+							<input type="file" name="file-avatar" accept="image/jpeg,image/png,image/webp" data-slot="avatar" disabled?={ d.ReadOnly && !d.AvatarOnly }/>
 						</label>
 						if img := d.SlotFiles["avatar"]; img != "" {
 							<img src={ img } data-slot-preview="avatar" width="72" height="72" alt="avatar" loading="lazy" decoding="async"/>
@@ -257,7 +260,7 @@ templ KpopEditor(p Page, d KpopEditorData) {
 												</label>
 												<label>
 													{ tr(ctx, "Title") } { fmt.Sprintf("#%d", i+1) }
-													<input name={ key + "-name" } value={ d.Texts[key+"-name"] } data-ac-kind="mv" disabled?={ d.ReadOnly }/>
+													<input name={ key + "-name" } value={ d.Texts[key+"-name"] } data-ac-kind="mv" data-ac-artist-target={ key + "-artist" } disabled?={ d.ReadOnly }/>
 												</label>
 											} else {
 												<label>
@@ -266,7 +269,7 @@ templ KpopEditor(p Page, d KpopEditorData) {
 												</label>
 											}
 											<label>
-												<input type="file" accept="image/jpeg,image/png,image/webp" data-slot={ key } disabled?={ d.ReadOnly }/>
+												<input type="file" name={ "file-" + key } accept="image/jpeg,image/png,image/webp" data-slot={ key } disabled?={ d.ReadOnly }/>
 											</label>
 											if img := d.SlotFiles[key]; img != "" {
 												<img src={ img } data-slot-preview={ key } width="72" height="72" alt={ key } loading="lazy" decoding="async"/>
@@ -303,15 +306,5 @@ templ KpopEditor(p Page, d KpopEditorData) {
 				</section>
 			}
 		</main>
-	}
-}
-
-func kpopBallotSummary(b store.KpopBallot, posterPath string, fill int) KpopBallotSummary {
-	return KpopBallotSummary{
-		PublicID:    b.PublicID,
-		AuthorNick:  b.AuthorNick,
-		FillPercent: fill,
-		PosterPath:  posterPath,
-		Excluded:    b.Excluded,
 	}
 }

@@ -31,8 +31,19 @@ function roundRectPath(ctx, x, y, w, h, rad) {
   ctx.closePath();
 }
 
-function resolveColor(name) {
-  return PALETTE[name] || name || PALETTE.fg;
+function resolvePalette(plan, state) {
+  const themes = plan?.themes;
+  const key = state?.theme;
+  if (!themes || !key) return PALETTE;
+  const theme = Array.isArray(themes)
+    ? themes.find((t) => t && (t.slug === key || t.id === key))
+    : themes[key];
+  if (!theme || typeof theme !== 'object') return PALETTE;
+  return { ...PALETTE, ...theme };
+}
+
+function resolveColor(name, palette = PALETTE) {
+  return palette[name] || PALETTE[name] || name || palette.fg || PALETTE.fg;
 }
 
 function fontString(el) {
@@ -92,14 +103,14 @@ function wrapLines(ctx, text, maxW) {
   return lines;
 }
 
-function drawTextElement(ctx, el, state) {
+function drawTextElement(ctx, el, state, palette) {
   const raw = el.ro ? el.t || '' : state?.[el.id] ?? el.t ?? '';
   const text = el.max && String(raw).length > el.max ? String(raw).slice(0, el.max) : String(raw);
   if (!text.trim()) return;
   const [x, y, w, h] = el.r;
   ctx.save();
   ctx.font = fontString(el);
-  ctx.fillStyle = resolveColor(el.c);
+  ctx.fillStyle = resolveColor(el.c, palette);
   ctx.textAlign = el.ha === 'center' ? 'center' : el.ha === 'right' ? 'right' : 'left';
   ctx.textBaseline = 'middle';
   const anchorX = el.ha === 'center' ? x + w / 2 : el.ha === 'right' ? x + w : x;
@@ -117,9 +128,9 @@ function drawTextElement(ctx, el, state) {
         const headW = ctx.measureText(head).width;
         const leftX = el.ha === 'center' ? anchorX - fullW / 2 : el.ha === 'right' ? anchorX - fullW : anchorX;
         ctx.textAlign = 'left';
-        ctx.fillStyle = resolveColor(el.c);
+        ctx.fillStyle = resolveColor(el.c, palette);
         ctx.fillText(head, leftX, startY);
-        ctx.fillStyle = PALETTE.acc;
+        ctx.fillStyle = palette.acc || PALETTE.acc;
         ctx.fillText(last, leftX + headW, startY);
         return;
       }
@@ -133,13 +144,14 @@ export function renderPoster(canvas, plan, state = {}, assets = {}) {
   if (!canvas || !plan?.canvas) return;
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
+  const palette = resolvePalette(plan, state);
   const cw = Math.max(1, Math.round(plan.canvas.width));
   const ch = Math.max(1, Math.round(plan.canvas.height));
   if (canvas.width !== cw) canvas.width = cw;
   if (canvas.height !== ch) canvas.height = ch;
 
   ctx.clearRect(0, 0, cw, ch);
-  ctx.fillStyle = PALETTE.bg;
+  ctx.fillStyle = palette.bg || PALETTE.bg;
   ctx.fillRect(0, 0, cw, ch);
 
   const elements = Array.isArray(plan.elements) ? plan.elements : [];
@@ -149,19 +161,19 @@ export function renderPoster(canvas, plan, state = {}, assets = {}) {
     const [x, y, w, h] = el.r;
     if (el.k === 'box' || el.k === 'rect' || el.k === 'header' || el.k === 'footer') {
       ctx.save();
-      ctx.fillStyle = resolveColor(el.c || 'card');
+      ctx.fillStyle = resolveColor(el.c || 'card', palette);
       roundRectPath(ctx, x, y, w, h, el.rad);
       ctx.fill();
       ctx.restore();
     } else if (el.k === 'line') {
       ctx.save();
-      ctx.fillStyle = resolveColor(el.c || 'muted');
+      ctx.fillStyle = resolveColor(el.c || 'muted', palette);
       ctx.fillRect(x, y, w, Math.max(1, h));
       ctx.restore();
     } else if (el.k === 'img' || el.k === 'slot' || el.k === 'avatar') {
       const img = assets[el.id] || assets[state?.[el.id]];
       ctx.save();
-      ctx.fillStyle = PALETTE.card;
+      ctx.fillStyle = palette.card || PALETTE.card;
       roundRectPath(ctx, x, y, w, h, el.rad);
       ctx.fill();
       ctx.restore();
@@ -169,7 +181,7 @@ export function renderPoster(canvas, plan, state = {}, assets = {}) {
         drawCoverImage(ctx, img, el.r, el.rad, Boolean(el.narrow));
       }
     } else if (el.k === 'text') {
-      drawTextElement(ctx, el, state);
+      drawTextElement(ctx, el, state, palette);
     }
   }
 }

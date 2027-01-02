@@ -1209,21 +1209,40 @@ func matchPeople(answers []Answer, nomMeta map[string]Nomination, artists []Arti
 		tasteSets[i] = ts
 	}
 
+	normNick := make(map[string]string, len(nicks))
+	for _, nick := range nicks {
+		normNick[nick] = NormalizeText(nick)
+	}
 	var sharedBuf []int
 	matches := make([]MatchResult, 0)
+	bestFor := make([]MatchResult, n)
+	hasBest := make([]bool, n)
+	inLeaderboard := make([]bool, n)
+	betterMatch := func(a, b MatchResult) bool {
+		if a.Score != b.Score {
+			return a.Score > b.Score
+		}
+		if a.Shared != b.Shared {
+			return a.Shared > b.Shared
+		}
+		if normNick[a.Pair[0]] != normNick[b.Pair[0]] {
+			return normNick[a.Pair[0]] < normNick[b.Pair[0]]
+		}
+		return normNick[a.Pair[1]] < normNick[b.Pair[1]]
+	}
 	for i := range n {
 		li, ti := likedSets[i], tasteSets[i]
-		if len(li) < 3 {
+		if len(li) == 0 {
 			continue
 		}
 		for j := i + 1; j < n; j++ {
 			lj, tj := likedSets[j], tasteSets[j]
-			if len(lj) < 3 {
+			if len(lj) == 0 {
 				continue
 			}
 			sharedBuf = sharedBuf[:0]
 			shared := intersectSorted(li, lj, &sharedBuf)
-			if shared < 3 {
+			if shared == 0 {
 				continue
 			}
 			same := countIntersectSorted(ti, tj)
@@ -1233,27 +1252,44 @@ func matchPeople(answers []Answer, nomMeta map[string]Nomination, artists []Arti
 			for k, aid := range sharedBuf {
 				names[k] = artistName[aid]
 			}
-			matches = append(matches, MatchResult{
+			m := MatchResult{
 				Pair:   [2]string{nicks[i], nicks[j]},
 				Shared: shared,
 				Same:   same,
 				Score:  RoundToEvenInt(100 * float64(inter) / float64(union)),
 				Names:  names,
-			})
+			}
+			if !hasBest[i] || betterMatch(m, bestFor[i]) {
+				bestFor[i] = m
+				hasBest[i] = true
+			}
+			if !hasBest[j] || betterMatch(m, bestFor[j]) {
+				bestFor[j] = m
+				hasBest[j] = true
+			}
+			if len(li) >= 3 && len(lj) >= 3 && shared >= 3 {
+				matches = append(matches, m)
+				inLeaderboard[i] = true
+				inLeaderboard[j] = true
+			}
 		}
 	}
-	normNick := make(map[string]string, len(nicks))
-	for _, nick := range nicks {
-		normNick[nick] = NormalizeText(nick)
+	seenPair := make(map[[2]string]bool, len(matches))
+	for _, m := range matches {
+		seenPair[m.Pair] = true
+	}
+	for i := range n {
+		if inLeaderboard[i] || !hasBest[i] {
+			continue
+		}
+		if seenPair[bestFor[i].Pair] {
+			continue
+		}
+		seenPair[bestFor[i].Pair] = true
+		matches = append(matches, bestFor[i])
 	}
 	sort.Slice(matches, func(i, j int) bool {
-		if matches[i].Score != matches[j].Score {
-			return matches[i].Score > matches[j].Score
-		}
-		if matches[i].Shared != matches[j].Shared {
-			return matches[i].Shared > matches[j].Shared
-		}
-		return normNick[matches[i].Pair[0]] < normNick[matches[j].Pair[0]]
+		return betterMatch(matches[i], matches[j])
 	})
 	return matches
 }

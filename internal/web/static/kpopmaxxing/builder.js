@@ -31,15 +31,24 @@ function makeInput(value, placeholder, onInput, type = 'text') {
   return input;
 }
 
+const SLIDE_PRESET_OPTIONS = [
+  { value: '', label: '(no slide)' },
+  ...SLIDE_PRESETS.map((p) => ({ value: p, label: p })),
+];
+
 function makeSelect(options, value, onChange, label) {
   const select = el('select');
   if (label) select.setAttribute('aria-label', label);
+  const values = [];
   options.forEach((opt) => {
-    const o = el('option', '', opt);
-    o.value = opt;
+    const optVal = typeof opt === 'string' ? opt : opt.value;
+    const optLabel = typeof opt === 'string' ? opt : opt.label;
+    const o = el('option', '', optLabel);
+    o.value = optVal;
     select.append(o);
+    values.push(optVal);
   });
-  select.value = options.includes(value) ? value : options[0];
+  select.value = values.includes(value) ? value : values[0];
   select.addEventListener('change', () => onChange(select.value));
   return select;
 }
@@ -146,7 +155,7 @@ function initBuilder() {
     nom.enabled = nom.enabled !== false;
     nom.weight = Math.max(0, Math.min(1000, Number(nom.weight ?? 1) || 0));
     nom.sentiment = nom.sentiment || 'positive';
-    nom.slide_preset = SLIDE_PRESETS.includes(nom.slide_preset) ? nom.slide_preset : 'podium';
+    nom.slide_preset = SLIDE_PRESETS.includes(nom.slide_preset) ? nom.slide_preset : '';
 
     const row = el('div', 'kpm-nom-row');
     const slugInput = makeInput(nom.slug, 'slug', (v) => {
@@ -200,7 +209,7 @@ function initBuilder() {
     weightInput.min = '0';
     weightInput.max = '1000';
     weightInput.setAttribute('aria-label', 'Weight');
-    const presetSel = makeSelect(SLIDE_PRESETS, nom.slide_preset, (v) => {
+    const presetSel = makeSelect(SLIDE_PRESET_OPTIONS, nom.slide_preset, (v) => {
       nom.slide_preset = v;
       syncText();
     }, 'Slide preset');

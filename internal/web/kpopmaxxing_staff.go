@@ -3,8 +3,10 @@ package web
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -14,6 +16,8 @@ import (
 	"github.com/rawizhere/pabochan/internal/store"
 	"github.com/rawizhere/pabochan/internal/web/view"
 )
+
+var kpopSlugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 
 func (s *Server) staffKpopSettings(w http.ResponseWriter, r *http.Request, v *visitor) error {
 	runs, err := s.Store.SyncRuns(r.Context())
@@ -80,8 +84,8 @@ func (s *Server) staffKpopCreateSeason(w http.ResponseWriter, r *http.Request, v
 		return err
 	}
 	slug := strings.TrimSpace(r.PostForm.Get("slug"))
-	if slug == "" {
-		return board.Invalid("Season slug is required.")
+	if !kpopSlugPattern.MatchString(slug) {
+		return board.Invalid("Season slug must be 1-32 lowercase letters, digits, or hyphens.")
 	}
 	title := kpopmaxxing.LocalizedText{
 		En: strings.TrimSpace(r.PostForm.Get("title_en")),
@@ -104,6 +108,7 @@ func (s *Server) staffKpopCreateSeason(w http.ResponseWriter, r *http.Request, v
 	if minFill <= 0 {
 		minFill = 85
 	}
+	avatarOpenUntilPub := checked(r.PostForm, "avatar_open_until_publish")
 	var sc kpopmaxxing.SeasonSchema
 	if cloneFrom := strings.TrimSpace(r.PostForm.Get("clone_from")); cloneFrom != "" {
 		src, err := s.Store.SeasonBySlug(r.Context(), cloneFrom)
@@ -112,18 +117,20 @@ func (s *Server) staffKpopCreateSeason(w http.ResponseWriter, r *http.Request, v
 		}
 		sc = kpopmaxxing.CloneSchema(decodeSeasonSchema(src), slug)
 		sc.Title = title
+		sc.MinFill = minFill
 	} else {
 		sc = kpopmaxxing.SeasonSchema{Slug: slug, Title: title, Rev: 1, MinFill: minFill}
 	}
 	schemaRaw, _ := json.Marshal(sc)
 	_, err = s.Store.CreateSeason(r.Context(), store.KpopSeason{
-		Slug:       slug,
-		Title:      titleRaw,
-		Status:     "draft",
-		DeadlineAt: deadline,
-		Timezone:   tz,
-		MinFill:    minFill,
-		Schema:     schemaRaw,
+		Slug:               slug,
+		Title:              titleRaw,
+		Status:             "draft",
+		DeadlineAt:         deadline,
+		Timezone:           tz,
+		MinFill:            minFill,
+		AvatarOpenUntilPub: avatarOpenUntilPub,
+		Schema:             schemaRaw,
 	})
 	if err != nil {
 		seasons, _ := s.Store.ListSeasons(r.Context())
@@ -234,15 +241,12 @@ func (s *Server) staffKpopSaveBuilder(w http.ResponseWriter, r *http.Request, v 
 	if err := kpopmaxxing.ValidateSchema(next); err != nil {
 		return s.show(w, r, http.StatusUnprocessableEntity, view.StaffKpopBuilder(s.page(v, "Kpopmaxxing builder"), se, string(raw), err.Error()))
 	}
-	answeredList, err := s.Store.AnsweredSlugs(r.Context(), se.ID)
+	answeredKeys, err := s.Store.AnsweredTextKeys(r.Context(), se.ID)
 	if err != nil {
 		return err
 	}
-	answered := make(map[string]bool, len(answeredList))
-	for _, sl := range answeredList {
-		answered[sl] = true
-	}
 	prev := decodeSeasonSchema(se)
+	answered := kpopmaxxing.ResolveAnsweredSlugs(prev, answeredKeys)
 	if err := kpopmaxxing.CanMutate(prev, next, kpopmaxxing.SeasonStatus(se.Status), answered); err != nil {
 		if wantsJSON(r) {
 			writeJSON(w, r, http.StatusConflict, map[string]string{"error": err.Error()})
@@ -256,6 +260,14 @@ func (s *Server) staffKpopSaveBuilder(w http.ResponseWriter, r *http.Request, v 
 		return err
 	}
 	if _, err := s.Store.UpdateSeasonSchema(r.Context(), se.ID, se.SchemaRev, updated); err != nil {
+		if errors.Is(err, board.ErrNotFound) {
+			const msg = "Schema was modified elsewhere. Reload and try again."
+			if wantsJSON(r) {
+				writeJSON(w, r, http.StatusConflict, map[string]string{"error": msg})
+				return nil
+			}
+			return s.show(w, r, http.StatusConflict, view.StaffKpopBuilder(s.page(v, "Kpopmaxxing builder"), se, string(raw), msg))
+		}
 		return err
 	}
 	s.kpopCache.clear(se.Slug)
@@ -406,6 +418,9 @@ func (s *Server) staffKpopUploadAudio(w http.ResponseWriter, r *http.Request, _ 
 		return err
 	}
 	defer staged.Discard()
+	if staged.File.Kind != board.KindAudio {
+		return board.Invalid("Only audio files are allowed.")
+	}
 	fileID, err := s.Store.SaveFile(r.Context(), staged.File, staged.Keep)
 	if err != nil {
 		return err
@@ -449,7 +464,7 @@ func (s *Server) staffKpopEnrichArtist(w http.ResponseWriter, r *http.Request, _
 		return board.Invalid("Invalid artist ID.")
 	}
 	if s.Kpop != nil {
-		s.Kpop.EnrichArtist(id)
+		s.Kpop.ForceEnrichArtist(id)
 	}
 	return seeOther(w, r, "/staff/kpopmaxxing/catalog")
 }

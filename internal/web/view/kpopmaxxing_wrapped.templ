@@ -6,9 +6,9 @@ templ KpopWrappedPage(p Page, seasonSlug, seasonTitle string, rev int) {
 			id="content"
 			class="kpm-wrapped"
 			data-season={ seasonSlug }
-			data-deck-url={ "/kpopmaxxing/" + seasonSlug + "/deck.json" + kpopVersionQuery(rev) }
-			data-wrapped-url={ "/kpopmaxxing/" + seasonSlug + "/wrapped.json" + kpopVersionQuery(rev) }
-			data-cues-url={ "/kpopmaxxing/" + seasonSlug + "/cues.json" + kpopVersionQuery(rev) }
+			data-deck-url={ "/kpopmaxxing/" + seasonSlug + "/deck.json" + kpopVersionQuery(rev, LangOf(ctx)) }
+			data-wrapped-url={ "/kpopmaxxing/" + seasonSlug + "/wrapped.json" + kpopVersionQuery(rev, LangOf(ctx)) }
+			data-cues-url={ "/kpopmaxxing/" + seasonSlug + "/cues.json" + kpopVersionQuery(rev, LangOf(ctx)) }
 			data-details-url={ "/kpopmaxxing/" + seasonSlug + "/details" }
 		>
 			<div id="kpop-wrapped-root" class="kpm-stage">
@@ -20,6 +20,11 @@ templ KpopWrappedPage(p Page, seasonSlug, seasonTitle string, rev int) {
 						<a href={ templ.SafeURL("/kpopmaxxing/" + seasonSlug) }>{ tr(ctx, "Back to season") }</a>
 					</p>
 				</section>
+			</div>
+			<div class="kpm-controls" aria-label={ tr(ctx, "Wrapped") }>
+				<button type="button" data-kpm-prev="1">{ tr(ctx, "Previous") }</button>
+				<button type="button" data-kpm-toggle="1">{ tr(ctx, "Play") }</button>
+				<button type="button" data-kpm-next="1">{ tr(ctx, "Next") }</button>
 			</div>
 			<script type="module" src={ p.KpopScript("wrapped.js") }></script>
 		</main>

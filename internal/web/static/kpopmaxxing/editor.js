@@ -201,7 +201,10 @@ async function initEditor() {
       if (!slot || !imgEl.getAttribute('src')) continue;
       jobs.push(
         loadImage(imgEl.src).then((img) => {
-          if (img) assets[slot] = img;
+          if (img) {
+            assets[slot] = img;
+            assets[`${slot}-img`] = img;
+          }
         }),
       );
     }
